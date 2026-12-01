@@ -89,7 +89,7 @@ jobs:
           bash scripts/verify-python-reproducible.sh dist/python
           python -m twine check dist/python/*
           python scripts/verify-python-dist.py dist/python --expected-version "${GITHUB_REF_NAME#v}"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-dist
           path: dist/python/
@@ -177,7 +177,7 @@ jobs:
         run: bash scripts/verify-go-reproducible.sh .git/go-reproducible --release
       - name: Retain checksum evidence
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: go-release-reproducibility
           path: |

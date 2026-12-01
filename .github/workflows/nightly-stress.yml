@@ -108,7 +108,7 @@ jobs:
 
       - name: Upload proxy logs on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nightly-stress-proxy-logs
           path: /tmp/nightly-stress/*.log
