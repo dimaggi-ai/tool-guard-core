@@ -87,6 +87,17 @@ func TestOperatorSentencesMatchBehaviour(t *testing.T) {
 	if n := strings.Count(wrapper, "protect+=(\""); n != 7 {
 		t.Fatalf("guard-hook.sh adds protected paths in %d lines, want 7; check the documented list", n)
 	}
+	// The read floor is a second list, emitted as -protect-read-path, and it has
+	// no built-in entries in this wiring: a read floor only denies, and an agent
+	// that was blocked must still be able to read the rule that blocked it.
+	if n := strings.Count(wrapper, `args+=(-protect-read-path "$p")`); n != 1 {
+		t.Fatalf("guard-hook.sh emits -protect-read-path in %d place(s), want 1", n)
+	}
+	if n := strings.Count(wrapper, "readFloor+=("); n != 1 {
+		t.Fatalf("guard-hook.sh adds read-floor entries in %d lines, want 1 (the file only); the example wiring keeps the guard's own files readable — change the README sentence and this test together", n)
+	}
+	requireSentences(t, readme, "The read floor is a second list, and it starts empty:",
+		"every path you passed to `install.sh --protect-read`")
 	requireSentences(t, changelog, "to three harness config files: `~/.claude/settings.json`, `~/.codex/hooks.json` and `~/.gemini/config/hooks.json`.")
 	installer := readRepoFile(t, "examples", "coding-agent-guard", "install.sh")
 	if !strings.Contains(installer, `cp -p "$1" "$1.bak-toolguard"`) {

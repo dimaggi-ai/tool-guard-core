@@ -30,6 +30,7 @@ unavailable, the wrapper denies calls.
     ./examples/coding-agent-guard/install.sh     # every agent found on PATH
     ./examples/coding-agent-guard/install.sh claude codex
     ./examples/coding-agent-guard/install.sh codex --protect /abs/path/one --protect /abs/path/two
+    ./examples/coding-agent-guard/install.sh claude --protect-read "$HOME/.ssh" --protect-read "$HOME/.aws"
     ./examples/coding-agent-guard/install.sh --uninstall claude
 
 The installer needs `jq`. Before it changes a config file for the first time,
@@ -140,6 +141,30 @@ when a shell command makes it in a form the hook reads:
 
 `TG_PROTECT_BASELINE=0` turns off all of these except the paths in the
 `protect-paths` file.
+
+### Protected reads
+
+A protected path above stops a write, not a read. That is right for a file the
+agent must not tamper with, and wrong for a secret: an agent that cannot write
+`~/.ssh/id_ed25519` can still read it into its context. The read floor is a
+second list, and it starts empty:
+
+- every path you passed to `install.sh --protect-read`, recorded in
+  `~/.tool-guard/protect-read-paths`. You can edit that file.
+
+A path on the read floor is denied for a file-read tool and for a shell command
+that names it, and no policy can lift that denial: the check runs before any
+policy is consulted. Put your credential directories there. The two lists are
+independent — a path in one is not protected by the other. Unlike Rule 1 below,
+the read floor has no read-only-program exemption: `cat` of a read-protected
+path is denied, because reading is the thing that floor exists to stop.
+
+This floor has no built-in entries, deliberately. A read floor cannot escalate
+or warn, it only denies, and an agent (and you, debugging it) needs to read the
+guard's policy files to understand a block. So the guard's own files are write-
+protected and readable. To make reading the rulebook need a human answer, use a
+policy rule with `effect: escalate` — see `policies/coding_agent_reads.yaml` in
+the repository `policies/` directory.
 
 For a shell command the hook reads the command text. It does not run it. It
 applies two rules.
@@ -351,7 +376,8 @@ Set these in the environment the agent starts in. All are optional.
 | `TG_STATE_DIR` | State directory | `~/.tool-guard` |
 | `TG_AUDIT_LOG` | Audit log file | `<state dir>/hook-audit-<UTC date>.jsonl` |
 | `TG_PROTECT_FILE` | File of protected paths, one absolute path per line | `<state dir>/protect-paths` |
-| `TG_PROTECT_BASELINE` | `0` turns off the built-in protected paths | `1` |
+| `TG_PROTECT_READ_FILE` | File of protected READ paths, one absolute path per line. The file has a default location, its contents do not | `<state dir>/protect-read-paths` |
+| `TG_PROTECT_BASELINE` | `0` turns off the built-in protected paths, for the write floor and the read floor alike | `1` |
 | `TG_ESCALATE_AS` | `ask` or `deny` | `deny` for Codex, `ask` for the other two |
 | `TG_AGY_ESCALATION` | `force_ask` or `ask`: the word a request for approval takes for Antigravity CLI | `force_ask` |
 | `TG_UNKNOWN_TOOLS_DENY` | `1` denies a tool that no loaded policy names | `0` |

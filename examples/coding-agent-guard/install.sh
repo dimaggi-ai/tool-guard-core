@@ -17,8 +17,10 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 HOOK_DIR="$HERE/hooks"
 PROTECT=()      # --protect PATH: an absolute path the hook denies writes to
+PROTECT_READ=() # --protect-read PATH: an absolute path the hook denies READS of
 STATE_DIR="${TG_STATE_DIR:-$HOME/.tool-guard}"
 PROTECT_FILE="${TG_PROTECT_FILE:-$STATE_DIR/protect-paths}"
+PROTECT_READ_FILE="${TG_PROTECT_READ_FILE:-$STATE_DIR/protect-read-paths}"
 TG="$ROOT/bin/tg"
 # Claude Code and Codex read their config from these directories when the
 # variables are set; hooks/guard-hook.sh protects the same paths.
@@ -40,8 +42,13 @@ while [ "$i" -lt "${#ARGS[@]}" ]; do
       [ "$i" -lt "${#ARGS[@]}" ] || { echo "--protect needs a path"; exit 2; }
       PROTECT+=("${ARGS[$i]}")
       ;;
+    --protect-read)
+      i=$((i+1))
+      [ "$i" -lt "${#ARGS[@]}" ] || { echo "--protect-read needs a path"; exit 2; }
+      PROTECT_READ+=("${ARGS[$i]}")
+      ;;
     claude|codex|antigravity) TARGETS+=("$a") ;;
-    *) echo "unknown arg: $a (want: claude codex antigravity --protect PATH --uninstall)"; exit 2 ;;
+    *) echo "unknown arg: $a (want: claude codex antigravity --protect PATH --protect-read PATH --uninstall)"; exit 2 ;;
   esac
   i=$((i+1))
 done
@@ -85,6 +92,30 @@ record_protect_paths() {
     grep -Fxq -- "$pth" "$PROTECT_FILE" || printf '%s\n' "$pth" >> "$PROTECT_FILE"
   done
   echo "✓ protected paths recorded in $PROTECT_FILE"
+}
+
+# The read floor is a second list, and it is not a spelling of the first one:
+# -protect-path deliberately lets read-only tools through, so a secret that an
+# agent may not read has to be named where the guard checks reads. A credential
+# directory belongs here, because no policy the agent can edit can lift it.
+record_protect_read_paths() {
+  [ "${#PROTECT_READ[@]}" -gt 0 ] || return 0
+  local pth
+  for pth in "${PROTECT_READ[@]}"; do
+    case "$pth" in
+      /*) ;;
+      *) echo "--protect-read needs an absolute path, got: $pth"; exit 2 ;;
+    esac
+    case "$pth" in
+      *$'\n'*) echo "--protect-read rejects a path containing a newline"; exit 2 ;;
+    esac
+  done
+  mkdir -p "$(dirname "$PROTECT_READ_FILE")"
+  touch "$PROTECT_READ_FILE"
+  for pth in "${PROTECT_READ[@]}"; do
+    grep -Fxq -- "$pth" "$PROTECT_READ_FILE" || printf '%s\n' "$pth" >> "$PROTECT_READ_FILE"
+  done
+  echo "✓ protected read paths recorded in $PROTECT_READ_FILE"
 }
 
 # Build tg once so the hook has something to call.
@@ -340,8 +371,12 @@ else
   if [ "${#PROTECT[@]}" -gt 0 ]; then
     check_target_path "$PROTECT_FILE" "the protected-paths file"
   fi
+  if [ "${#PROTECT_READ[@]}" -gt 0 ]; then
+    check_target_path "$PROTECT_READ_FILE" "the protected-read-paths file"
+  fi
   CHECK_ONLY=0
   record_protect_paths
+  record_protect_read_paths
   install_targets
 fi
 

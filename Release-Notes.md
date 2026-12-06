@@ -71,6 +71,13 @@ See [docs/protect.md](docs/protect.md).
   but re-running `tg protect -apply` regenerates the hook arguments, and those
   carry the new read floors. Treat a hook-argument refresh as its own change,
   separate from a policy edit.
+- **`examples/coding-agent-guard` can set a read floor.** The shipped wrapper
+  reads `~/.tool-guard/protect-read-paths` (`TG_PROTECT_READ_FILE`) and passes
+  each line to `tg hook` as `-protect-read-path`; `install.sh --protect-read
+  /abs/path` records a path there. The list is empty until you fill it, so an
+  existing install changes nothing until you re-run `install.sh` with the flag.
+  Put credential directories in it: `-protect-path` deliberately lets read-only
+  tools through, so a directory you protect from writes was still readable.
 - **A rule prefix written with a leading `~` now expands.** `~/.ssh` in
   `denied_path_prefixes`, `allowed_path_prefixes`, `path_classify`,
   `write_classify` or `-protect-path` used to name the literal directory `~` and

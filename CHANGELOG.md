@@ -58,6 +58,15 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   an agent blocked from writing a credential directory could still read it; this
   flag closes that. Read protection is opt-in and does not change what
   `-protect-path` decides.
+ - `examples/coding-agent-guard`: the shipped wrapper now reads a second list,
+   `~/.tool-guard/protect-read-paths` (`TG_PROTECT_READ_FILE`), and passes each
+   line to `tg hook` as `-protect-read-path`. `install.sh --protect-read
+   /abs/path` records a path there, the way `--protect` records write floors.
+   The list has no built-in entries: a read floor can only deny, and an agent
+   that was blocked, and the person reading the log with it, need to open the
+   policy file that blocked it. Without this the flag existed only for
+   `tg protect`, and the documented install path for the other two harnesses had
+   no way to set a read floor at all.
 - `domain.ActionEnvelope` gains `Cwd`. It carries the working directory the
   harness reported, so a relative target in a tool call is resolved where the
   agent is rather than where the short-lived guard process happens to run. An

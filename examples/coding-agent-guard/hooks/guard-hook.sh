@@ -17,7 +17,10 @@
 #   TG_AUDIT_LOG         audit log file        default $TG_STATE_DIR/hook-audit-<UTC date>.jsonl
 #   TG_PROTECT_FILE      protected paths, one absolute path per line
 #                                              default $TG_STATE_DIR/protect-paths
-#   TG_PROTECT_BASELINE  0 turns off the built-in protected paths
+#   TG_PROTECT_READ_FILE protected READ paths, one absolute path per line.
+#                                              Default file, no default entries.
+#   TG_PROTECT_BASELINE  0 turns off the built-in protected paths (the write
+#                        floor; the read floor has no built-in entries)
 #   TG_ESCALATE_AS       ask or deny; default ask for claude and antigravity,
 #                        deny for codex
 #   TG_AGY_ESCALATION    force_ask or ask: the word an escalation takes in
@@ -33,6 +36,7 @@ TG_POLICIES="${TG_POLICIES:-$here/../policies}"
 TG_STATE_DIR="${TG_STATE_DIR:-$HOME/.tool-guard}"
 TG_AUDIT_LOG="${TG_AUDIT_LOG:-$TG_STATE_DIR/hook-audit-$(date -u +%Y-%m-%d).jsonl}"
 TG_PROTECT_FILE="${TG_PROTECT_FILE:-$TG_STATE_DIR/protect-paths}"
+TG_PROTECT_READ_FILE="${TG_PROTECT_READ_FILE:-$TG_STATE_DIR/protect-read-paths}"
 
 case "$harness" in
   claude)
@@ -125,6 +129,29 @@ fi
 if [ "${#protect[@]}" -gt 0 ]; then
   for p in "${protect[@]}"; do
     args+=(-protect-path "$p")
+  done
+fi
+
+# The read floor, from its own file. -protect-path deliberately lets read-only
+# tools through, which is right for a file the agent must not tamper with and
+# wrong for a secret: an agent that cannot write a key file can still read it
+# into its context. The two floors therefore take two lists, and the read list
+# starts EMPTY on purpose. A path on it is denied with no policy in sight, so it
+# is for material no agent should ever see (credential stores, key trees). The
+# guard's own files stay readable: an agent, and the person debugging it, must
+# be able to read the rule that blocked something. Writes to them stay denied.
+readFloor=()
+if [ -f "$TG_PROTECT_READ_FILE" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      ''|'#'*) continue ;;
+    esac
+    readFloor+=("$line")
+  done < "$TG_PROTECT_READ_FILE"
+fi
+if [ "${#readFloor[@]}" -gt 0 ]; then
+  for p in "${readFloor[@]}"; do
+    args+=(-protect-read-path "$p")
   done
 fi
 

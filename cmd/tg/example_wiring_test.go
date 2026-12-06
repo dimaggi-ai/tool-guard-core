@@ -182,15 +182,25 @@ func codeOnly(script string) string {
 // each harness config names.
 func installExample(t *testing.T, home string, protect ...string) map[string]string {
 	t.Helper()
+	flags := []string{}
+	for _, p := range protect {
+		flags = append(flags, "--protect", p)
+	}
+	return installExampleWithFlags(t, home, flags)
+}
+
+// installExampleWithFlags runs the shipped install.sh for all three harnesses
+// with extra flags (--protect, --protect-read, …) and returns the one hook
+// command each harness config names.
+func installExampleWithFlags(t *testing.T, home string, flags []string) map[string]string {
+	t.Helper()
 	exampleHooksTg(t)
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Fatalf("install.sh needs jq; install it so this test can run: %v", err)
 	}
 	dir := exampleDir(t)
 	args := []string{filepath.Join(dir, "install.sh"), "claude", "codex", "antigravity"}
-	for _, p := range protect {
-		args = append(args, "--protect", p)
-	}
+	args = append(args, flags...)
 	cmd := exec.Command("bash", args...)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TG_BIN=" + exampleHooksTg(t)}
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -278,7 +288,8 @@ func TestInstallerGeneratedCommandIsInert(t *testing.T) {
 var installerPrintedLines = []string{
 	"command -v jq >/dev/null 2>&1 || { echo \"install.sh needs 'jq' on PATH\"; exit 2; }",
 	"[ \"$i\" -lt \"${#ARGS[@]}\" ] || { echo \"--protect needs a path\"; exit 2; }",
-	"*) echo \"unknown arg: $a (want: claude codex antigravity --protect PATH --uninstall)\"; exit 2 ;;",
+	"[ \"$i\" -lt \"${#ARGS[@]}\" ] || { echo \"--protect-read needs a path\"; exit 2; }",
+	"*) echo \"unknown arg: $a (want: claude codex antigravity --protect PATH --protect-read PATH --uninstall)\"; exit 2 ;;",
 	"[ \"${#TARGETS[@]}\" -eq 0 ] && { echo \"no supported agent (claude/codex/agy) found on PATH\"; exit 1; }",
 	"echo \"install.sh requires a repository path containing only ASCII letters, digits, slash, dot, underscore or hyphen:\"",
 	"echo \"  $HOOK_DIR\"",
@@ -287,6 +298,10 @@ var installerPrintedLines = []string{
 	"*$'\\n'*) echo \"--protect rejects a path containing a newline\"; exit 2 ;;",
 	"grep -Fxq -- \"$pth\" \"$PROTECT_FILE\" || printf '%s\\n' \"$pth\" >> \"$PROTECT_FILE\"",
 	"echo \"✓ protected paths recorded in $PROTECT_FILE\"",
+	"*) echo \"--protect-read needs an absolute path, got: $pth\"; exit 2 ;;",
+	"*$'\\n'*) echo \"--protect-read rejects a path containing a newline\"; exit 2 ;;",
+	"grep -Fxq -- \"$pth\" \"$PROTECT_READ_FILE\" || printf '%s\\n' \"$pth\" >> \"$PROTECT_READ_FILE\"",
+	"echo \"✓ protected read paths recorded in $PROTECT_READ_FILE\"",
 	"echo \"→ building tg ...\"",
 	"cp -p \"$1\" \"$1.bak-toolguard\" && echo \"  backed up $1 -> $1.bak-toolguard\"",
 	"[ -f \"$1\" ] || echo '{}' > \"$1\"",

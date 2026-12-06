@@ -154,6 +154,26 @@ The credential paths now appear in the hook arguments of a fresh install, and of
 an existing install that re-runs `tg protect -apply` — which is a binary upgrade
 effect to know about, separate from any policy edit.
 
+In the `examples/coding-agent-guard` wiring the same floor is a file, not a flag:
+the wrapper reads `~/.tool-guard/protect-read-paths` (override with
+`TG_PROTECT_READ_FILE`) and passes each line to `tg hook` as `-protect-read-path`.
+The installer writes to it when you pass `--protect-read /abs/path`. That list
+starts empty, unlike the write floor's built-in set. A read floor can only deny,
+never escalate, and an agent that was just blocked — and the person reading the
+audit log with it — needs to open the policy file that blocked it. So the
+guard's own files stay readable and write-denied in that wiring. If you want a
+human answer before the agent reads the rulebook, use the starter policy or a
+`read_classify` rule with `effect: escalate`, and keep the file floor for
+material no agent should ever see.
+
+The two wirings differ on purpose. The managed install puts the guard's own
+policy, state, backup and audit paths on the read floor: there the guard is a
+control plane, and a rule set an agent can read is a rule set it can aim at. The
+example wiring leaves them readable, because an agent that was just blocked and a
+person debugging a hook need to see the rule. Both are defensible; pick one and
+say so in your deployment notes. `--protect-read` is how you move the example
+wiring toward the managed posture.
+
 ```yaml
   - rule_id: review-reads-outside-the-checkouts
     rule_type: path
