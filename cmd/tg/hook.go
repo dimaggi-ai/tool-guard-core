@@ -134,6 +134,9 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 	var protectPath repeatablePathFlag
 	fs.Var(&protectPath, "protect-path", "path prefix denied before policy eval; repeat for multiple paths")
 	protectSelf := fs.Bool("protect-self", false, "shorthand: also protect the policy dir/file and $HOME/.claude from writes")
+	protectReadPaths := fs.String("protect-read-paths", "", "comma list of path prefixes; a file-read tool (read/grep/glob/ls…) or a shell command that NAMES one is denied BEFORE policy eval, unconditionally. Opt-in: -protect-path stays write-only so an existing install keeps its behaviour")
+	var protectReadPath repeatablePathFlag
+	fs.Var(&protectReadPath, "protect-read-path", "path prefix denied to reads as well as writes; repeat for multiple paths")
 	auditLog := fs.String("audit-log", "", "append each hook decision to this SHA-256 hash-chained JSONL log (tamper-evident, verify with `tg verify`); empty disables")
 	unknownToolsDeny := fs.Bool("unknown-tools-deny", false, "deny any tool_name not declared in scope.tool_names of some loaded ENFORCEMENT policy (closes the tool-name-spoofing/new-tool-goes-ungoverned class); mirrors tg-proxy's -unknown-tools-deny")
 	dispatch := fs.String("dispatch", "", "gh_read: after policy evaluation allows a shell tool call (a known shell tool name, or a tool in group shell with a command parameter), allow verified gh reads; validated literal pwd/ls return no decision in the claude dialect and ask in other dialects; everything else asks and every internal error denies")
@@ -346,6 +349,23 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 		if violated, reason := engine.ViolatesProtectedPaths(withHarnessCwd(e, in.Cwd), protectList); violated {
 			emitAudited("deny", reason, nil)
 			return 0
+		}
+	}
+
+	// ── Protected READ paths — the same unconditional pre-policy floor, and
+	// deliberately a separate flag. The write-side primitive exempts read-only
+	// tool names, because protecting a path must not break reading it. That is
+	// right for the guard's own configuration and wrong for secrets: an agent
+	// that cannot WRITE ~/.ssh can still READ it into its context. So the read
+	// floor is a distinct operator switch, named in the generated hook args, so
+	// what is read-protected stays visible.
+	readProtectList := append(splitCSVPaths(*protectReadPaths), protectReadPath...)
+	if len(readProtectList) > 0 {
+		for e := range envs.protectViews() {
+			if violated, reason := engine.ViolatesProtectedReadPaths(withHarnessCwd(e, in.Cwd), readProtectList); violated {
+				emitAudited("deny", reason, nil)
+				return 0
+			}
 		}
 	}
 
@@ -881,6 +901,7 @@ func hookEnvelope(tool string, in hookInput, agentID string) *domain.ActionEnvel
 		OrgID:      "local",
 		ToolName:   tool,
 		ToolGroup:  hookToolGroup(tool),
+		Cwd:        in.Cwd,
 		Parameters: hookParams(in),
 	}
 }
@@ -998,11 +1019,17 @@ func hookToolGroup(tool string) string {
 	// coding-agent-context-files never sees the write at all.
 	case "write_file", "write_to_file", "replace", "replace_file_content", "multi_replace_file_content":
 		return "filesystem_writes"
-	case "read", "read_file", "view_file":
-		return "filesystem"
 	case "http", "fetch", "webfetch", "web_fetch", "read_url_content":
 		return "network_egress"
 	default:
+		// One table for the read surface: the same one the read classifiers use
+		// to find the path a call touches. Before this, a Grep or Glob call fell
+		// into the default "shell" bucket, so shell-scoped policies evaluated a
+		// call that runs no shell and a tool_groups:[filesystem] policy never
+		// saw the read surface at all.
+		if engine.IsFileReadTool(tool) {
+			return "filesystem"
+		}
 		return "shell"
 	}
 }
@@ -1175,7 +1202,9 @@ Usage:
           [-fail-closed] [-fail-closed-tools bash,write,edit]
           [-fail-closed-groups shell,filesystem_writes,network_egress]
           [-protect-path PATH ...] [-protect-paths P1,P2]
-          [-protect-self] [-unknown-tools-deny] [-audit-log FILE] [-dispatch gh_read]
+          [-protect-self] [-protect-path PATH ...] [-protect-paths P1,P2]
+          [-protect-read-path PATH ...] [-protect-read-paths P1,P2]
+          [-unknown-tools-deny] [-audit-log FILE] [-dispatch gh_read]
 
 Reads ONE PreToolUse JSON object on stdin, evaluates it, and writes one
 decision to stdout. Always exits 0.

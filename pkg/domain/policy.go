@@ -215,6 +215,16 @@ type Condition struct {
 	// = "rule fires".
 	WriteClassify *WriteClassify `json:"write_classify,omitempty"`
 
+	// ReadClassify, if non-nil, governs a file-READING tool call
+	// (read/grep/glob/ls and their per-agent spellings): which paths it may
+	// open. A COVERAGE rule for the read surface — reads otherwise pass
+	// ungoverned, because an agent CLI's own "working directories" gate is
+	// only a default ask and says nothing about what a shell command reads.
+	// Returning true = "rule fires" (the rule's own effect then decides deny
+	// vs escalate). Symlink-resolved forms are always tested, exactly like
+	// write_classify.
+	ReadClassify *ReadClassify `json:"read_classify,omitempty"`
+
 	// HTTPClassify, if non-nil, governs an outbound-HTTP tool call
 	// (http/fetch): the destination host, scheme, port, and method. A
 	// COVERAGE rule for the egress surface. Returning true = "rule fires".
@@ -441,7 +451,7 @@ type ShellRequire struct {
 // or a sql/path/shell/llm/write/http classify leaf).
 func (c *Condition) IsLeaf() bool {
 	return c.CommandClassify != nil || c.SQLClassify != nil || c.PathClassify != nil || c.ShellClassify != nil ||
-		c.LLMClassify != nil || c.WriteClassify != nil || c.HTTPClassify != nil || c.SecretClassify != nil ||
+		c.LLMClassify != nil || c.WriteClassify != nil || c.ReadClassify != nil || c.HTTPClassify != nil || c.SecretClassify != nil ||
 		(c.Field != "" && c.Operator != "")
 }
 
@@ -493,6 +503,57 @@ type WriteRequire struct {
 	// these Go RE2 patterns. Deny-only (literal detection, never
 	// redaction). Use for "don't let the agent write a known-bad marker."
 	DeniedContentRegex []string `json:"denied_content_regex,omitempty"`
+}
+
+// ReadClassify is the per-rule config for a file-reading leaf condition. It
+// mirrors write_classify's path predicates but applies to READS, and it never
+// inspects content (a read is never a mutation).
+type ReadClassify struct {
+	// PathField is a dotted envelope path to add to the target set. It may
+	// hold a string or a list of strings. It is used IN ADDITION to the
+	// automatic collection below, never instead of it. Left empty, the
+	// automatic collection alone decides: parameters.file_path, path, paths,
+	// file, files, filename, notebook_path — plus the search/glob shapes
+	// parameters.pattern, glob, glob_pattern and include, whose wildcard part
+	// is reduced to its static directory prefix before matching.
+	PathField string `json:"path_field,omitempty"`
+
+	Require ReadRequire `json:"require"`
+}
+
+// ReadRequire enumerates the predicates a file read must satisfy. Empty or
+// zero fields are not checked.
+type ReadRequire struct {
+	// AllowedPathPrefixes, when non-empty, requires every read target to be
+	// under one of these canonical prefixes (component-boundary matching plus
+	// "*"/"**" wildcards, the same matcher as path_classify). A target that
+	// lands outside the set fires the rule. Pair with effect: escalate while
+	// rolling out, effect: deny for a hard block.
+	AllowedPathPrefixes []string `json:"allowed_path_prefixes,omitempty"`
+
+	// DeniedPathPrefixes fires the rule when any read target is under one of
+	// these prefixes (credential directories, another user's home, a checkout
+	// the session was never granted). Evaluated FIRST, so a denied prefix
+	// always wins over the allow-list.
+	DeniedPathPrefixes []string `json:"denied_path_prefixes,omitempty"`
+
+	// ShellAllowedPathPrefixes is the confinement predicate for a shell call.
+	// AllowedPathPrefixes is a containment question and a command line cannot
+	// answer it, so it deliberately does not apply to shell calls. This field
+	// opts in to a weaker, honest rule: read the path-shaped words the command
+	// names, resolve them against the reported cwd, and fire when one lands
+	// outside every prefix listed here. A command that names no path (git
+	// status) never fires, and a command the tokenizer cannot read is not
+	// judged. Use effect: escalate, not deny — the rule reads text, not
+	// behaviour.
+	ShellAllowedPathPrefixes []string `json:"shell_allowed_path_prefixes,omitempty"`
+
+	// ResolveSymlinks is retained for schema parity. Like write_classify,
+	// read_classify ALWAYS tests the symlink-resolved form of each target and
+	// each prefix next to the absolute-cleaned form — a read through a
+	// symlinked directory is exactly the evasion this must catch. Setting the
+	// flag has no additional effect.
+	ResolveSymlinks bool `json:"resolve_symlinks,omitempty"`
 }
 
 // HTTPClassify is the per-rule config for an outbound-HTTP leaf. Governs

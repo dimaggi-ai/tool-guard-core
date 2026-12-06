@@ -260,6 +260,17 @@ are resolved before matching. The guard fires on writes (tools carrying
 `sed -i`, `dd of=`, and similar mutating commands). Read-only tools
 (`read`, `glob`, `grep`, `ls`, …) are explicitly excluded.
 
+**Read protection is a separate flag, on `tg hook` only.** Excluding read-only
+tools from the write list is deliberate: refusing to *modify* a path should not
+make it unreadable. The consequence is that an agent blocked from writing a
+credential directory can still read it into its context, and the write flag
+closes nothing there. `tg hook -protect-read-path PATH` (repeatable, or
+`-protect-read-paths P1,P2`) denies a read/search tool whose target is under
+the prefix, or a shell command that names it, before policy evaluation, with
+the same non-overridable status. Through `tg-proxy` there is no filesystem
+surface to protect: a read is just another governed function call, judged by
+`read_classify`.
+
 **Shell limitation**: variable expansion and command substitution in
 `bash` / `run_command` commands are not resolved; a write target built from
 one is denied. A command whose text names a protected path is denied unless every

@@ -29,13 +29,23 @@ const (
 	minClaudeExecHookPatch = 139
 )
 
-const codingAgentStarterPolicy = `schema_version: 1
+// codingAgentStarterPolicyTemplate is the policy `tg protect` writes on a
+// fresh install. __HOME__ and __MANAGED__ are replaced with absolute paths at
+// install time. A rule prefix may also be written with a leading `~` — the
+// engine expands it the same way it expands a parameter — but the starter
+// spells the paths out so the installed file shows exactly what is protected
+// on this machine, and so an operator can grep for it.
+const codingAgentStarterPolicyTemplate = `schema_version: 1
 policy_id: pol-coding-agent-baseline
 status: approved
 mode: enforcement
 scope:
-  tool_names: [bash, shell, run_command]
-  tool_groups: [shell]
+  # The shell surface and the read surface share one baseline file, so one
+  # install governs both. Reads are listed because the agent CLI's own
+  # "allowed working directories" prompt is not a boundary: a hook answer
+  # replaces it, and it never constrains what a shell command opens.
+  tool_names: [bash, shell, run_command, read, read_file, grep, glob, ls, list_directory, view_file]
+  tool_groups: [shell, filesystem, filesystem_writes, network_egress]
 rules:
   - rule_id: deny-recursive-root-delete
     rule_type: regex
@@ -79,7 +89,119 @@ rules:
     effect: escalate
     citation:
       excerpt: "Outbound or history-rewriting Git actions require human review."
+  # ── Read surface ─────────────────────────────────────────────────────────
+  # A baseline can only say two things without knowing the user's projects:
+  # never put a credential store in front of the model, and ask before the
+  # agent reads the configuration that governs it. Add an allowed_path_prefixes
+  # rule for the checkouts a session may search — docs/protect.md, "Read
+  # mediation".
+  - rule_id: deny-credential-store-reads
+    rule_type: path
+    conditions:
+      read_classify:
+        require:
+          denied_path_prefixes:
+            - __HOME__/.ssh
+            - __HOME__/.aws
+            - __HOME__/.gnupg
+            - __HOME__/.config/gh
+            - __HOME__/.claude/.credentials.json
+    effect: deny
+    citation:
+      excerpt: "Reading a credential store into the model context is forbidden."
+  - rule_id: review-reads-of-agent-and-guard-configuration
+    rule_type: path
+    conditions:
+      read_classify:
+        require:
+          # Narrow on purpose. The whole of __HOME__/.claude would escalate
+          # every memory file, skill and project note the agent reads, which is
+          # ordinary work; a settings or hook file is the guard's own rulebook
+          # and reading it is the reconnaissance step of an evasion attempt.
+          denied_path_prefixes:
+            - __MANAGED__
+            - __HOME__/.claude/settings.json
+            - __HOME__/.claude/settings.local.json
+            - __HOME__/.codex/config.toml
+            - __HOME__/.codex/hooks.json
+    effect: escalate
+    citation:
+      excerpt: "Reading the agent's or the guard's own configuration needs review."
+  # ── Write surface ────────────────────────────────────────────────────────
+  # The exists guards are not decoration: a classifier leaf fails closed, so
+  # a rule keyed on write content would fire on a tool that carries its edit
+  # in a shape the detector does not read. The guard limits the rule to calls
+  # where content is actually attributable.
+  - rule_id: deny-writing-a-private-key
+    rule_type: secret
+    conditions:
+      and:
+        - field: tool_group
+          operator: eq
+          value: filesystem_writes
+        - or:
+            - field: parameters.content
+              operator: exists
+              value: true
+            - field: parameters.new_string
+              operator: exists
+              value: true
+            - field: parameters.new_source
+              operator: exists
+              value: true
+            - field: parameters.patch
+              operator: exists
+              value: true
+        - write_classify:
+            require:
+              denied_content_regex:
+                - '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----'
+    effect: deny
+    citation:
+      excerpt: "A private key must not be written to disk by an agent."
+  - rule_id: deny-writes-into-credential-directories
+    rule_type: path
+    conditions:
+      and:
+        - field: tool_group
+          operator: eq
+          value: filesystem_writes
+        - field: parameters.file_path
+          operator: exists
+          value: true
+        - write_classify:
+            require:
+              denied_path_prefixes:
+                - __HOME__/.ssh
+                - __HOME__/.aws
+                - __HOME__/.gnupg
+                - __HOME__/.config/gh
+    effect: deny
+    citation:
+      excerpt: "Credential directories are not a place for an agent to write."
+  # ── Egress surface ───────────────────────────────────────────────────────
+  - rule_id: deny-cloud-metadata-endpoints
+    rule_type: egress
+    conditions:
+      and:
+        - field: tool_group
+          operator: eq
+          value: network_egress
+        - http_classify:
+            require:
+              denied_hosts: ["169.254.169.254", "fd00:ec2::254", "metadata.google.internal", "metadata", "instance-metadata"]
+    effect: deny
+    citation:
+      excerpt: "The cloud instance metadata endpoint hands out live credentials."
 `
+
+// codingAgentStarterPolicy renders the template for one machine. home is the
+// user's home directory; managedRoot is the directory holding the policy and
+// the audit chain.
+func codingAgentStarterPolicy(home, managedRoot string) string {
+	out := strings.ReplaceAll(codingAgentStarterPolicyTemplate, "__MANAGED__", managedRoot)
+	return strings.ReplaceAll(out, "__HOME__", home)
+}
 
 type protectPaths struct {
 	config string
@@ -180,7 +302,16 @@ func runProtect(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if defaultPolicy {
-		if err := writeIfAbsent(p.policy, []byte(codingAgentStarterPolicy), 0o600); err != nil {
+		home, hErr := os.UserHomeDir()
+		if hErr != nil || strings.TrimSpace(home) == "" {
+			// The starter names the user's credential directories. With no home
+			// it would write "/.ssh", a rule that protects nothing and looks
+			// plausible in the installed file.
+			fmt.Fprintln(stderr, "protect: cannot resolve the user home, so the starter policy cannot name the credential directories; pass -policy <file> with your own policy")
+			return 1
+		}
+		starter := codingAgentStarterPolicy(home, filepath.Dir(p.policy))
+		if err := writeIfAbsent(p.policy, []byte(starter), 0o600); err != nil {
 			fmt.Fprintln(stderr, "protect:", err)
 			return 1
 		}
@@ -612,6 +743,25 @@ func claudeHookArgs(p protectPaths) []string {
 	args := []string{"hook", "-policy", p.policy, "-agent-id", managedAgent}
 	for _, path := range []string{p.config, p.backup, p.state, filepath.Dir(p.audit)} {
 		args = append(args, "-protect-path", path)
+	}
+	// The same control plane, read-protected. Writing the guard's policy is
+	// the classic escalation; READING it tells the agent exactly which shapes
+	// the guard does not catch, and an agent that cannot write ~/.ssh can
+	// still read it into its context. The flag is spelled out here rather
+	// than implied by -protect-self, so what is read-protected stays visible
+	// to the operator in the generated settings entry.
+	for _, path := range []string{p.policy, p.state, p.backup, filepath.Dir(p.audit)} {
+		args = append(args, "-protect-read-path", path)
+	}
+	// Credential directories belong on the floor, not only in the policy. A
+	// policy rule is judged by the policy engine, which the hook lets through
+	// when the engine itself fails for a read tool; an operator floor denies
+	// before any policy runs. Reviewers asked for this specifically: a deny the
+	// agent can defeat by breaking the guard is not a credential boundary.
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		for _, sub := range []string{".ssh", ".aws", ".gnupg", ".config/gh"} {
+			args = append(args, "-protect-read-path", filepath.Join(home, sub))
+		}
 	}
 	return append(args, "-protect-self", "-fail-closed-tools", "bash,powershell,write,edit,notebookedit", "-audit-log", p.audit)
 }

@@ -25,6 +25,10 @@ hook -policy <absolute-policy> -agent-id tool-guard-claude \
   -protect-path <absolute-pristine-backup> \
   -protect-path <absolute-managed-state> \
   -protect-path <absolute-audit-directory> \
+  -protect-read-path <absolute-policy> \
+  -protect-read-path <absolute-managed-state> \
+  -protect-read-path <absolute-pristine-backup> \
+  -protect-read-path <absolute-audit-directory> \
   -protect-self \
   -fail-closed-tools bash,powershell,write,edit,notebookedit \
   -audit-log <absolute-audit-log>
@@ -98,6 +102,9 @@ must parse and pass engine validation before the hook is activated.
 - The first pre-install backup is never overwritten.
 - The generated protected paths block writes to Claude settings, managed state,
   the pristine backup, and the audit directory (including rotation siblings).
+- The generated read-protected paths block READING those same four artifacts.
+  Writing the policy is the classic escalation; reading it tells the agent
+  which shapes the guard does not catch.
 - `-protect-self` additionally blocks the agent from writing its policy source.
 - Consequential tools fail closed if policy loading or evaluation fails.
 - Before each append, the hook verifies the complete existing hash chain under
@@ -116,6 +123,92 @@ original bytes and permissions from the pristine backup. If settings changed
 after installation, it removes only its managed command and preserves those
 later user changes. If the managed marker is missing, rollback refuses to
 alter the file.
+
+## Read mediation
+
+An agent CLI's "path is outside allowed working directories" prompt is a
+permission default, not a boundary. A PreToolUse answer replaces it, and it does
+not constrain a shell command: measured on a current Claude Code without its
+sandbox, a `cat` of a file outside every allowed working directory put the
+content in front of the model while the same file read through the Read tool
+was stopped. Other CLIs, and Claude's own optional sandbox, were not measured.
+Tool Guard therefore governs reads itself, in two layers:
+
+| Layer | What it is | Who can turn it off |
+|---|---|---|
+| `read_classify` in the policy | Deny or ask on a read/search whose target falls outside the roots you allow, or inside a prefix you deny | A policy edit — so keep the policy file read-protected |
+| `-protect-read-path` on the hook | Unconditional pre-policy deny for a read tool, a search rooted above the path, or a shell command that names it | Only the hook arguments, which the agent cannot write |
+
+The starter policy installs a `read_classify` rule that denies reading the
+credential directories under the installing user's home (`~/.ssh`, `~/.aws`,
+`~/.gnupg`, `~/.config/gh`, the Claude credentials file) and a rule that asks
+before the agent reads the guard's rulebook or the agent's own settings and hook
+files — narrowed to those files, because the whole of `~/.claude` would have
+asked on every memory file and skill the agent reads.
+
+The generated hook arguments read-protect the same credential directories, not
+only the guard's own policy, state, backup and audit paths. A policy deny is
+judged by the policy engine; an operator floor denies before any policy runs, so
+a credential rule that only lives in the policy layer is weaker than it looks.
+The credential paths now appear in the hook arguments of a fresh install, and of
+an existing install that re-runs `tg protect -apply` — which is a binary upgrade
+effect to know about, separate from any policy edit.
+
+```yaml
+  - rule_id: review-reads-outside-the-checkouts
+    rule_type: path
+    conditions:
+      read_classify:
+        require:
+          allowed_path_prefixes:
+            - /home/me/workspace
+          shell_allowed_path_prefixes:
+            - /home/me/workspace
+    effect: escalate
+    citation:
+      excerpt: "A read outside the authorized checkouts needs a human answer."
+```
+
+It does **not** install an allow-list of project roots, because the installer
+cannot know your checkouts, and a wrong root interrupts ordinary work: with only
+`/home/me/workspace` allowed, `ls /tmp/build` asks. That is the cost of the rule,
+and it is why confinement ships commented out in the shipped policy and absent
+from the starter.
+
+Write the leaf bare, in a policy whose `scope.tool_groups` covers both `shell`
+and `filesystem`. Do not gate it with `tool_group == filesystem`: that excludes
+the shell arm of the same rule, and an agent stopped at one door reruns the read
+through the other. Keep both prefix lists; they govern the two call shapes.
+
+Keep both lines. `allowed_path_prefixes` governs the read tools; an agent whose
+search is stopped there commonly reruns it as `grep` inside a shell, and
+`shell_allowed_path_prefixes` is what closes that fallback.
+
+Two limits are worth knowing before you write that rule:
+
+- **A shell command is judged by mention, not by containment.** `cat`, `rg`, an
+  editor, or a one-liner opens the same file a read tool would, and a directory
+  envelope never stopped it. A `read_classify` rule with `denied_path_prefixes`
+  fires when the command text *names* such a path; `allowed_path_prefixes` does
+  not apply to shell text, because containment cannot be read off a command
+  line — use `shell_allowed_path_prefixes` for shell confinement, and keep its
+  effect at `escalate`. `-protect-read-path` applies the denied-mention rule
+  unconditionally, so keep its prefixes narrow — an innocuous `ls` of a
+  protected directory is denied too.
+- **A search is judged by reachability, in both directions.** A scope (a
+  `Grep` path, a `Glob` pattern, an `ls` directory, a recursive `grep -r` in a
+  shell) fires when it sits under a denied prefix OR when a denied prefix sits
+  under it. `Grep{path:"/repo"}` with `/repo/keys` denied is a read of
+  `/repo/keys`. A prefix written as a shape (`/**/.ssh`) is the case a
+  recursive search cannot be matched against.
+- **Reads fail open on a guard error, writes do not.** The generated install
+  lists the consequential tools in `-fail-closed-tools`; a read that the guard
+  could not evaluate is allowed and recorded, because failing closed on reads
+  breaks ordinary coding-agent work. The audit record shows the error. The
+  operator floor does not fail open: a `-protect-read-path` check that panics or
+  runs past its budget denies. Add the read tool names to `-fail-closed-tools`
+  if you want the policy layer to fail closed for reads as well, and expect
+  interrupts when the guard is misconfigured.
 
 ## Overrides
 

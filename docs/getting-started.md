@@ -241,6 +241,8 @@ Key flags:
 | `-protect-self` | Deny writes to the policy dir and `$HOME/.claude` before policy evaluation; a policy cannot turn this off. The shell check has limits, see [operating.md](operating.md) |
 | `-protect-path PATH` | Protect one exact prefix; repeat for multiple paths (preserves commas in names) |
 | `-protect-paths P1,P2` | Additional prefixes to protect (comma-separated) |
+| `-protect-read-path PATH` | Deny a READ (read / grep / glob / ls …) or a shell command that names this prefix, before policy evaluation; repeat per path. Write protection deliberately ignores read-only tool names, so this is the flag that closes "the agent cannot write `~/.ssh` but can read it" |
+| `-protect-read-paths P1,P2` | Additional read-protected prefixes (comma-separated) |
 | `-fail-closed` | Deny on any internal error (tooling glitch, bad policy load) |
 | `-fail-closed-tools bash,powershell,write,edit,notebookedit` | Deny only these tools on error; others fail open |
 | `-unknown-tools-deny` | Deny any tool_name not declared in `scope.tool_names` of a loaded enforcement policy — closes the gap where a new tool the agent starts calling matches no policy and is silently ungoverned |
@@ -249,6 +251,16 @@ Key flags:
 `-protect-self` is the key insight: any deny rule you write inside the
 policy can be edited away by the agent. `-protect-self` runs unconditionally
 at the flag level and cannot be removed by an agent.
+
+The read surface needs the same treatment twice over. First, the hook matcher
+has to cover it: a matcher limited to shell and edit tools never sees `Read`,
+`Grep` or `Glob`, so no policy can govern them. The example above uses an empty
+matcher, which means every tool. Second, an agent CLI's own "path is outside
+the allowed working directories" prompt is not a security boundary: it is a
+permission default, and a PreToolUse answer replaces it. Tool Guard is the
+policy authority inside whatever directory envelope the harness sets; it does
+not widen that envelope, and it does not rely on the envelope to stop a shell
+command from opening any file on the host.
 
 > **Recommended default for enforcing deployments: set `-fail-closed-tools`
 > (or `-fail-closed`).** Without either flag, `tg hook` fails OPEN on any

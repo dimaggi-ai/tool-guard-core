@@ -274,7 +274,8 @@ func TestShippedPoliciesEscalateCredentialOrExfilWritesToAgentConfig(t *testing.
 func leakGapStarterPolicies(t *testing.T) []domain.Policy {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "starter.yaml")
-	if err := os.WriteFile(path, []byte(codingAgentStarterPolicy), 0o600); err != nil {
+	starter := codingAgentStarterPolicy("/home/dev", "/home/dev/.claude/t3-tool-guard/policies")
+	if err := os.WriteFile(path, []byte(starter), 0o600); err != nil {
 		t.Fatalf("write starter policy: %v", err)
 	}
 	return loadLeakGapPolicyFiles(t, path)
@@ -286,8 +287,6 @@ func leakGapStarterPolicies(t *testing.T) []domain.Policy {
 // tool_names [bash, shell, run_command] and tool_groups [shell], so fetch,
 // http, webfetch, write and edit calls match no policy and are allowed.
 func TestProtectStarterPolicyCoversEgressAndWriteToolGroups(t *testing.T) {
-	t.Skip("NOT IMPLEMENTED - contract test kept as the requirement record. deferred LG-B4: changes what `tg protect` writes into a real ~/.claude/settings.json. Coordinator supplies verified text first.")
-
 	policies := leakGapStarterPolicies(t)
 
 	scopeCases := []struct {

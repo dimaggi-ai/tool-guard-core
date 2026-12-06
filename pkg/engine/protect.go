@@ -284,6 +284,12 @@ func violatesProtectedPaths(env *domain.ActionEnvelope, prefixes []string) (bool
 // each prefix: absolute-cleaned plus (when different) symlink-resolved. A
 // prefix that is itself a symlink or a relative path is thus matched against
 // the equally-canonicalized candidate paths.
+//
+// A prefix spelled "~" or "~/..." is expanded to the current user's home:
+// parameters of that spelling ARE expanded on the match side, so a policy
+// prefix left as a tilde would name a path that can never match — a rule that
+// reads as protecting the credential directory and protects nothing. A
+// directory literally named "~" is spelled "/~".
 func expandPrefixes(prefixes []string) []string {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(prefixes))
@@ -292,6 +298,7 @@ func expandPrefixes(prefixes []string) []string {
 		if p == "" {
 			continue
 		}
+		p = expandUserPath(p)
 		for _, c := range canonicalCandidates(p) {
 			if !seen[c] {
 				seen[c] = true
@@ -308,6 +315,21 @@ func expandPrefixes(prefixes []string) []string {
 // so a symlink can neither add a match (traversal) nor remove one (the
 // textual form is always tested, so resolution failure never fails open).
 func canonicalCandidates(p string) []string {
+	return canonicalCandidatesBase("", p)
+}
+
+// canonicalCandidatesBase is canonicalCandidates for a target that may be
+// relative to the AGENT's working directory rather than the guard process's
+// own. The hook runs as a short-lived helper, so its process directory is not
+// where the agent would open the file; the payload's reported cwd is passed as
+// base and the target is made absolute against it before any cleaning or
+// symlink resolution. An empty base keeps the old behaviour (process cwd).
+func canonicalCandidatesBase(base, p string) []string {
+	if expanded := expandUserPath(p); expanded != p {
+		p = expanded
+	} else if joined := withBase(base, p); joined != p {
+		p = joined
+	}
 	out := canonicalCandidatesLexical(p)
 	// path.Clean drops "LINK/.." as text. The kernel follows LINK first,
 	// so "/var/run/../x" can be a file that the cleaned path does not name.
@@ -319,6 +341,33 @@ func canonicalCandidates(p string) []string {
 		}
 	}
 	return out
+}
+
+// withBase joins a relative path onto an absolute base directory. It leaves
+// the path untouched when the base is empty or not absolute, and when the
+// path is already absolute in either spelling (POSIX "/…" or a Windows volume
+// "C:…"), because an absolute target names its own place.
+func withBase(base, p string) string {
+	if base == "" || p == "" {
+		return p
+	}
+	if strings.HasPrefix(p, "/") {
+		return p
+	}
+	if v := volumeNameOf(p); v != "" {
+		return p
+	}
+	if !filepath.IsAbs(base) && !strings.HasPrefix(base, "/") {
+		return p
+	}
+	// Joined without cleaning. filepath.Join resolves "LINK/.." as text, while
+	// the kernel resolves the link first: with /repo/link -> /outside/child, a
+	// read of "link/../secret" opens /outside/secret, but a cleaned join names
+	// /repo/secret, so both a deny list and an allow list judged a file the
+	// call never touched. The raw form is what physicalPath needs to follow the
+	// traversal; the cleaned form is still produced by canonicalCandidatesLexical,
+	// so both spellings are matched.
+	return strings.TrimRight(base, "/") + "/" + p
 }
 
 func containsString(list []string, s string) bool {
@@ -2194,6 +2243,21 @@ func shellHomeDir() (string, error) {
 	}
 	home, err := os.UserHomeDir()
 	return filepath.ToSlash(home), err
+}
+
+// expandUserPath expands a leading "~" or "~/" to the home directory, using
+// the same resolution the shell side uses (HOME first). Agent tools pass
+// "~/x" literally, and a policy author writes "~/x" expecting it to name the
+// same file; if only one side expands, the rule is silently dead.
+func expandUserPath(p string) string {
+	if p != "~" && !strings.HasPrefix(p, "~/") {
+		return p
+	}
+	home, err := shellHomeDir()
+	if err != nil || home == "" {
+		return p
+	}
+	return home + p[1:]
 }
 
 // literalPathCandidates returns the canonical forms of a shell path word,

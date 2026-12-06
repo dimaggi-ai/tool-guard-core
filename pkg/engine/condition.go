@@ -89,6 +89,10 @@ func EvalConditionWithDetail(cond domain.Condition, fields map[string]interface{
 		return evalWriteClassifyWithDetail(cond.WriteClassify, fields)
 	}
 
+	if cond.ReadClassify != nil {
+		return evalReadClassifyWithDetail(cond.ReadClassify, fields)
+	}
+
 	if cond.SecretClassify != nil {
 		return evalSecretClassifyWithDetail(cond.SecretClassify, fields)
 	}
@@ -476,6 +480,7 @@ func FlattenEnvelope(env *domain.ActionEnvelope) map[string]interface{} {
 	fields["envelope_id"] = env.EnvelopeID
 	fields["agent_id"] = env.AgentID
 	fields["session_id"] = env.SessionID
+	fields["cwd"] = env.Cwd
 	fields["org_id"] = env.OrgID
 	fields["tool_name"] = env.ToolName
 	fields["tool_group"] = env.ToolGroup

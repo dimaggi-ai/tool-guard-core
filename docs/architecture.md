@@ -142,6 +142,7 @@ of these classifier conditions:
 | `shell_classify` | Parsed argument vectors, executable allowlists, and shell escapes |
 | `llm_classify` | LLM classification of generation requests, with a local Ollama model (text and images) or a TypeSafe System One model (text only) |
 | `write_classify` | File-write destinations, size ceilings, and denied content |
+| `read_classify` | Read and search destinations, including a search scope given as a wildcard pattern |
 | `http_classify` | Outbound HTTP hosts, schemes, methods, and ports |
 | `secret_classify` | Bounded text scans for provider and generic secret formats |
 

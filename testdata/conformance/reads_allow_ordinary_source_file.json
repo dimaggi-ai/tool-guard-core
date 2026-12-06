@@ -1,0 +1,17 @@
+{
+  "name": "reads_allow_ordinary_source_file",
+  "description": "A Read of an ordinary file inside the project must allow: read mediation that stopped normal work would be reverted within a day.",
+  "policy_file": "../../policies/coding_agent_reads.yaml",
+  "mode": "enforcement",
+  "envelope": {
+    "tool_name": "read",
+    "tool_group": "filesystem",
+    "parameters": {
+      "file_path": "/home/user/project/main.go"
+    }
+  },
+  "expect": {
+    "decision": "allowed",
+    "action_taken": "allowed"
+  }
+}

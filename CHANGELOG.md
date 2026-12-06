@@ -16,6 +16,126 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   directory all stop the call. CI runs the plugin's tests against the `tg` it
   builds. The support matrix does not list this harness, because the harness
   verifier has not run it.
+- `read_classify`: a condition leaf that governs what a file-reading tool
+  opens. `require.allowed_path_prefixes` and `require.denied_path_prefixes`
+  hold the same spelling and canonicalization as `write_classify`. Targets are
+  collected from `file_path`, `file`, `files`, `filename`, `notebook_path`,
+  `abs_path`, `absolute_path`, `target_file`, `path`, `paths`, `glob`,
+  `glob_pattern`, `include`, `dir`, `directory`, `root`, `search_path`,
+  `search_directory`, `base_dir` and `folder`, as a scalar, a list, or a
+  wildcard pattern reduced to its static prefix, so a `Grep`/`Glob` scope that
+  reaches outside the allow-list fires the rule. Key spelling is normalised,
+  so `SearchPath` and `FilePath` are read too. `pattern` is collected only for
+  a glob-shaped tool: for a grep-shaped one it is the text to find, not a place
+  to look. An optional `path_field` adds a key to that collection; it does not
+  replace it. For a shell call the leaf applies `denied_path_prefixes` as a
+  command-text mention rule — a command that names a denied path is a read of
+  it — while `allowed_path_prefixes` does not apply, because containment cannot
+  be established from a command line. A read-tool call with no path and no
+  reported working directory fails closed, like every classifier leaf; a call
+  that reads no file at all (a `WebFetch`) is not a failed read and does not
+  fire.
+- `read_classify` matches a **search scope by reachability in both directions**:
+  the scope under a denied prefix, or a denied prefix UNDER the scope. A
+  `Grep`/`Glob`/`ls` rooted at a parent, and a recursive shell command
+  (`grep -r`, `find -exec`, `tar`, `rsync`) that names the parent, read the
+  denied subtree without ever naming it. The same rule applies on the operator
+  floor below.
+- `read_classify.require.shell_allowed_path_prefixes`: the confinement rule for
+  a shell call. It reads the path-shaped words the command names, resolves
+  relative ones against the reported cwd and any `workdir` the call carries, and
+  fires when one lands outside every listed root; a command that names no path
+  never fires, and neither does the command word itself nor a redirection to
+  `/dev/null`. Measured reason it exists: with only `allowed_path_prefixes`, a
+  headless Claude Code run stopped at the `Grep` tool reran the same search as
+  `grep -rn` in Bash and the file still reached the model.
+- `tg hook -protect-read-path` (repeatable) and `-protect-read-paths`: an
+  operator-level floor that denies a read/search tool, a search rooted above the
+  path, or a shell command that names it, before policy evaluation. The check
+  runs under the same time budget and `recover` as the write-side floor, so a
+  check that panics or runs long denies rather than lets the call through. The
+  existing `-protect-path` floor deliberately ignores read-only tool names, so
+  an agent blocked from writing a credential directory could still read it; this
+  flag closes that. Read protection is opt-in and does not change what
+  `-protect-path` decides.
+- `domain.ActionEnvelope` gains `Cwd`. It carries the working directory the
+  harness reported, so a relative target in a tool call is resolved where the
+  agent is rather than where the short-lived guard process happens to run. An
+  empty `Cwd` keeps the previous behaviour.
+
+### Changed
+
+- `tg hook` classifies read and search tool names (`grep`, `glob`, `ls`,
+  `list_directory`, `search_files`, `read_file`, and the rest of that table)
+  in the `filesystem` tool group. It counted them as `shell` before, so a
+  `tool_groups: [shell]` policy judged a call that runs no shell, and a
+  `tool_groups: [filesystem]` policy never saw the read surface. A policy that
+  relied on the old grouping needs its scope reviewed.
+- The starter policy `tg protect` installs now governs three surfaces instead
+  of one: its scope covers `shell`, `filesystem`, `filesystem_writes` and
+  `network_egress`, and it denies reading credential directories (in a read
+  tool **or** in a shell command that names them), asks before the agent reads
+  the guard's settings and hook files, denies writing a private key,
+  denies writing into credential directories, and denies the cloud
+  instance-metadata endpoint. The generated hook arguments also read-protect the
+  policy file, the managed state, the pristine backup, the audit directory and
+  the credential directories. Fresh installs get this; an existing install keeps
+  the policy and audit paths it recorded, but re-running `tg protect -apply`
+  regenerates the hook arguments, which then carry those read floors.
+
+### Fixed
+
+Findings from a two-reviewer round on this change: an Opus review that ran about
+90 PreToolUse payloads through the built binary, and a Codex review of the diff.
+They reported the same set independently. Each fix carries a test.
+
+- A search rooted at a PARENT of a denied path was allowed by the policy leaf and
+  by the operator floor: `Grep{path:"/repo"}` with `/repo/keys` denied, and the
+  shell form `grep -r secret /repo`. A scope is now matched by reachability in
+  both directions.
+- Reader tool names from other runtimes were not in the table — `view_file`,
+  `list_dir`, `search_file_content`, `mcp__<server>__read_text_file` — and
+  `view_file` had also lost the `filesystem` grouping the old hook table gave it.
+  Such a call fell into the `shell` group, carried no command parameter, and was
+  judged by nothing at all. Reader names are now recognised by table and by name
+  shape, and a shell-grouped call with no command parameter is judged by its file
+  parameters.
+- A shell call that runs in a directory the tool names (`workdir`,
+  `working_directory`, `cwd`) resolved relative targets at the session directory
+  instead, so `cat ./secret` was checked at the wrong place, and the policy leaf
+  and the floor disagreed on the same call.
+- A relative target was joined onto the working directory and cleaned before the
+  symlink check, which resolves `LINK/..` as text while the kernel follows the
+  link first: with `repo/link -> /outside/child`, `link/../secret` opens
+  `/outside/secret` and was judged at `repo/secret`. The join now keeps the raw
+  traversal, so both spellings are matched — `path_classify` and `write_classify`
+  saw the same fix.
+- `Grep`'s `pattern` was read as a path, so searching source text for the literal
+  spelling of a protected path could be denied, and a relative pattern anchored a
+  phantom target. Shell confinement also interrupted the command word and
+  `2>/dev/null`.
+- A starter policy whose scope covered network tools denied every `WebFetch`:
+  the fail-closed rule for "a read with no path" fired on a call that reads no
+  file. It now fires only for a call that could have named one.
+- The starter escalated every read under `~/.claude`, which is every memory file,
+  skill and project note. It is narrowed to the settings and hook files.
+- On a case-insensitive file system, `~/.SSH/id_rsa` opens the same file as
+  `~/.ssh/id_rsa`; the floor folded case and the policy leaf did not. Both now
+  ask the file system, and an allow-list still refuses to fold.
+- `tg protect` with an unresolvable user home wrote rules naming `/.ssh`. It now
+  fails with an explanation.
+
+- `tg lint` gains `read-classify-without-read-scope`: a `read_classify` rule
+  that no call in the policy's scope can be judged by is dead code, and the
+  author gets no other signal.
+
+### Fixed
+
+- A path prefix written with a leading `~` never matched a tool parameter
+  written the same way: the parameter was expanded to the user's home and the
+  prefix was not, so `denied_path_prefixes: ["~/.ssh"]` was a rule that could
+  never fire. Prefixes in `path_classify`, `write_classify`, `read_classify`,
+  `-protect-path` and `-protect-paths` now expand the same way parameters do.
 
 ## [0.9.0] — unreleased
 

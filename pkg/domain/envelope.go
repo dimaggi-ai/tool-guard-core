@@ -49,6 +49,14 @@ type ActionEnvelope struct {
 	ProxyVersion    string `json:"proxy_version,omitempty"`
 	TLSVerified     bool   `json:"tls_verified,omitempty"`
 
+	// Cwd is the working directory the CALLING agent had when it proposed the
+	// call, as reported by the agent runtime (Claude Code and similar hooks
+	// send it). Path classifiers resolve relative targets against this, not
+	// against the guard process's own directory — the guard runs as a
+	// short-lived helper whose cwd is not the agent's. Empty means unknown,
+	// in which case the process cwd remains the fallback.
+	Cwd string `json:"cwd,omitempty"`
+
 	// Integrity
 	Integrity *EnvelopeIntegrity `json:"integrity,omitempty"`
 }

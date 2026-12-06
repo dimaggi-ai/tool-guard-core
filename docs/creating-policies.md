@@ -68,7 +68,7 @@ The former top-level `deep_evaluation` field was removed because no evaluator
 consumed it. Policies that need semantic classification should use an
 `llm_classify` condition.
 
-`tg lint -policy <file>` validates the shape and runs 10
+`tg lint -policy <file>` validates the shape and runs 11
 checks - warnings and errors (see [`tg lint` checks](#tg-lint-checks)).
 A policy that lints with `error`-severity findings will be REFUSED
 by `tg-proxy` at load.
@@ -420,6 +420,119 @@ parity with `path_classify`/`shell_classify` and has no effect here).
 `allowed_path_prefixes` fires the rule — every canonical candidate (lexical
 and symlink-resolved) must independently match an allowed prefix.
 
+### Read classifier
+
+Governs a file-reading tool (read / read_file / view_file / grep / glob / ls /
+list_directory / search_files, and the names other agent CLIs use for the same
+action): which files and which search scopes it may open. Deny-only — it never
+rewrites or redacts what is read.
+
+```yaml
+conditions:
+  read_classify:
+    path_field: parameters.file_path      # optional; ADDS to the automatic collection, never replaces it
+    require:
+      allowed_path_prefixes: [/home/me/project]        # every read target must be under one of these
+      denied_path_prefixes:  [~/.ssh, /etc/ssl/private]
+      shell_allowed_path_prefixes: [/home/me/project]  # optional: confinement for shell calls
+```
+
+A read target is not only the file argument, and the keys split in two, because
+the two kinds are judged differently:
+
+- **exact-file keys** name one file: `file_path`, `file`, `files`, `filename`,
+  `notebook_path`, `abs_path`, `absolute_path`, `target_file`.
+- **scope keys** name a tree the call searches: `path`, `paths`, `glob`,
+  `glob_pattern`, `include`, `dir`, `directory`, `root`, `search_path`,
+  `search_directory`, `base_dir`, `folder` — and `pattern`, but only for a
+  glob-shaped tool (`glob`, `find_by_name`, `list_files`, `match_filepaths`).
+  For a grep-shaped tool `pattern` is the text to find, not a place to look:
+  reading it as a path turned a search for the literal string
+  `"/home/me/.ssh/id_rsa"` into a denial of that read.
+
+Key spelling is normalised, so `SearchPath`, `FilePath` and `abs_path` are all
+read. A wildcard scope is matched as a subtree: the pattern is cut at its first
+`*`, so `/etc/**/id_rsa` contributes the prefix `/etc`.
+
+**A denied prefix BELOW a search root fires.** `Grep{path:"/repo"}` with
+`/repo/keys` denied reads the denied subtree, even though the command and the
+parameter never name it. So the rule is reachability in both directions for a
+scope: the scope under a denied prefix, or a denied prefix under the scope. The
+same rule covers a recursive shell command (`grep -r`, `find -exec`, `tar`,
+`rsync`) that names the parent. A prefix written with a leading wildcard
+(`/**/.ssh`) cannot be enforced against a recursive search: the search names a
+concrete directory and the rule names a shape.
+
+**Relative targets need the caller's working directory.** `tg hook` is a
+short-lived helper process, so its own directory is not where the agent would
+open the file. The envelope's `cwd` field (the hook copies `cwd` from the agent
+payload) anchors a relative target, and a shell parameter that names its own
+directory (`workdir`, `working_directory`, `cwd`) anchors that call's relative
+words — `exec_command{command:"cat ./secret", workdir:"/elsewhere"}` opens
+`/elsewhere/secret`. With no reported directory at all, a relative target falls
+back to the guard process's own directory; that is a fallback, not an answer,
+which is why the integration should send `cwd`.
+
+**A read with no path parameter searches the working directory**, and that is
+what gets judged — an in-root search does not interrupt a human, and a search
+whose working directory contains a denied subtree fires.
+
+**Fail-closed**, like every classifier leaf, for a call that reads files: a
+known read-tool name, or a call the integration grouped as `filesystem`, with
+no path and no working directory fires the rule. That is why `effect: escalate`
+is the right shape for a read policy — an unattributable read becomes a human
+question instead of a silent pass. A call that reads no file (a `WebFetch`, an
+`http` call) is not a failed read and never fires on this ground, and a shell
+call naming no file argument is normal, so it does not either.
+
+**Case.** On a file system that ignores letter case (macOS, Windows), a deny for
+`~/.ssh` also stops `~/.SSH`; the check asks the file system rather than
+assuming. An allow-list never folds: on a case-sensitive system an allow-listed
+`/Repo` does not license `/repo`.
+
+**A shell call is judged differently.** A shell command names files in its text
+rather than carrying one file argument, so containment cannot be established
+from it. Three rules follow:
+
+- `denied_path_prefixes` applies as a **mention** rule: a command that names a
+  denied path is a read of it, whether through `cat`, `rg`, or an interpreter
+  one-liner. This is the half of the read surface a harness directory envelope
+  never covered — measured on a current Claude Code without its sandbox, a shell
+  opened a file outside every allowed working directory while the same file
+  reached through the read tool was blocked.
+- `allowed_path_prefixes` does **not** apply to shell text. A containment rule
+  that read a command line would escalate on `ls /tmp` and on every tool's own
+  temporary files.
+- `shell_allowed_path_prefixes` is the opt-in confinement rule. It reads the
+  path-shaped words the command names, resolves relative ones against the
+  reported cwd and any `workdir` the call carries, and fires when one lands
+  outside every listed prefix. `git status` names no path and never fires; a
+  command the tokenizer cannot read is not judged. Two classes of word are
+  skipped, because they interrupted ordinary work and named nothing: the
+  command word itself (position 0, so a binary installed under an outside path
+  is not a read of it) and the device paths a shell writes to by habit
+  (`2>/dev/null`, `/dev/stdout`). Because it reads text rather than behaviour,
+  pair it with `effect: escalate`, not `deny`.
+
+What a text rule cannot know, stated plainly: a path the command **builds**
+(`$(echo … | base64 -d)`, an interpreter one-liner, `ls | xargs cat`) is not
+recognised; a symbolic link swapped between the decision and the open is not
+caught; and a mention is not proof of an open, so a command that names a
+path may only be printing it. Confinement of arbitrary shell is an OS sandbox
+or a container's job; this rule is a request filter that catches the ordinary
+spelling of a read.
+
+The third rule matters more than it looks: an agent that is told a search is
+out of bounds usually reaches for `grep` in a shell instead, so a policy that
+confines only the read tools leaves the door open. The unconditional
+`-protect-read-path` flag on `tg hook` (see [Coding-agent
+Protection](protect.md)) covers the denied-path case outside the policy, where
+the agent cannot edit it.
+
+**Tilde spelling.** A prefix written as `~/x` is expanded to the current user's
+home, matching the way a parameter written as `~/x` is expanded. Both sides
+must expand, or the rule names a path that can never match.
+
 ### HTTP classifier (egress)
 
 Governs where an http/fetch tool may connect.
@@ -558,6 +671,7 @@ allowed set positively (e.g. `require.top_level_kinds: [SELECT]`) instead.
 | `amount-without-semantic-check` | warn | Free-text amount fragmentation; suppressed when a compiling regex / contains rule on a non-amount free-text field is present |
 | `rule-missing-citation` | warn | Auditor traceability gap |
 | `writable-scope-no-self-protection` | warn | Policy admits write-capable tools (`write`, `edit`, `notebookedit`, `bash`, `shell`, `run_command`) but no deny/escalate rule uses `path_classify` to guard sensitive paths |
+| `read-classify-without-read-scope` | warn | A `read_classify` rule no call in the policy's scope can be judged by: `allowed_path_prefixes` needs the `filesystem` group or read tool names, `denied_path_prefixes` also counts for shell tools |
 | `rule-id-collision` | error | Two rules share an ID |
 | `invalid-regex-syntax` | error | Regex that doesn't compile in RE2 |
 | `unknown-operator` | error | Operator the engine cannot evaluate |

@@ -469,7 +469,113 @@ func lintPolicy(p domain.Policy) []LintFinding {
 		})
 	}
 
+	// Heuristic: a read_classify rule that can never fire for the calls its
+	// scope admits. The leaf judges two shapes differently: allowed prefixes
+	// apply to file-read tools only (a shell's containment cannot be
+	// established from its text), denied prefixes also apply to a shell as a
+	// mention. So a policy scoped to shell tools whose rules carry only
+	// allowed prefixes, and a policy scoped to neither shell nor read tools at
+	// all, is dead code. Matching is decided by scope, not by the condition, so
+	// the author gets no signal.
+	if leaves := readClassifyLeaves(p); len(leaves) > 0 {
+		readTools := scopeAdmitsReadTools(p.Scope)
+		shell := scopeAdmitsShellTools(p.Scope)
+		live := false
+		for _, l := range leaves {
+			if len(l.Require.AllowedPathPrefixes) > 0 && readTools {
+				live = true
+			}
+			if len(l.Require.DeniedPathPrefixes) > 0 && (readTools || shell) {
+				live = true
+			}
+			if len(l.Require.ShellAllowedPathPrefixes) > 0 && shell {
+				live = true
+			}
+		}
+		if !live {
+			out = append(out, LintFinding{
+				Rule:     "read-classify-without-read-scope",
+				Severity: "warn",
+				Message:  "a rule uses read_classify but no call this policy's scope admits can be judged by it: allowed_path_prefixes applies to file-read tools (the 'filesystem' tool group: read/grep/glob/ls), denied_path_prefixes also applies to shell tools as a command-text mention, shell_allowed_path_prefixes applies to shell tools only",
+				Suggest:  "add 'filesystem' to scope.tool_groups or read tool names to scope.tool_names; for shell coverage use denied_path_prefixes or shell_allowed_path_prefixes in a shell-scoped policy",
+			})
+		}
+	}
+
 	return out
+}
+
+// policyHasReadClassify reports whether any rule condition tree uses a
+// read_classify leaf, returning the leaves themselves so the scope heuristic
+// can tell an allow-rule from a deny-rule.
+func readClassifyLeaves(p domain.Policy) []*domain.ReadClassify {
+	var out []*domain.ReadClassify
+	for _, r := range p.Rules {
+		out = append(out, conditionReadClassifyLeaves(r.Conditions)...)
+	}
+	return out
+}
+
+func conditionReadClassifyLeaves(c domain.Condition) []*domain.ReadClassify {
+	var out []*domain.ReadClassify
+	if c.ReadClassify != nil {
+		out = append(out, c.ReadClassify)
+	}
+	for _, ch := range c.And {
+		out = append(out, conditionReadClassifyLeaves(ch)...)
+	}
+	for _, ch := range c.Or {
+		out = append(out, conditionReadClassifyLeaves(ch)...)
+	}
+	if c.Not != nil {
+		out = append(out, conditionReadClassifyLeaves(*c.Not)...)
+	}
+	return out
+}
+
+// shellToolCatalog is the set of tool names the scope heuristic treats as
+// shell executors, matching the writable-tool catalog's shell half plus the
+// PowerShell form.
+var shellToolCatalog = map[string]struct{}{
+	"bash": {}, "shell": {}, "run_command": {}, "powershell": {}, "zsh": {}, "sh": {},
+}
+
+func scopeAdmitsShellTools(scope domain.PolicyScope) bool {
+	if len(scope.ToolNames) == 0 && len(scope.ToolGroups) == 0 {
+		return true
+	}
+	for _, g := range scope.ToolGroups {
+		if strings.EqualFold(strings.TrimSpace(g), "shell") {
+			return true
+		}
+	}
+	for _, n := range scope.ToolNames {
+		if _, ok := shellToolCatalog[strings.ToLower(strings.TrimSpace(n))]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// scopeAdmitsReadTools reports whether a policy scope can match a file-read
+// call at all. An empty scope matches everything. Otherwise the scope needs the
+// `filesystem` tool group or at least one read tool name, taken from the engine
+// table so the two lists cannot drift apart.
+func scopeAdmitsReadTools(scope domain.PolicyScope) bool {
+	if len(scope.ToolNames) == 0 && len(scope.ToolGroups) == 0 {
+		return true
+	}
+	for _, g := range scope.ToolGroups {
+		if strings.EqualFold(strings.TrimSpace(g), "filesystem") {
+			return true
+		}
+	}
+	for _, n := range scope.ToolNames {
+		if engine.IsFileReadTool(n) {
+			return true
+		}
+	}
+	return false
 }
 
 // writableToolCatalog is the closed set of tool names the

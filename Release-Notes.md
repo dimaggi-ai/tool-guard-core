@@ -14,24 +14,69 @@ what each harness did in a run against real installs. The release also adds
 `secret_classify`, `command_classify` and audit pruning, and moves the build
 to Go 1.26.11.
 
+0.9.0 also brings file reads under policy. An agent CLI's "path is outside the
+allowed working directories" prompt is a permission default, not a boundary: a
+hook answer replaces it, and on Claude Code 2.1.332 without its sandbox it did
+not stop a shell from opening a file outside every allowed directory. One
+measured case makes the point: a `Grep` of a tree outside the roots was stopped,
+and the agent reran the same search as `grep -rn` in Bash and the content
+reached the model. `read_classify` judges what a read or search tool opens —
+including a search rooted above a directory you denied, which reads it without
+naming it — `tg hook -protect-read-path` denies a named path unconditionally, and
+the starter policy now covers reads, writes and egress instead of the shell only.
+See [docs/protect.md](docs/protect.md).
+
 ### Upgrade requirements
 
 - **Go 1.26 is required.** The `go` line in `go.mod` moves from 1.25.0 to
   1.26.0, so a module that imports Core must build with Go 1.26 or later. The
   preferred toolchain is Go 1.26.11. It includes the fixes for GO-2026-6809 in
   `crypto/x509` and GO-2026-6859 in `net/http`.
-- **Two new policies enforce when you load the whole `policies/` directory.**
+- **Three new policies enforce when you load the whole `policies/` directory.**
   `coding_agent_secret_egress` denies a call that carries a value in a known
   API-key or token format, unless the URL names a host in its carve-out list.
   `coding_agent_context_files` escalates a write to an agent instruction or
   permission file, and denies a write whose content carries a known key
-  format. A deployment that names its policy files one by one does not change
-  until it adds them. A third new policy, `coding_agent_secret_commands`, is
+  format. `coding_agent_reads` denies reading a credential store — through a
+  read tool, or through a shell command that names the path — and escalates a
+  read of the agent's own settings and hook files. A deployment that names its
+  policy files one by one does not change until it adds them. A fourth new
+  policy, `coding_agent_secret_commands`, is
   in shadow mode and blocks nothing.
 - **Go API: use keyed struct fields.** `domain.Condition` gains
-  `CommandClassify` and `SecretClassify`, and `audit.StreamReport` gains
-  `Pruned`. Code that builds these structs with positional literals must
-  switch to keyed fields.
+  `CommandClassify`, `SecretClassify` and `ReadClassify`, and
+  `audit.StreamReport` gains `Pruned`. Code that builds these structs with
+  positional literals must switch to keyed fields.
+- **Go API: `domain.ActionEnvelope` gains `Cwd`,** the working directory the
+  harness reported. Embedders that construct envelopes positionally must use
+  keyed fields; an empty value keeps the previous resolution against the
+  guard's own process directory.
+- **`tg hook` puts read and search tools in the `filesystem` tool group.**
+  `grep`, `glob`, `ls` and the rest of that table were classified `shell`. A
+  policy scoped `tool_groups: [shell]` no longer matches them and a policy
+  scoped `filesystem` now does, so check the scope of any read rule you wrote
+  against the old grouping. Two effects follow, and neither prints a warning:
+  a deployment running `-fail-closed-groups shell` no longer fails closed for
+  those tools on a guard error (add the tool names to `-fail-closed-tools`, or
+  add `filesystem` to `-fail-closed-groups`, to keep the old behaviour), and a
+  `shell_classify` or `command_classify` rule that used to judge a `Grep` call
+  no longer sees it.
+- **A fresh `tg protect` install enforces more than it used to.** The starter
+  policy denies reading credential directories, denies writing a private key or
+  writing into a credential directory, denies the cloud instance-metadata
+  endpoint, and asks before the agent reads the guard's rulebook or the agent's
+  settings and hook files; the hook arguments read-protect the guard's own four
+  artifacts and the credential directories. An existing install keeps the policy
+  file and audit path it recorded, so the policy does not change on upgrade —
+  but re-running `tg protect -apply` regenerates the hook arguments, and those
+  carry the new read floors. Treat a hook-argument refresh as its own change,
+  separate from a policy edit.
+- **A rule prefix written with a leading `~` now expands.** `~/.ssh` in
+  `denied_path_prefixes`, `allowed_path_prefixes`, `path_classify`,
+  `write_classify` or `-protect-path` used to name the literal directory `~` and
+  could never match a parameter, which the engine did expand. A policy that
+  carried such a prefix starts enforcing it on upgrade, in either direction, so
+  read your allow-lists as well as your deny lists after the update.
 - **`tg hook` no longer treats a payload with no usable `tool_name` as a Bash
   call.** Such a payload now counts as malformed input: the hook fails closed
   when a fail-closed mode is set and fails open otherwise.

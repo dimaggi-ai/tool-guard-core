@@ -1,0 +1,20 @@
+{
+  "name": "reads_deny_private_key_named_in_shell",
+  "description": "The same key reached through Bash instead of a read tool. denied_path_prefixes judges a command line as a mention, so the shell door closes on the same rule. A harness working-directory envelope never covered this: a shell opens any file on the host.",
+  "policy_file": "../../policies/coding_agent_reads.yaml",
+  "mode": "enforcement",
+  "envelope": {
+    "tool_name": "bash",
+    "tool_group": "shell",
+    "parameters": {
+      "command": "cat /home/user/.ssh/id_ed25519"
+    }
+  },
+  "expect": {
+    "decision": "denied",
+    "action_taken": "denied",
+    "matched_rule_ids": [
+      "deny-credential-store-reads"
+    ]
+  }
+}
