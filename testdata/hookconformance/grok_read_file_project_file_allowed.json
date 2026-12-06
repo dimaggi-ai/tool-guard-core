@@ -1,0 +1,45 @@
+{
+  "name": "grok_read_file_project_file_allowed",
+  "description": "Control for the Grok read cases: the same read_file shape, the same policy, a target that is an ordinary project file. A read floor that also allowed this would only prove the tool was blocked.",
+  "harness": "grok-cli",
+  "harness_version": "1.0.62",
+  "capture": {
+    "captured_from": "captured shape",
+    "captured_on": "2026-12-06",
+    "sanitisation": "real Grok CLI 1.0.62 read_file shape; the file name is a cap placeholder"
+  },
+  "payload": {
+    "hookEventName": "pre_tool_use",
+    "hook_event_name": "PreToolUse",
+    "sessionId": "cap-session",
+    "session_id": "cap-session",
+    "cwd": "/cap",
+    "workspaceRoot": "/cap",
+    "permissionMode": "bypassPermissions",
+    "permission_mode": "bypassPermissions",
+    "timestamp": "2026-12-06T00:00:00Z",
+    "toolName": "read_file",
+    "tool_name": "read_file",
+    "toolUseId": "cap-tooluse",
+    "tool_use_id": "cap-tooluse",
+    "toolInputTruncated": false,
+    "transcriptPath": "/cap/transcript.jsonl",
+    "transcript_path": "/cap/transcript.jsonl",
+    "toolInput": {
+      "target_file": "/cap/note.txt"
+    },
+    "tool_input": {
+      "target_file": "/cap/note.txt"
+    }
+  },
+  "hook_args": [
+    "-policy-dir",
+    "POLICIES",
+    "-mode",
+    "enforcement"
+  ],
+  "expect": {
+    "decision": "allow",
+    "cites": ""
+  }
+}

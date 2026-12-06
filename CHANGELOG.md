@@ -74,6 +74,21 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The shared shell tool table (`internal/shelltool`) now names
+  `run_terminal_command`, the Grok CLI shell tool, captured from a real 1.0.62
+  run on this host. No decision changed for that call: `tg hook` already put an
+  unknown tool name in the shell group, so the shell checks ran. What changes is
+  that a deployment listing tools in `-fail-closed-tools` can name it.
+- Four hook-conformance cases replay a real Grok CLI 1.0.62 payload: the envelope
+  carries both spellings of every key (`toolName` and `tool_name`, `toolInput`
+  and `tool_input`), `read_file` names its target `target_file`, and its search
+  tool is `grep` with `path`. `coding-agent-reads` denies the credential read and
+  the shell command that names the same file — one rule, two doors, on a fourth
+  harness. One case pins a limitation instead of a win: a `grep` rooted at the
+  home that CONTAINS `.ssh` is not denied by the read rule, because the shipped
+  prefixes are shapes (`/**/.ssh`) and a shape cannot be matched against a scope;
+  the operator floor escalates it. With a concrete prefix the same scope does
+  reach the deny, as `TestReadClassify_SearchScopeReachesDeniedPrefix` shows.
 - `tg hook` classifies read and search tool names (`grep`, `glob`, `ls`,
   `list_directory`, `search_files`, `read_file`, and the rest of that table)
   in the `filesystem` tool group. It counted them as `shell` before, so a
