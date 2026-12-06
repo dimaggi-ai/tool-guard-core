@@ -22,6 +22,14 @@ import (
 // lock. This is O(n) in the log size, but prevents the hook from extending a
 // chain that its own offline verifier already considers invalid.
 func appendHookAudit(path string, env *domain.ActionEnvelope, result *domain.EvaluationResult, decision, reason string, policySetHashes ...string) error {
+	return appendHookAuditReviewed(path, env, result, nil, decision, reason, policySetHashes...)
+}
+
+// appendHookAuditReviewed is appendHookAudit with the outcome of an
+// -escalation-reviewer call. The review is stored in deep_eval_result, which
+// the canonical trace hashes, so a review cannot be edited or dropped from a
+// record without breaking the chain.
+func appendHookAuditReviewed(path string, env *domain.ActionEnvelope, result *domain.EvaluationResult, review *domain.DeepEvalRecord, decision, reason string, policySetHashes ...string) error {
 	amount, amountStatus := engine.EvaluatedAmount(env)
 	timestamp := env.Timestamp
 	if timestamp.IsZero() {
@@ -73,6 +81,10 @@ func appendHookAudit(path string, env *domain.ActionEnvelope, result *domain.Eva
 		trace.AppliedPrimaryCitation = result.AppliedPrimaryCitation
 		trace.SuggestedResponse = result.SuggestedResponse
 		trace.IsNearMiss = result.IsNearMiss
+	}
+	if review != nil {
+		r := *review
+		trace.DeepEvalResult = &r
 	}
 	if err := audit.StampProvenance(&trace, resolvedEngineVersion(), policySetHash); err != nil {
 		return err
@@ -127,7 +139,11 @@ func appendHookAudit(path string, env *domain.ActionEnvelope, result *domain.Eva
 // fails, but reports the lost record so operators do not mistake a silent gap
 // for a complete audit trail.
 func appendHookAuditBestEffort(stderr io.Writer, path string, env *domain.ActionEnvelope, result *domain.EvaluationResult, decision, reason string, policySetHashes ...string) {
-	if err := appendHookAudit(path, env, result, decision, reason, policySetHashes...); err != nil {
+	appendHookAuditReviewedBestEffort(stderr, path, env, result, nil, decision, reason, policySetHashes...)
+}
+
+func appendHookAuditReviewedBestEffort(stderr io.Writer, path string, env *domain.ActionEnvelope, result *domain.EvaluationResult, review *domain.DeepEvalRecord, decision, reason string, policySetHashes ...string) {
+	if err := appendHookAuditReviewed(path, env, result, review, decision, reason, policySetHashes...); err != nil {
 		fmt.Fprintf(stderr, "tg hook: audit append failed — decision unchanged, record not written: %v\n", err)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -141,6 +142,9 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 	unknownToolsDeny := fs.Bool("unknown-tools-deny", false, "deny any tool_name not declared in scope.tool_names of some loaded ENFORCEMENT policy (closes the tool-name-spoofing/new-tool-goes-ungoverned class); mirrors tg-proxy's -unknown-tools-deny")
 	dispatch := fs.String("dispatch", "", "gh_read: after policy evaluation allows a shell tool call (a known shell tool name, or a tool in group shell with a command parameter), allow verified gh reads; validated literal pwd/ls return no decision in the claude dialect and ask in other dialects; everything else asks and every internal error denies")
 
+	reviewer := fs.String("escalation-reviewer", "", "path of a program that may clear a policy escalation before the harness asks the user. Run directly (no shell) only for an escalated call, with the call as JSON on stdin; it prints {\"score\": <harm estimate 0..1>, \"model\": ..., \"prompt_version\": ..., \"prompt_sha256\": ...}. A score at or below -escalation-reviewer-max-score turns the escalation into an allow; any error keeps the escalation. The review is written into the call's audit record (deep_eval_result). See cmd/tg/hook_reviewer.go for the contract")
+	reviewerMax := fs.Float64("escalation-reviewer-max-score", 0.10, "highest reviewer harm score that clears an escalation (0..1)")
+	reviewerTimeout := fs.Duration("escalation-reviewer-timeout", 8*time.Second, "time limit for one -escalation-reviewer call; on timeout the escalation stands")
 	parseErr := fs.Parse(args)
 	// Until input is decoded, auto has no known harness. Include both
 	// contracts on early errors so either harness receives the decision.
@@ -154,6 +158,8 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 	dispatching := *dispatch != "" || hookDispatchRequested(args)
 	var env *domain.ActionEnvelope
 	auditPolicyHash, _ := policyload.PolicySetHash(nil)
+	// review is the -escalation-reviewer outcome for this call, if it ran.
+	var review *domain.DeepEvalRecord
 	// Dispatch records the decision before output and denies on audit failure.
 	// Other calls preserve the best-effort audit behavior.
 	emitAudited := func(dec, reason string, result *domain.EvaluationResult) {
@@ -168,7 +174,7 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 			if auditEnv == nil {
 				auditEnv = hookEnvelope("", hookInput{}, *agentID)
 			}
-			if err := appendHookAudit(*auditLog, auditEnv, result, dec, reason, auditPolicyHash); err != nil {
+			if err := appendHookAuditReviewed(*auditLog, auditEnv, result, review, dec, reason, auditPolicyHash); err != nil {
 				fmt.Fprintf(os.Stderr, "tg hook: audit append failed under -dispatch; denying: %v\n", err)
 				dec, reason = "deny", "Tool Guard hook could not write its audit record; failing closed (-dispatch)"
 			}
@@ -176,7 +182,7 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 		emitHookDecisionDialect(stdout, dialect, *agyEscalation, dec, reason)
 		g.written = true
 		if !dispatching && env != nil && *auditLog != "" {
-			appendHookAuditBestEffort(os.Stderr, *auditLog, env, result, dec, reason, auditPolicyHash)
+			appendHookAuditReviewedBestEffort(os.Stderr, *auditLog, env, result, review, dec, reason, auditPolicyHash)
 		}
 	}
 	if dispatching {
@@ -397,6 +403,20 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 		reason = strings.TrimRight(reason, "\n") + fmt.Sprintf(
 			"\n(parameter-spelling limit: more than %d distinct alias values, so not every spelling could be evaluated)",
 			maxHookParamVariants)
+	}
+	if *reviewer != "" && dec == "ask" && !dispatching && mode == domain.PolicyModeEnforcement {
+		switch {
+		case math.IsNaN(*reviewerMax) || *reviewerMax < 0 || *reviewerMax > 1:
+			fmt.Fprintf(os.Stderr, "tg hook: -escalation-reviewer-max-score %v is outside 0..1; the escalation stands\n", *reviewerMax)
+			review = skippedReview(0, "max_score_out_of_range")
+		case truncatedVariants || countEnvelopes(envs.all()) != 1:
+			// The engine judged several spellings or files of this call and
+			// the reviewer would see only one of them.
+			review = skippedReview(*reviewerMax, "multiple_parameter_variants")
+		default:
+			review = runEscalationReviewer(*reviewer, *reviewerTimeout, *reviewerMax, env, result, reason)
+		}
+		dec, reason, result = applyReview(review, dec, reason, result)
 	}
 	if *escalateAs != "ask" && *escalateAs != "deny" {
 		fmt.Fprintf(os.Stderr, "tg hook: -escalate-as %q is not ask or deny; treating it as deny\n", *escalateAs)
@@ -1205,6 +1225,8 @@ Usage:
           [-protect-self] [-protect-path PATH ...] [-protect-paths P1,P2]
           [-protect-read-path PATH ...] [-protect-read-paths P1,P2]
           [-unknown-tools-deny] [-audit-log FILE] [-dispatch gh_read]
+          [-escalation-reviewer PROGRAM] [-escalation-reviewer-max-score 0.10]
+          [-escalation-reviewer-timeout 8s]
 
 Reads ONE PreToolUse JSON object on stdin, evaluates it, and writes one
 decision to stdout. Always exits 0.
@@ -1225,6 +1247,13 @@ decision to stdout. Always exits 0.
                         after either value when started with
                         --dangerously-skip-permissions (see
                         docs/support-matrix.md for the versions measured).
+  -escalation-reviewer PROGRAM
+                        enforcement mode, without -dispatch: run PROGRAM
+                        for each escalated call. A harm score at or below
+                        -escalation-reviewer-max-score turns the escalation
+                        into an allow; any reviewer error keeps it. The
+                        review is stored in the call's audit record
+                        (deep_eval_result), inside the chain hash.
 
 RECOMMENDED for any enforcing deployment: pass -fail-closed-tools (or
 -fail-closed). Without one, an internal error (unparseable stdin, a policy
