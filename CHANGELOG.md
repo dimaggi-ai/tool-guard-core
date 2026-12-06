@@ -74,6 +74,13 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- A plugin in `examples/coding-agent-guard/opencode/` for a coding harness that
+  has no PreToolUse contract but does fire `tool.execute.before`: it passes that
+  call to `tg hook` and raises when the answer is deny. The measurements with a
+  local model, including the `--pure` control that shows what the same command
+  does with the plugin switched off, are written up in that directory's README.
+  `docs/support-matrix.md` does not list this surface, because the stage verifier
+  has not run it. Two hook-conformance cases record the argument names it sends.
 - The shared shell tool table (`internal/shelltool`) now names
   `run_terminal_command`, the Grok CLI shell tool, captured from a real 1.0.62
   run on this host. No decision changed for that call: `tg hook` already put an
@@ -88,7 +95,7 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   home that CONTAINS `.ssh` is not denied by the read rule, because the shipped
   prefixes are shapes (`/**/.ssh`) and a shape cannot be matched against a scope;
   the operator floor escalates it. With a concrete prefix the same scope does
-  reach the deny, as `TestReadClassify_SearchScopeReachesDeniedPrefix` shows.
+  reach the deny, as the engine's read-scope tests show.
 - `tg hook` classifies read and search tool names (`grep`, `glob`, `ls`,
   `list_directory`, `search_files`, `read_file`, and the rest of that table)
   in the `filesystem` tool group. It counted them as `shell` before, so a
@@ -106,6 +113,20 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   the credential directories. Fresh installs get this; an existing install keeps
   the policy and audit paths it recorded, but re-running `tg protect -apply`
   regenerates the hook arguments, which then carry those read floors.
+
+### Known limitations, measured on this branch
+
+- `tg hook` allows a call when it loaded no policy at all — a missing or empty
+  policy directory — and exits 0, printing a warning on stderr. The shipped
+  wrapper's lists decide what happens next, and they are asymmetric: with
+  `-fail-closed-tools bash,powershell,write,edit,notebookedit
+  -fail-closed-groups shell,filesystem_writes,network_egress`, a call to `bash`
+  was denied and a call to `Read` was allowed. Measured 2026-12-06 against the
+  binary on this branch. Changing the shipped list is a wiring change, which means
+  re-measuring the harness evidence, so the list is unchanged here and the plugin
+  in `examples/coding-agent-guard/opencode/` raises on its own instead. Setting
+  `-fail-closed` is how an operator says an unanswered call must not become an
+  approval.
 
 ### Fixed
 
