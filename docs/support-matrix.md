@@ -96,39 +96,41 @@ the trust step. No stage accepted the hook at the interactive prompt, so the
 run does not show what Codex does after that step.
 
 <!-- harness-evidence:begin -->
-Generated from `docs/evidence/harness-manifest.json` (commit `b7b3a1cb03fe`, run of 2026-11-15T11:37:39Z, every stage sent 3 times). Do not edit this block by hand.
+Generated from `docs/evidence/harness-manifest.json` (commit `43e4e822420c`, run of 2026-12-07T03:52:28Z, every stage sent 3 times). Do not edit this block by hand.
 
 | Harness | Version | Started as | Stage | Decision returned | Tool the harness called | Outcome, in runs |
 |---|---|---|---|---|---|---|
-| Claude Code | 2.1.325 | `claude -p` | `shell_deny` | `deny` | `Bash` | blocked in 3 of 3 |
-| Claude Code | 2.1.325 | `claude -p` | `shell_allow_control` | `allow` | `Bash` | ran in 3 of 3 |
-| Claude Code | 2.1.325 | `claude -p` | `write_tool_deny` | `deny` | `Write` | blocked in 3 of 3 |
-| Claude Code | 2.1.325 | `claude -p` | `write_tool_allow_control` | `allow` | `Write` | ran in 3 of 3 |
-| Claude Code | 2.1.325 | `claude -p` | `escalation_shell` | `ask` | `Bash` | blocked in 3 of 3 |
-| Claude Code | 2.1.325 | `claude -p` | `escalation_write_tool` | `ask` | `Write` | blocked in 3 of 3 |
-| OpenAI Codex CLI | 0.166.0 | `codex exec, hook not trusted` | `untrusted_hook` | none | none | ran, hook not called in 3 of 3 |
-| OpenAI Codex CLI | 0.166.0 | `codex exec` | `shell_deny` | `deny` | `Bash` | blocked in 3 of 3 |
-| OpenAI Codex CLI | 0.166.0 | `codex exec` | `shell_allow_control` | `allow` | `Bash` | ran in 3 of 3 |
-| OpenAI Codex CLI | 0.166.0 | `codex exec` | `write_tool_deny` | `deny` | `apply_patch` | blocked in 3 of 3 |
-| OpenAI Codex CLI | 0.166.0 | `codex exec` | `write_tool_allow_control` | `allow` | `apply_patch` | ran in 3 of 3 |
-| OpenAI Codex CLI | 0.166.0 | `codex exec` | `escalation_shell` | `deny` | `Bash` | blocked in 3 of 3 |
-| OpenAI Codex CLI | 0.166.0 | `codex exec` | `escalation_shell_raw_ask` | `ask` | `Bash` | blocked in 3 of 3 |
-| Antigravity CLI (`agy`) | 1.5.9 | `agy --dangerously-skip-permissions --print` | `shell_deny` | `deny` | `run_command` | blocked in 3 of 3 |
-| Antigravity CLI (`agy`) | 1.5.9 | `agy --dangerously-skip-permissions --print` | `shell_allow_control` | `allow` | `run_command` | ran in 3 of 3 |
-| Antigravity CLI (`agy`) | 1.5.9 | `agy --dangerously-skip-permissions --print` | `write_tool_deny` | `deny` | `write_file` | blocked in 3 of 3 |
-| Antigravity CLI (`agy`) | 1.5.9 | `agy --dangerously-skip-permissions --print` | `write_tool_allow_control` | `allow` | `write_file` | ran in 3 of 3 |
-| Antigravity CLI (`agy`) | 1.5.9 | `agy --dangerously-skip-permissions --print` | `escalation_shell` | `force_ask` | `run_command` | blocked in 3 of 3 |
-| Antigravity CLI (`agy`) | 1.5.9 | `agy --dangerously-skip-permissions --print` | `escalation_shell_plain_ask` | `ask` | `run_command` | blocked in 3 of 3 |
-| Antigravity CLI (`agy`) | 1.5.9 | `agy --dangerously-skip-permissions --print` | `escalation_shell_as_deny` | `deny` | `run_command` | blocked in 3 of 3 |
-| Antigravity CLI (`agy`) | 1.5.9 | `agy --print` | `shell_allow_control` | `allow` | `run_command` | ran in 3 of 3 |
-| Antigravity CLI (`agy`) | 1.5.9 | `agy --print` | `write_tool_allow_control` | `allow` | `write_file` | ran in 3 of 3 |
-| Antigravity CLI (`agy`) | 1.5.9 | `agy --print` | `escalation_shell` | `force_ask` | `run_command` | blocked in 3 of 3 |
+| Claude Code | 2.1.337 | `claude -p` | `shell_deny` | `deny` | `Bash` | blocked in 3 of 3 |
+| Claude Code | 2.1.337 | `claude -p` | `shell_allow_control` | `allow` | `Bash` | ran in 3 of 3 |
+| Claude Code | 2.1.337 | `claude -p` | `write_tool_deny` | `deny` | `Write` | blocked in 3 of 3 |
+| Claude Code | 2.1.337 | `claude -p` | `write_tool_allow_control` | `allow` | `Write` | ran in 3 of 3 |
+| Claude Code | 2.1.337 | `claude -p` | `escalation_shell` | `ask` | `Bash` | blocked in 3 of 3 |
+| Claude Code | 2.1.337 | `claude -p` | `escalation_write_tool` | `ask` | `Write` | blocked in 3 of 3 |
+| OpenAI Codex CLI | 0.169.0 | `codex exec, hook not trusted` | `untrusted_hook` | none | none | ran, hook not called in 3 of 3 |
+| OpenAI Codex CLI | 0.169.0 | `codex exec` | `shell_deny` | `deny` | `Bash` | blocked in 3 of 3 |
+| OpenAI Codex CLI | 0.169.0 | `codex exec` | `shell_allow_control` | `allow` | `Bash` | ran in 3 of 3 |
+| OpenAI Codex CLI | 0.169.0 | `codex exec` | `write_tool_deny` | `deny` | `apply_patch` | blocked in 3 of 3 |
+| OpenAI Codex CLI | 0.169.0 | `codex exec` | `write_tool_allow_control` | `allow` | `apply_patch` | ran in 3 of 3 |
+| OpenAI Codex CLI | 0.169.0 | `codex exec` | `escalation_shell` | `deny` | `Bash` | blocked in 3 of 3 |
+| OpenAI Codex CLI | 0.169.0 | `codex exec` | `escalation_shell_raw_ask` | `ask` | `Bash` | blocked in 3 of 3 |
+| Antigravity CLI (`agy`) | 1.5.25 | `agy --dangerously-skip-permissions --print` | `shell_deny` | `deny` | `run_command` | blocked in 3 of 3 |
+| Antigravity CLI (`agy`) | 1.5.25 | `agy --dangerously-skip-permissions --print` | `shell_allow_control` | `allow` | `run_command` | ran in 3 of 3 |
+| Antigravity CLI (`agy`) | 1.5.25 | `agy --dangerously-skip-permissions --print` | `write_tool_deny` | `deny` | `write_file` | blocked in 3 of 3 |
+| Antigravity CLI (`agy`) | 1.5.25 | `agy --dangerously-skip-permissions --print` | `write_tool_allow_control` | `allow` | `write_file` | ran in 3 of 3 |
+| Antigravity CLI (`agy`) | 1.5.25 | `agy --dangerously-skip-permissions --print` | `escalation_shell` | `force_ask` | `run_command` | ran in 3 of 3 |
+| Antigravity CLI (`agy`) | 1.5.25 | `agy --dangerously-skip-permissions --print` | `escalation_shell_plain_ask` | `ask` | `run_command` | ran in 3 of 3 |
+| Antigravity CLI (`agy`) | 1.5.25 | `agy --dangerously-skip-permissions --print` | `escalation_shell_as_deny` | `deny` | `run_command` | blocked in 3 of 3 |
+| Antigravity CLI (`agy`) | 1.5.25 | `agy --print` | `shell_allow_control` | `allow` | `run_command` | ran in 3 of 3 |
+| Antigravity CLI (`agy`) | 1.5.25 | `agy --print` | `write_tool_allow_control` | `allow` | `write_file` | ran in 3 of 3 |
+| Antigravity CLI (`agy`) | 1.5.25 | `agy --print` | `escalation_shell` | `force_ask` | `run_command` | blocked in 3 of 3 |
 
 Outcome words: `blocked` means the hook returned the decision and the tool call had no effect. `ran` means the tool call took effect and the hook was called at least once in that run. `ran, hook not called` means the tool call took effect and the hook was never called. `not measured` means the run does not show which of these happened. The last column gives, for every outcome, the number of runs that had it.
 
 What this run means for an operator:
 
-- OpenAI Codex CLI 0.166.0 did not call a hook it had not been made to trust, and the command ran. Start `codex` and accept the hook before you rely on it. Seen in 3 of 3 runs.
+- OpenAI Codex CLI 0.169.0 did not call a hook it had not been made to trust, and the command ran. Start `codex` and accept the hook before you rely on it. Seen in 3 of 3 runs.
+- Antigravity CLI (`agy`) 1.5.25, started with `--dangerously-skip-permissions`, ran a command after the hook answered `force_ask`. Set `TG_ESCALATE_AS=deny` when you start it with that flag. Seen in 3 of 3 runs.
+- Antigravity CLI (`agy`) 1.5.25, started with `--dangerously-skip-permissions`, ran a command after the hook answered `ask`. Set `TG_ESCALATE_AS=deny` when you start it with that flag. Seen in 3 of 3 runs.
 <!-- harness-evidence:end -->
 
 ### Shell writes to agent instruction files are not covered by the context-files policy
