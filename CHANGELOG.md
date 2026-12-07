@@ -6,6 +6,17 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- A plugin in `examples/coding-agent-guard/opencode/toolguard.js` for a coding
+  harness that has no PreToolUse hook but fires `tool.execute.before`. The
+  plugin passes each call to `tg hook` with `-fail-closed` and runs the tool only
+  on an explicit `allow`. A deny, an `ask` (with `TG_ESCALATE=ask`), a reply
+  with no decision, an unknown decision, a missing `tg`, and an empty policy
+  directory all stop the call. CI runs the plugin's tests against the `tg` it
+  builds. The support matrix does not list this harness, because the harness
+  verifier has not run it.
+
 ## [0.9.0] — unreleased
 
 ### Review corrections
