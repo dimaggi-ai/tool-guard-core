@@ -30,11 +30,19 @@ func TestHook_MalformedStdin_GlobalFailClosed_Denies(t *testing.T) {
 	}
 }
 
-func TestHook_MalformedStdin_Default_FailsOpen(t *testing.T) {
+func TestHook_MalformedStdin_Default_FailsClosed(t *testing.T) {
 	pol := writeHookPolicy(t, hookDenyPolicy)
 	out, _ := runHookStr(t, "}{ broken", "-policy", pol)
+	if d := hookDecision(t, out); d != "deny" {
+		t.Errorf("malformed stdin with no fail flag should fail CLOSED, got %q", d)
+	}
+	out, _ = runHookStr(t, "}{ broken", "-policy", pol, "-fail-open")
 	if d := hookDecision(t, out); d != "allow" {
-		t.Errorf("malformed stdin with no fail-closed flag should fail OPEN, got %q", d)
+		t.Errorf("malformed stdin with -fail-open should allow, got %q", d)
+	}
+	out, _ = runHookStr(t, "}{ broken", "-policy", pol, "-mode", "shadow")
+	if d := hookDecision(t, out); d != "allow" {
+		t.Errorf("malformed stdin in shadow mode should allow, got %q", d)
 	}
 }
 
@@ -47,12 +55,16 @@ func TestHook_OversizedStdin_FailClosed_Denies(t *testing.T) {
 	}
 }
 
-func TestHook_OversizedStdin_Default_FailsOpen(t *testing.T) {
+func TestHook_OversizedStdin_Default_FailsClosed(t *testing.T) {
 	pol := writeHookPolicy(t, hookDenyPolicy)
 	big := "{\"tool_name\":\"bash\",\"tool_input\":{\"command\":\"" + strings.Repeat("a", (1<<20)+16) + "\"}}"
 	out, _ := runHookStr(t, big, "-policy", pol)
+	if d := hookDecision(t, out); d != "deny" {
+		t.Errorf("oversized stdin with no fail flag should fail CLOSED, got %q", d)
+	}
+	out, _ = runHookStr(t, big, "-policy", pol, "-fail-open")
 	if d := hookDecision(t, out); d != "allow" {
-		t.Errorf("oversized stdin with no fail-closed flag should fail OPEN, got %q", d)
+		t.Errorf("oversized stdin with -fail-open should allow, got %q", d)
 	}
 }
 

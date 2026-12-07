@@ -70,8 +70,12 @@ func TestHookReview71AbsentArgsFailClosed(t *testing.T) {
 		}
 	}
 	out, _ := runHookStr(t, `{"toolCall":{"name":"write_file"}}`, "-policy", pol)
+	if dec, _ := exampleDecision(t, out); dec != "deny" {
+		t.Fatalf("the default fails closed for a write tool: %s", out)
+	}
+	out, _ = runHookStr(t, `{"toolCall":{"name":"write_file"}}`, "-policy", pol, "-fail-open")
 	if dec, _ := exampleDecision(t, out); dec != "allow" {
-		t.Fatalf("default must remain fail-open: %s", out)
+		t.Fatalf("-fail-open must allow: %s", out)
 	}
 }
 

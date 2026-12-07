@@ -401,16 +401,49 @@ func TestHook_MixedModeReasonUsesAppliedEnforcementCitation(t *testing.T) {
 	}
 }
 
-// ── B2: fail-open on malformed stdin ──────────────────────────────────────
+// ── B2: malformed stdin ────────────────────────────────────────────────────
 
 func TestHook_MalformedStdin_FailOpen(t *testing.T) {
-	// Without -fail-closed, a broken stdin must produce allow.
-	out, code := runHookStr(t, "this is not json at all")
+	// With -fail-open, a broken stdin must produce allow.
+	out, code := runHookStr(t, "this is not json at all", "-fail-open")
 	if code != 0 {
 		t.Errorf("exit must be 0, got %d", code)
 	}
 	if d := hookDecision(t, out); d != "allow" {
-		t.Errorf("malformed stdin must fail OPEN (allow) by default, got %q", d)
+		t.Errorf("malformed stdin must allow under -fail-open, got %q", d)
+	}
+	// With no fail flag it must deny, and the exit code stays 0.
+	out, code = runHookStr(t, "this is not json at all")
+	if code != 0 {
+		t.Errorf("exit must be 0, got %d", code)
+	}
+	if d := hookDecision(t, out); d != "deny" {
+		t.Errorf("malformed stdin must fail CLOSED (deny) by default, got %q", d)
+	}
+}
+
+// The default fails closed only for tools that can change something: a read
+// with no policy source is allowed, a shell call is denied.
+func TestHook_DefaultFailClosedIsScopedToChangingTools(t *testing.T) {
+	for _, tc := range []struct{ stdin, want string }{
+		{`{"tool_name":"Bash","tool_input":{"command":"ls"}}`, "deny"},
+		{`{"tool_name":"Write","tool_input":{"file_path":"/tmp/a","content":"x"}}`, "deny"},
+		{`{"tool_name":"WebFetch","tool_input":{"url":"https://example.com"}}`, "deny"},
+		{`{"tool_name":"Read","tool_input":{"file_path":"/tmp/a.go"}}`, "allow"},
+	} {
+		out, _ := runHookStr(t, tc.stdin, "-policy-dir", "/nonexistent-tg-policy-dir")
+		if d := hookDecision(t, out); d != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.stdin, d, tc.want)
+		}
+	}
+	// A flag the hook does not know must not turn the default off.
+	out, _ := runHookStr(t, `{"tool_name":"Bash","tool_input":{"command":"ls"}}`, "-no-such-flag")
+	if d := hookDecision(t, out); d != "deny" {
+		t.Errorf("flag parse error must deny by default, got %q", d)
+	}
+	out, _ = runHookStr(t, `{"tool_name":"Bash","tool_input":{"command":"ls"}}`, "-no-such-flag", "-fail-open")
+	if d := hookDecision(t, out); d != "allow" {
+		t.Errorf("flag parse error with -fail-open in the arguments must allow, got %q", d)
 	}
 }
 
@@ -498,9 +531,9 @@ func TestHook_RepeatableProtectPathPreservesComma(t *testing.T) {
 
 func TestHook_ProtectPaths_AllowUnprotected(t *testing.T) {
 	// Writing to an unprotected path with -protect-paths set and no policy
-	// → no protect violation → falls through to no-policy → fail-open → allow.
+	// → no protect violation → falls through to no-policy → -fail-open → allow.
 	stdin := `{"tool_name":"write","tool_input":{"file_path":"/tmp/safe.txt"}}`
-	out, code := runHookStr(t, stdin, "-protect-paths", "/guarded")
+	out, code := runHookStr(t, stdin, "-protect-paths", "/guarded", "-fail-open")
 	if code != 0 {
 		t.Errorf("exit must be 0, got %d", code)
 	}
@@ -762,8 +795,8 @@ func TestHookFlagParseErrorHonoursLaterFailClosedFlag(t *testing.T) {
 // used to default to tool_name "bash" and be evaluated as if it were a shell
 // command. That silently mis-attributes a call the hook cannot understand.
 // Such a payload must go through the same unattributable path as malformed
-// JSON: fail closed when any fail-closed mode is engaged, and documented
-// fail-open otherwise.
+// JSON: fail closed by default and under any fail-closed mode, and allow only
+// under -fail-open.
 
 func TestHookUnattributablePayloadFailsClosed(t *testing.T) {
 	payloads := map[string]string{
@@ -782,13 +815,22 @@ func TestHookUnattributablePayloadFailsClosed(t *testing.T) {
 				t.Errorf("payload with no usable tool_name must be unattributable and deny under fail-closed, got %q; output=%s", d, out)
 			}
 		})
-		t.Run(name+" fail-open default", func(t *testing.T) {
+		t.Run(name+" default", func(t *testing.T) {
 			out, code := runHookStr(t, stdin, "-policy-dir", "../../policies")
 			if code != 0 {
 				t.Fatalf("hook must always exit 0, got %d; output=%s", code, out)
 			}
+			if d := hookDecision(t, out); d != "deny" {
+				t.Errorf("with no fail flag an unattributable payload must deny, got %q; output=%s", d, out)
+			}
+		})
+		t.Run(name+" fail-open", func(t *testing.T) {
+			out, code := runHookStr(t, stdin, "-policy-dir", "../../policies", "-fail-open")
+			if code != 0 {
+				t.Fatalf("hook must always exit 0, got %d; output=%s", code, out)
+			}
 			if d := hookDecision(t, out); d != "allow" {
-				t.Errorf("with no fail-closed mode an unattributable payload documents the fail-open default (allow), got %q; output=%s", d, out)
+				t.Errorf("under -fail-open an unattributable payload must allow, got %q; output=%s", d, out)
 			}
 		})
 	}

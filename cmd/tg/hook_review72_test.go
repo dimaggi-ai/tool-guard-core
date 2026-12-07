@@ -30,8 +30,12 @@ func TestHookReview72NullTypedFields(t *testing.T) {
 				t.Fatalf("null typed field must deny: %s", out)
 			}
 			out, _ = runHookStr(t, payload, "-policy", policy)
+			if dec, _ := exampleDecision(t, out); dec != "deny" {
+				t.Fatalf("the default fails closed: %s", out)
+			}
+			out, _ = runHookStr(t, payload, "-policy", policy, "-fail-open")
 			if dec, _ := exampleDecision(t, out); dec != "allow" {
-				t.Fatalf("default remains fail-open: %s", out)
+				t.Fatalf("-fail-open must allow: %s", out)
 			}
 		})
 	}

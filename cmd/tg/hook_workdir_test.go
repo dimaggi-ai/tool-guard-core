@@ -23,7 +23,9 @@ func TestHookReadsTheWorkDirectoryOfThePayload(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	args := []string{"-policy-dir", root + "/pol", "-protect-paths", root + "/prot"}
+	// -fail-open: the policy directory is empty, and this test is about the
+	// protected-path check, not about the on-error decision.
+	args := []string{"-policy-dir", root + "/pol", "-protect-paths", root + "/prot", "-fail-open"}
 	deny := []string{
 		`{"tool_name":"Bash","cwd":"` + root + `/proj","tool_input":{"command":"echo x > ../prot/f"}}`,
 		`{"tool_name":"Write","cwd":"` + root + `/proj","tool_input":{"file_path":"../prot/f","content":"x"}}`,

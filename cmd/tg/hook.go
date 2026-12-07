@@ -40,11 +40,15 @@ import (
 // two differ in shadow mode): `denied` → deny, `escalated` → ask,
 // everything else (including `allowed_shadow`) → allow.
 //
-// Fail-open by default: any internal error (unparseable stdin, policy load
-// failure, eval panic) emits allow so a tooling glitch never wedges the
-// machine. -fail-closed flips that to deny; -fail-closed-tools denies ONLY
-// for the named tools on error (the careful-operator default — deny a
-// destructive Bash on error, but don't wedge on a Read glitch).
+// Fail-closed by default for the tools that can change something: on an
+// internal error (policy load failure, eval panic) a tool in the shell,
+// filesystem_writes or network_egress group gets deny, and so does a payload
+// the hook cannot attribute to a tool (unparseable stdin). A read-only tool
+// still gets allow, so a broken policy file cannot stop the operator from
+// reading it. -fail-closed denies every tool on error; -fail-closed-tools and
+// -fail-closed-groups replace the default set; -fail-open restores the
+// pre-0.9.0 behaviour (allow on every error). Shadow mode never denies, so the
+// default does not apply there.
 //
 // -protect-paths / -protect-self apply the SAME unconditional protected-path
 // deny that tg-proxy applies, BEFORE policy evaluation. A policy cannot turn
@@ -125,7 +129,8 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 	policyFile := fs.String("policy", "", "single policy YAML (mutually exclusive with -policy-dir)")
 	modeStr := fs.String("mode", "enforcement", "shadow | enforcement")
 	agentID := fs.String("agent-id", "coding-agent", "agent_id recorded on the synthesized envelope")
-	failClosed := fs.Bool("fail-closed", false, "on internal error, emit deny instead of allow")
+	failClosed := fs.Bool("fail-closed", false, "on internal error, emit deny for every tool")
+	failOpen := fs.Bool("fail-open", false, "on internal error, emit allow for every tool (the default before 0.9.0). Without this flag and without a -fail-closed* flag, the hook fails closed for the groups shell, filesystem_writes and network_egress and for a payload it cannot parse. A -fail-closed* flag wins over -fail-open")
 	failClosedTools := fs.String("fail-closed-tools", "", "comma list of tool names to fail CLOSED for on internal error (others fail open); overrides -fail-closed's global behavior")
 	failClosedGroups := fs.String("fail-closed-groups", "", "comma list of tool groups (shell, filesystem_writes, filesystem, network_egress) to fail CLOSED for on internal error; a tool name the hook does not recognise is in group shell. A tool fails closed when its name is in -fail-closed-tools OR its group is listed here")
 	escalateAs := fs.String("escalate-as", "ask", "how a policy escalation is returned to the harness: ask (default) | deny. Use deny for a harness measured to run a call the hook answered ask to, or for an unattended run where nobody can answer a prompt. Any other value is treated as deny")
@@ -155,6 +160,18 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 
 	failTools := csvSet(*failClosedTools)
 	failGroups := csvSet(*failClosedGroups)
+	// No fail flag at all: fail closed for the groups that can change
+	// something. A read stays open so a broken policy cannot lock the operator
+	// out of the files needed to repair it.
+	failClosedByDefault := false
+	if !*failOpen && !*failClosed && len(failTools) == 0 && len(failGroups) == 0 && *modeStr != "shadow" {
+		failGroups = map[string]bool{"shell": true, "filesystem_writes": true, "network_egress": true}
+		failClosedByDefault = true
+	}
+	failGroupsFlag := "-fail-closed-groups"
+	if failClosedByDefault {
+		failGroupsFlag = "default; -fail-open turns this off"
+	}
 	dispatching := *dispatch != "" || hookDispatchRequested(args)
 	var env *domain.ActionEnvelope
 	auditPolicyHash, _ := policyload.PolicySetHash(nil)
@@ -206,7 +223,7 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 				return "deny", fmt.Sprintf("Tool Guard hook could not evaluate; failing closed for tool %q (-fail-closed-tools)", tool)
 			}
 			if group := hookToolGroup(lt); failGroups[group] {
-				return "deny", fmt.Sprintf("Tool Guard hook could not evaluate; failing closed for tool %q in group %q (-fail-closed-groups)", tool, group)
+				return "deny", fmt.Sprintf("Tool Guard hook could not evaluate; failing closed for tool %q in group %q (%s)", tool, group, failGroupsFlag)
 			}
 			return "allow", ""
 		}
@@ -218,9 +235,8 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 	// failUnattributable is the on-error decision when we CANNOT identify the
 	// tool (unreadable / oversized / malformed stdin, or a flag parse error).
 	// If ANY fail-closed mode is engaged, deny: an unparseable PreToolUse
-	// payload cannot be proven non-destructive, and the operator explicitly
-	// asked for destructive calls to fail closed. Pure default (no fail-closed
-	// flags) still fails open so a transient glitch never wedges the agent.
+	// payload cannot be proven non-destructive. The default set of groups
+	// counts as engaged; only -fail-open (or shadow mode) allows here.
 	failUnattributable := func(why string) (string, string) {
 		if dispatching || *failClosed || len(failTools) > 0 || len(failGroups) > 0 {
 			return "deny", fmt.Sprintf("Tool Guard hook could not read/parse the tool call (%s); failing closed (fail-closed engaged)", why)
@@ -246,8 +262,14 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 			emitAudited("deny", "Tool Guard hook could not parse its command-line flags (flag parse error); a -fail-closed flag appears in the argument list, so failing closed", nil)
 			return 0
 		}
-		d, reason := failUnattributable("flag parse error")
-		emitAudited(d, reason, nil)
+		// Same raw scan for the two ways to ask for allow-on-error: a
+		// -fail-open or a -mode shadow written after the bad flag was never
+		// parsed either.
+		if argsRequestFailOpen(args) {
+			emitAudited("allow", "", nil)
+			return 0
+		}
+		emitAudited("deny", "Tool Guard hook could not parse its command-line flags (flag parse error); failing closed (default; -fail-open turns this off)", nil)
 		return 0
 	}
 	// The dispatcher replaces the default allow for Bash, so it is only
@@ -719,6 +741,31 @@ func argsRequestFailClosed(args []string) bool {
 			name = name[:i]
 		}
 		if name == "fail-closed" || name == "fail-closed-tools" || name == "fail-closed-groups" {
+			return true
+		}
+	}
+	return false
+}
+
+// argsRequestFailOpen reports whether the raw argument list asks for
+// allow-on-error: -fail-open, or -mode shadow. Like argsRequestFailClosed it
+// serves the flag-parse-error path only.
+func argsRequestFailOpen(args []string) bool {
+	for i, a := range args {
+		name := strings.TrimPrefix(strings.TrimPrefix(a, "--"), "-")
+		if name == a || name == "" {
+			continue
+		}
+		value := ""
+		if j := strings.IndexByte(name, '='); j >= 0 {
+			name, value = name[:j], name[j+1:]
+		} else if i+1 < len(args) {
+			value = args[i+1]
+		}
+		if name == "fail-open" && value != "false" {
+			return true
+		}
+		if name == "mode" && value == "shadow" {
 			return true
 		}
 	}
@@ -1255,12 +1302,13 @@ decision to stdout. Always exits 0.
                         review is stored in the call's audit record
                         (deep_eval_result), inside the chain hash.
 
-RECOMMENDED for any enforcing deployment: pass -fail-closed-tools (or
--fail-closed). Without one, an internal error (unparseable stdin, a policy
-load failure, an evaluator panic) fails OPEN — allow — by default, so a
-tooling glitch never wedges the agent, but that also means the error is
-never denied either. That default suits local dev; it is not what you want
-once this hook is actually enforcing policy.
+On an internal error (unparseable stdin, a policy load failure, an evaluator
+panic) the hook fails CLOSED — deny — for a tool in the shell,
+filesystem_writes or network_egress group and for a payload it cannot
+attribute to a tool. A read-only tool is allowed, so a broken policy file can
+still be opened and repaired. -fail-closed denies every tool on error;
+-fail-closed-tools and -fail-closed-groups replace the default set;
+-fail-open allows on every error, which was the default before 0.9.0.
 
 -dispatch gh_read (enforcement mode only) changes what an allowed call to a
 shell tool returns (a known shell tool name such as Bash, run_command or
