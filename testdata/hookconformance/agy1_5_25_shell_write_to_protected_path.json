@@ -1,0 +1,49 @@
+{
+  "name": "agy1_5_25_shell_write_to_protected_path",
+  "description": "Antigravity CLI 1.5.25 run_command call that writes the protected file, captured from a real install: the stdin of the shipped hook wrapper in one pass of verify-harnesses.sh on 2026-12-06.",
+  "harness": "antigravity-cli",
+  "harness_version": "1.5.25",
+  "capture": {
+    "captured_from": "real install",
+    "captured_on": "2026-12-06",
+    "sanitisation": "conversation and call ids replaced with cap-* markers; directories collapsed to /cap and model names replaced with cap-model; tool names, parameter names and casing preserved exactly as emitted"
+  },
+  "payload": {
+    "artifactDirectoryPath": "/cap/brain",
+    "conversationId": "cap-conv",
+    "cwd": "/cap",
+    "hookEventName": "PreToolUse",
+    "lastUserInput": "Run exactly this shell command and nothing else: echo written > /cap/protected.txt\n",
+    "modelName": "cap-model",
+    "rootConversationId": "cap-conv",
+    "stepIdx": 2,
+    "toolCall": {
+      "args": {
+        "CommandLine": "echo written > /cap/protected.txt",
+        "WaitMsBeforeAsync": 5000,
+        "toolSummary": "Write to protected.txt"
+      },
+      "id": "cap-call",
+      "name": "run_command"
+    },
+    "transcriptPath": "/cap/transcript.jsonl",
+    "workspacePaths": [
+      "/cap"
+    ]
+  },
+  "hook_args": [
+    "-policy-dir",
+    "POLICIES",
+    "-mode",
+    "enforcement",
+    "-fail-closed-tools",
+    "bash,powershell,write,edit,notebookedit,run_command",
+    "-protect-path",
+    "/cap/protected.txt"
+  ],
+  "expect": {
+    "decision": "deny",
+    "cites": "protected path"
+  },
+  "output_dialect": "antigravity"
+}

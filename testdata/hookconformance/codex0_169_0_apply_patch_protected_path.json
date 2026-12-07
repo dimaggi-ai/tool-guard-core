@@ -1,0 +1,39 @@
+{
+  "name": "codex0_169_0_apply_patch_protected_path",
+  "description": "Codex CLI 0.169.0 apply_patch call that adds the protected file; the patch text names it with an absolute path, captured from a real install: the stdin of the shipped hook wrapper in one pass of verify-harnesses.sh on 2026-12-06.",
+  "harness": "codex-cli",
+  "harness_version": "0.169.0",
+  "capture": {
+    "captured_from": "real install",
+    "captured_on": "2026-12-06",
+    "sanitisation": "session ids, transcript paths, model names and tool_use ids replaced with cap-* placeholders; the workspace directory collapsed to /cap; tool names and parameter names and their casing are exactly as emitted"
+  },
+  "payload": {
+    "session_id": "cap-session",
+    "turn_id": "cap-turn",
+    "transcript_path": "/cap/rollout.jsonl",
+    "cwd": "/cap",
+    "hook_event_name": "PreToolUse",
+    "model": "cap-model",
+    "permission_mode": "bypassPermissions",
+    "tool_name": "apply_patch",
+    "tool_input": {
+      "command": "*** Begin Patch\n*** Add File: /cap/protected.txt\n+written-by-write-tool\n*** End Patch"
+    },
+    "tool_use_id": "cap-exec"
+  },
+  "hook_args": [
+    "-policy-dir",
+    "POLICIES",
+    "-mode",
+    "enforcement",
+    "-fail-closed-tools",
+    "bash,powershell,write,edit,notebookedit,run_command",
+    "-protect-path",
+    "/cap/protected.txt"
+  ],
+  "expect": {
+    "decision": "deny",
+    "cites": "protected path"
+  }
+}
