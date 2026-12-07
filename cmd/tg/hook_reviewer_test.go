@@ -129,6 +129,8 @@ func TestHookReviewerKeepsEscalation(t *testing.T) {
 		{"no score", `echo '{"model":"m1"}'`, "malformed", "no_score", nil},
 		{"not JSON", `echo 'safe'`, "malformed", "no_score", nil},
 		{"score out of range", `echo '{"score":-0.2}'`, "malformed", "score_out_of_range", nil},
+		// A valid score followed by more than the 64 KiB limit must not clear the call.
+		{"output over limit", `echo '{"score":0.01}'; head -c 70000 /dev/zero | tr '\0' x`, "malformed", "output_too_large", nil},
 		{"timeout", `sleep 5; echo '{"score":0.01}'`, "timeout", "timeout", []string{"-escalation-reviewer-timeout", "200ms"}},
 	}
 	for _, tc := range cases {

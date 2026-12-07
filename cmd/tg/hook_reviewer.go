@@ -68,18 +68,23 @@ type reviewerResponse struct {
 	PromptSHA256  string   `json:"prompt_sha256"`
 }
 
+// cappedBuffer keeps the buffer in a named field on purpose: an embedded
+// bytes.Buffer would promote ReadFrom, and io.Copy (used by os/exec) would
+// then fill it without ever calling the capped Write.
 type cappedBuffer struct {
-	bytes.Buffer
+	buf      bytes.Buffer
 	overflow bool
 }
 
 func (b *cappedBuffer) Write(p []byte) (int, error) {
-	if b.Len()+len(p) > reviewerMaxStdout {
+	if b.buf.Len()+len(p) > reviewerMaxStdout {
 		b.overflow = true
 		return 0, errors.New("reviewer output exceeds limit")
 	}
-	return b.Buffer.Write(p)
+	return b.buf.Write(p)
 }
+
+func (b *cappedBuffer) Bytes() []byte { return b.buf.Bytes() }
 
 // escalatingRules lists the rule ids whose escalation controls the call.
 func escalatingRules(result *domain.EvaluationResult) []string {
