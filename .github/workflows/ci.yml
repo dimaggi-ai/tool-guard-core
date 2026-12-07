@@ -77,6 +77,14 @@ jobs:
       - name: Unit tests with -race
         run: go test -race -count=1 ./pkg/... ./cmd/... ./api/... ./examples/mcp-server
 
+      # The OpenCode bridge is plain JS over the same tg hook contract; keep it
+      # honest against the real binary, not just against fixtures.
+      - name: OpenCode plugin integration tests
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          go build -o bin/tg ./cmd/tg
+          node --test examples/coding-agent-guard/opencode/toolguard.test.mjs
+
       - name: Coverage on critical packages
         run: |
           go test -cover -count=1 ./pkg/audit ./pkg/engine ./pkg/sqlguard/mssql | tee coverage.txt
