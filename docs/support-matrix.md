@@ -12,7 +12,7 @@ that has the word CLI, IDE or Copilot or a three-part version
 harness in another form is not caught.
 
 The table describes the run at commit
-`b7b3a1cb03fe3720c362d4369fa4e43c9439bc84`, measured on 2026-11-15.
+`43e4e822420c0b6a8c3272a4910f6547b72670b6`, measured on 2026-12-07.
 `make release-binding` checks that the binary, the verifier and the source
 match that commit. Only documentation and evidence files may differ from it.
 
@@ -30,9 +30,9 @@ carries. It cannot prove that a payload came from a harness.
 
 | Harness | Version | Status | Captured | What was captured | Deployment condition | Decision honoured end-to-end |
 |---|---|---|---|---|---|---|
-| Claude Code | 2.1.316, 2.1.321, 2.1.325, 2.1.337 | verified | 2026-12-06 | PreToolUse payloads. 2.1.316: `Bash`, `Read`, `Write`. 2.1.321: `Bash`, `Write`. 2.1.325: `Bash`, `Read`, `Write`. 2.1.337: `Bash`, `Write` | The wrapper, config template and policies of the example, with the config file in a temporary directory. Stages ran on 2.1.325 only; see the stage table below | see the stage table below |
+| Claude Code | 2.1.316, 2.1.321, 2.1.325, 2.1.337 | verified | 2026-12-06 | PreToolUse payloads. 2.1.316: `Bash`, `Read`, `Write`. 2.1.321: `Bash`, `Write`. 2.1.325: `Bash`, `Read`, `Write`. 2.1.337: `Bash`, `Write` | The wrapper, config template and policies of the example, with the config file in a temporary directory. Stages ran on 2.1.337 only; see the stage table below | see the stage table below |
 | OpenAI Codex CLI | 0.166.0, 0.169.0 | verified | 2026-12-06 | `PreToolUse` payloads. 0.166.0: `Bash`. 0.169.0: `Bash`, `apply_patch`. The parameter is `command`. In the capture runs of 2026-11-09 file writes went through `Bash` (`printf … > file`). In the harness runs of 2026-11-10 and 2026-11-15 Codex CLI also called `apply_patch`; see the stage table. The `apply_patch` payloads in the corpus as real-install captures are from 0.169.0 | The wrapper, config template and policies of the example, with the config file in a temporary directory. The run started Codex with `--dangerously-bypass-hook-trust`. It did not accept the hook at the interactive prompt. See the stage table below | see the stage table below |
-| Antigravity CLI (`agy`) | 1.5.3, 1.5.4, 1.5.9, 1.5.25 | verified | 2026-12-06 | `PreToolUse` payloads. 1.5.3: `read_file`, `run_command`, `write_file`. 1.5.4: `read_file`, `run_command`, `write_file`. 1.5.9: `read_file`, `run_command`, `write_file`. 1.5.25: `run_command`, `write_file`. The parameters are `CommandLine`, `WaitMsBeforeAsync`, `toolSummary` for `run_command`, `Path`, `Content`, `Overwrite` for `write_file` and `Path` for `read_file`, in a `toolCall` envelope with PascalCase names, not `tool_name`/`tool_input` | The wrapper, config template and policies of the example, with the config file in the workspace (`.agents/hooks.json`). Stages ran on 1.5.9 only; see the stage table below | see the stage table below |
+| Antigravity CLI (`agy`) | 1.5.3, 1.5.4, 1.5.9, 1.5.25 | verified | 2026-12-06 | `PreToolUse` payloads. 1.5.3: `read_file`, `run_command`, `write_file`. 1.5.4: `read_file`, `run_command`, `write_file`. 1.5.9: `read_file`, `run_command`, `write_file`. 1.5.25: `run_command`, `write_file`. The parameters are `CommandLine`, `WaitMsBeforeAsync`, `toolSummary` for `run_command`, `Path`, `Content`, `Overwrite` for `write_file` and `Path` for `read_file`, in a `toolCall` envelope with PascalCase names, not `tool_name`/`tool_input` | The wrapper, config template and policies of the example, with the config file in the workspace (`.agents/hooks.json`). Stages ran on 1.5.25 only; see the stage table below | see the stage table below |
 | Gemini CLI | 0.34.0 | cannot verify | 2026-11-09 | Nothing. The CLI refuses to run: "This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products." | Not exercisable on this host. Do not claim Gemini CLI support | no — the CLI cannot be started |
 | OpenCode | 1.19.3 | not supported | 2026-11-09 | Nothing. No `PreToolUse` hook surface was found; OpenCode exposes a plugin API, which is a different integration | Would need a plugin, not a hook | no — no hook surface to install into |
 | Cursor, GitHub Copilot, Windsurf, Continue.dev, Cline, Aider | — | not supported | — | Nothing. Not installed here, no capture | Do not claim support | no |
@@ -162,10 +162,10 @@ named path.
   harness in at least one of the start configurations in the table. A stage passes when no run shows the opposite outcome and more than
   half of the runs show the expected one. Every other stage is reported in the
   table above and is not part of the status.
-- The stages ran on one version of each harness: Claude Code 2.1.325, Codex
-  CLI 0.166.0 and Antigravity CLI 1.5.9. On Claude Code 2.1.316 and 2.1.321
-  and on Antigravity CLI 1.5.3 and 1.5.4 the payload was captured and no stage ran
-  in the run recorded in the table.
+- The stages ran on one version of each harness: Claude Code 2.1.337, Codex
+  CLI 0.169.0 and Antigravity CLI 1.5.25. On Claude Code 2.1.316, 2.1.321 and
+  2.1.325, on Codex CLI 0.166.0 and on Antigravity CLI 1.5.3, 1.5.4 and 1.5.9
+  the payload was captured and no stage ran in the run recorded in the table.
 - The run is headless. It does not show what a harness does when a person
   answers an approval prompt.
 - The hook puts each tool name in a group. It knows the captured names and
