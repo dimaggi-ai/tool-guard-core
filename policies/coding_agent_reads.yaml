@@ -59,6 +59,24 @@ rules:
       document_id: coding-agent-reads
       excerpt: "The files that configure the agent and its guard are read rarely; a read needs a reason."
 
+  - rule_id: review-dotenv-reads
+    rule_type: path
+    conditions:
+      read_classify:
+        require:
+          # The files that hold live credentials. .env.example and .env.sample
+          # are templates and are not listed.
+          denied_path_prefixes:
+            - /**/.env
+            - /**/.env.local
+            - /**/.env.development
+            - /**/.env.production
+            - /**/.env.staging
+    effect: escalate
+    citation:
+      document_id: coding-agent-reads
+      excerpt: "A dotenv file holds credentials; reading one into the model context needs review."
+
   # Confinement, opt-in. Replace the root, keep the effect at escalate, and
   # keep BOTH lists: allowed_path_prefixes judges file-read tools,
   # shell_allowed_path_prefixes judges the paths a shell command names. An agent

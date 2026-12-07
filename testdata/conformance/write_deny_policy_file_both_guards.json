@@ -8,7 +8,7 @@
     "tool_name": "write",
     "tool_group": "filesystem_writes",
     "parameters": {
-      "file_path": "policies/custom.yaml",
+      "file_path": "coding_agent_writes.yaml",
       "content": "status: draft"
     }
   },

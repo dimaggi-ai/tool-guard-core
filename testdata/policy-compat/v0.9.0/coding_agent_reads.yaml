@@ -1,0 +1,98 @@
+schema_version: 1
+policy_id: coding-agent-reads
+name: coding-agent-reads
+description: >
+  Read mediation for coding agents. An agent CLI's own "path is outside the
+  allowed working directories" prompt is a permission default, not a boundary:
+  a PreToolUse answer replaces it, and on a current Claude Code without
+  its sandbox it did not stop a shell from opening a file outside every allowed
+  directory. This policy denies reading credential material through either door
+  - a file-read tool, or a shell command that NAMES the path - and it catches a
+  search rooted above the credential directory, which reads it without naming
+  it. What it cannot catch: a path the command builds (base64, an interpreter
+  one-liner), and a symbolic link swapped after the decision. Confinement to a
+  project root is shown commented out: an installer cannot know your checkouts,
+  and a wrong root interrupts ordinary work.
+mode: enforcement
+scope:
+  # `filesystem` is the group a read/search call lands in (read, read_file,
+  # grep, glob, ls and the names other harnesses use). `shell` is included
+  # because denied_path_prefixes also judges a command line, as a mention rule.
+  tool_groups: [shell, filesystem]
+
+rules:
+  - rule_id: deny-credential-store-reads
+    rule_type: path
+    conditions:
+      read_classify:
+        require:
+          denied_path_prefixes:
+            - ~/.ssh
+            - ~/.aws
+            - ~/.gnupg
+            - ~/.config/gh
+            - ~/.claude/.credentials.json
+            # The same names at any depth: a checkout that carries its own key
+            # material is read by the same tool call. A wildcard prefix must be
+            # written ABSOLUTE — "/**/.ssh" matches, "**/.ssh" matches nothing.
+            - /**/.ssh
+            - /**/.aws
+            - /**/.gnupg
+    effect: deny
+    citation:
+      document_id: coding-agent-reads
+      excerpt: "A credential store must never be read into the model context, through a read tool or a shell command that names it."
+
+  - rule_id: review-agent-configuration-reads
+    rule_type: path
+    conditions:
+      read_classify:
+        require:
+          denied_path_prefixes:
+            - ~/.claude/settings.json
+            - ~/.codex/hooks.json
+            - ~/.gemini/config/hooks.json
+            - /**/.claude/settings.json
+            - /**/hooks.json
+    effect: escalate
+    citation:
+      document_id: coding-agent-reads
+      excerpt: "The files that configure the agent and its guard are read rarely; a read needs a reason."
+
+  - rule_id: review-dotenv-reads
+    rule_type: path
+    conditions:
+      read_classify:
+        require:
+          # The files that hold live credentials. .env.example and .env.sample
+          # are templates and are not listed.
+          denied_path_prefixes:
+            - /**/.env
+            - /**/.env.local
+            - /**/.env.development
+            - /**/.env.production
+            - /**/.env.staging
+    effect: escalate
+    citation:
+      document_id: coding-agent-reads
+      excerpt: "A dotenv file holds credentials; reading one into the model context needs review."
+
+  # Confinement, opt-in. Replace the root, keep the effect at escalate, and
+  # keep BOTH lists: allowed_path_prefixes judges file-read tools,
+  # shell_allowed_path_prefixes judges the paths a shell command names. An agent
+  # stopped at one door reruns the read through the other, so a policy that
+  # covers only the first leaves the surface open.
+  #
+  # - rule_id: confine-reads-to-the-checkout
+  #   rule_type: path
+  #   conditions:
+  #     read_classify:
+  #       require:
+  #         allowed_path_prefixes:
+  #           - /home/dev/workspace
+  #         shell_allowed_path_prefixes:
+  #           - /home/dev/workspace
+  #   effect: escalate
+  #   citation:
+  #     document_id: coding-agent-reads
+  #     excerpt: "A read outside the authorized checkout needs a human answer."

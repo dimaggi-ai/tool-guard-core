@@ -54,7 +54,8 @@ func TestExampleRMFlagWords(t *testing.T) {
 		// The shell removes quotes and backslashes, so these spellings are still the
 		// flag. They match on purpose.
 		{`rm "-f"suffix`, "ask"},
-		{`rm '-r'suffix; cd /`, "deny"},
+		// The reader knows `cd /` is another command, so / is not rm's target.
+		{`rm '-r'suffix; cd /`, "ask"},
 		{`rm \-rf /tmp/x`, "ask"},
 		{`rm \-rf /`, "deny"},
 		{`rm -"rf" /tmp/x`, "ask"},
@@ -77,7 +78,8 @@ func TestExampleRMFlagWords(t *testing.T) {
 		{`rm -v$(:;)f$(: |:) /tmp/x`, "ask"},
 		{`rm --$(:;)recursive /`, "deny"},
 		{`rm --$(:;)force x`, "ask"},
-		{`rm --$(:;)verbose x`, "allow"},
+		// A flag word built from a substitution could be any flag: ask.
+		{`rm --$(:;)verbose x`, "ask"},
 		// Known limit, stated in the policy comment: a substitution that holds
 		// both a parenthesis and a separator is not matched as one word, so
 		// these two flags are missed. A parenthesis alone does not cause a miss.
@@ -86,7 +88,7 @@ func TestExampleRMFlagWords(t *testing.T) {
 		{`rm -$(: ')'; :)r /tmp/x`, "allow"},
 		{`rm -$(: $(:); :)f /tmp/x`, "allow"},
 		{`rm -v$(:;) /tmp/x`, "allow"},
-		{`rm -i $(echo a b) x`, "allow"},
+		{`rm -i $(echo a b) x`, "ask"},
 		{`rm -$(:)f /tmp/x`, "ask"},
 		{`(rm -$(:)f x)`, "ask"},
 		{`(rm -v x)`, "allow"},

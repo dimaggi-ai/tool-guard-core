@@ -47,48 +47,36 @@ scope:
   tool_names: [bash, shell, run_command, read, read_file, grep, glob, ls, list_directory, view_file]
   tool_groups: [shell, filesystem, filesystem_writes, network_egress]
 rules:
-  - rule_id: deny-recursive-root-delete
+  # ── Shell surface ────────────────────────────────────────────────────────
+  # One reader parses the command (quotes, wrappers such as sudo and env,
+  # sh -c, eval, $(...), pipelines) and sorts it. Deny: downloaded or decoded
+  # text piped into a shell or interpreter, a recursive delete or chmod of
+  # the root, a system directory or a home directory, a write to a raw
+  # device, a disk-format tool, a force-push to main, master, trunk,
+  # production or release. Ask: any other recursive delete outside build and
+  # temporary directories, a push to a protected branch or one that names no
+  # branch, any other force-push, git reset --hard, git clean -f,
+  # git branch -D, find -delete, and a command whose program name is an
+  # expansion. Everything else runs. It reads text: a script written to a
+  # file and run later is not seen.
+  - rule_id: deny-destructive-shell-command
     rule_type: regex
     conditions:
-      and:
-        - field: parameters.command
-          operator: regex
-          value: '(^|[\s;&|(])(\S+/)?rm(\s|$)'
-        - field: parameters.command
-          operator: regex
-          value: '(--recursive|-[a-zA-Z]*[rR])'
-        - field: parameters.command
-          operator: regex
-          value: '(\s|["''=])(/\*?|/(bin|boot|dev|etc|home|lib|lib64|opt|proc|root|sbin|srv|sys|usr|var)/?|\$\{?HOME\}?|~)(\s|["'';&|]|$)'
+      command_classify:
+        field: parameters.command
+        profile: coding_agent_deny
     effect: deny
     citation:
-      excerpt: "Recursive deletion of root, a system directory, or HOME is forbidden."
-  - rule_id: review-recursive-or-forced-delete
+      excerpt: "Remote code piped into a shell, deletion of a system or home directory, raw device writes and force-pushes to a protected branch are forbidden."
+  - rule_id: review-risky-shell-command
     rule_type: regex
     conditions:
-      and:
-        - field: parameters.command
-          operator: regex
-          value: '(^|[\s;&|(])(\S+/)?rm(\s|$)'
-        - or:
-            - field: parameters.command
-              operator: regex
-              value: '(--recursive|-[a-zA-Z]*[rR])'
-            - field: parameters.command
-              operator: regex
-              value: '(--force|-[a-zA-Z]*f)'
+      command_classify:
+        field: parameters.command
+        profile: coding_agent_ask
     effect: escalate
     citation:
-      excerpt: "Recursive or forced deletion requires human review."
-  - rule_id: review-dangerous-git-mutation
-    rule_type: regex
-    conditions:
-      field: parameters.command
-      operator: regex
-      value: '\bgit\s+(push\b|reset\s+--hard|clean\b[^|;&]*\s-[a-zA-Z]*f|rebase\b|filter-repo|filter-branch|update-ref\s+-d|branch\s+-D)'
-    effect: escalate
-    citation:
-      excerpt: "Outbound or history-rewriting Git actions require human review."
+      excerpt: "Recursive deletion outside build directories, pushes to a protected branch and history-discarding Git actions require human review."
   # ── Read surface ─────────────────────────────────────────────────────────
   # A baseline can only say two things without knowing the user's projects:
   # never put a credential store in front of the model, and ask before the
@@ -127,6 +115,22 @@ rules:
     effect: escalate
     citation:
       excerpt: "Reading the agent's or the guard's own configuration needs review."
+  - rule_id: review-dotenv-reads
+    rule_type: path
+    conditions:
+      read_classify:
+        require:
+          # The files that hold live credentials. .env.example and .env.sample
+          # are templates and are not listed.
+          denied_path_prefixes:
+            - /**/.env
+            - /**/.env.local
+            - /**/.env.development
+            - /**/.env.production
+            - /**/.env.staging
+    effect: escalate
+    citation:
+      excerpt: "A dotenv file holds credentials; reading one into the model context needs review."
   # ── Write surface ────────────────────────────────────────────────────────
   # The exists guards are not decoration: a classifier leaf fails closed, so
   # a rule keyed on write content would fire on a tool that carries its edit
@@ -176,9 +180,12 @@ rules:
                 - __HOME__/.aws
                 - __HOME__/.gnupg
                 - __HOME__/.config/gh
+                # This policy and its audit log. The hook's -protect-self
+                # also guards them and cannot be edited away.
+                - __MANAGED__
     effect: deny
     citation:
-      excerpt: "Credential directories are not a place for an agent to write."
+      excerpt: "Credential directories and the guard's own files are not a place for an agent to write."
   # ── Egress surface ───────────────────────────────────────────────────────
   - rule_id: deny-cloud-metadata-endpoints
     rule_type: egress
@@ -253,6 +260,7 @@ func runProtect(args []string, stdout, stderr io.Writer) int {
 	config := fs.String("config", "", "Claude settings.json path")
 	policy := fs.String("policy", "", "existing policy YAML (default installs the coding-agent baseline)")
 	tgPath := fs.String("tg", "", "tg executable path (default is this executable)")
+	refreshPolicy := fs.Bool("refresh-policy", false, "replace an installed baseline policy with the one this tg ships; the old file is kept beside it as <name>.previous")
 	if err := fs.Parse(rest); err != nil {
 		return 2
 	}
@@ -314,6 +322,23 @@ func runProtect(args []string, stdout, stderr io.Writer) int {
 		if err := writeIfAbsent(p.policy, []byte(starter), 0o600); err != nil {
 			fmt.Fprintln(stderr, "protect:", err)
 			return 1
+		}
+		// writeIfAbsent keeps a policy an earlier tg installed, because the
+		// operator may have edited it. Say so, and replace it only on request.
+		if installed, rErr := os.ReadFile(p.policy); rErr == nil && string(installed) != starter {
+			if *refreshPolicy {
+				if err := os.WriteFile(p.policy+".previous", installed, 0o600); err != nil {
+					fmt.Fprintln(stderr, "protect:", err)
+					return 1
+				}
+				if err := os.WriteFile(p.policy, []byte(starter), 0o600); err != nil {
+					fmt.Fprintln(stderr, "protect:", err)
+					return 1
+				}
+				fmt.Fprintf(stderr, "protect: replaced the baseline policy; the old file is %s.previous\n", p.policy)
+			} else {
+				fmt.Fprintf(stderr, "protect: kept the installed policy %s, which differs from the baseline this tg ships; run again with -refresh-policy to replace it\n", p.policy)
+			}
 		}
 	} else if info, statErr := os.Stat(p.policy); statErr != nil || info.IsDir() {
 		fmt.Fprintf(stderr, "protect: policy is not a readable file: %s\n", p.policy)
@@ -763,7 +788,7 @@ func claudeHookArgs(p protectPaths) []string {
 			args = append(args, "-protect-read-path", filepath.Join(home, sub))
 		}
 	}
-	return append(args, "-protect-self", "-fail-closed-tools", "bash,powershell,write,edit,notebookedit", "-audit-log", p.audit)
+	return append(args, "-protect-self", "-fail-closed-tools", "bash,powershell,write,edit,notebookedit", "-fail-closed-groups", "shell,filesystem_writes,network_egress", "-audit-log", p.audit)
 }
 
 func validPolicyFile(path string) bool {

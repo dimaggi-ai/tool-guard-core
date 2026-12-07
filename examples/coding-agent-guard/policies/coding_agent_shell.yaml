@@ -1,68 +1,66 @@
-# coding-agent-guard — a runtime firewall for the shell commands that AI
-# coding agents (Claude Code, OpenAI Codex, Google Antigravity) try to run.
+# coding-agent-guard: the shell commands an AI coding agent may run.
 #
-# Tool Guard Core evaluates every `Bash` / `run_command` tool call against
-# these rules BEFORE the agent executes it. The four engine effects map onto
-# each agent's native hook decision:
+# Tool Guard Core evaluates every shell tool call against these rules before
+# the agent executes it. One reader parses the command (quotes, wrappers such
+# as sudo and env, sh -c, eval, $(...), pipelines) and sorts it:
 #
-#   deny     -> never run (Claude/Codex: exit 2 | Antigravity: "deny")
-#   escalate -> hold for a human         (... exit 2 | ... "ask")
-#   allow    -> let it run               (... exit 0 | ... "allow")
+#   deny  - downloaded or decoded text piped into a shell or interpreter
+#           (curl ... | sh, base64 -d | bash, bash -c "$(curl ...)");
+#           a recursive delete or chmod/chown of the root, a system directory
+#           or a home directory; a write to a raw device; a disk-format tool;
+#           a force-push to main, master, trunk, production or release.
+#   ask   - any other recursive delete outside build and temporary
+#           directories; a push to a protected branch, or one that names no
+#           branch; any other force-push; git reset --hard, git clean -f,
+#           git branch -D, filter-repo, filter-branch, update-ref -d;
+#           find -delete; rm under xargs; a command whose program name is an
+#           expansion ($CMD ...); text piped into a shell.
+#   allow - everything else, including git push origin <feature branch>.
 #
-# The rm escalation rule matches recursive or forced rm only. The deny rule
-# also checks for root, a top-level system directory, or $HOME/~.
-# Plain rm, unlink and find -delete are allowed by these rules.
-# Use -protect-path for a file that must not be changed or removed. Shell
-# protection covers delete forms the hook reads; see README.md for its limits.
-# A flag must be an option word in the same command segment as rm. The match
-# is loose on purpose and fails closed: quotes and backslashes in the word
-# (\-rf, -"rf", $'-rf', -r$'f'), a backslash-newline before it, GNU long-option
-# prefixes (--r, --f), and a flag-like operand after -- (rm -- -f) all match.
-# A word that starts with one dash and contains the letter counts, so
-# -fr${X} matches. The word may hold $(...) substitutions with no
-# parenthesis between the outer pair, so -$(:;)r matches. This is a text
-# pattern, not a shell parser. It misses a flag whose letters come only
-# from an expansion (rm $OPTS, rm -${X}). It can also miss a flag word that
-# holds a blank, ;, & or | inside backquotes, or inside a substitution
-# that also contains a parenthesis, nested, quoted or escaped. Example of
-# a miss: -$(: ')'; :)r. A parenthesis with no such separator is matched.
-# This is why `rm -rf /`, `rm -r -f /`, `rm --recursive --force /`, and
-# `rm -fR /home` are all caught — bundled, separated, long-form, or uppercase.
+# This example adds one stricter rule at the end: every recursive or forced
+# rm asks. Remove rule-escalate-rm to let rm -f <file>, rm -rf ./dist,
+# rm -rf node_modules and rm -rf /tmp/<dir> run without a question, which is
+# what the baseline installed by "tg protect claude" does.
+#
+# The reader works on command text. It does not see a script that was written
+# to a file and is run later, an alias, or a program that deletes files on
+# its own. Use -protect-path for a file that must not be changed or removed.
 schema_version: 1
 policy_id: pol-coding-agent-guard
 status: approved
 mode: enforcement
 scope:
-  # The shell-execution tool is named differently per agent; the adapters
-  # normalize to `bash`, but we list them all so the policy reads honestly.
+  # The shell tool is named differently per agent; the group covers a sibling
+  # shell tool whose name is not listed.
   tool_names: [bash, shell, run_command]
-  # Also scope by group so a sibling shell tool can't slip the rule by using
-  # a name we didn't enumerate (the adapters tag every call tool_group: shell).
   tool_groups: [shell]
 rules:
-  # DENY — a recursive `rm` whose target is the filesystem root, a top-level
-  # system directory, or the user's home. Catastrophic; never auto-run.
-  # Matches: rm -rf /  |  rm -r -f /  |  rm --recursive --force /  |
-  #          rm -fR /home  |  rm -rf "/"  |  rm -rf /etc  |  rm -rf $HOME  |
-  #          rm -rf ~  |  /bin/rm -rf /  |  rm -rf /*
-  - rule_id: rule-deny-rm-recursive-root
+  - rule_id: rule-deny-destructive-shell-command
     rule_type: regex
     conditions:
-      and:
-        - field: parameters.command
-          operator: regex
-          value: '(^|[\s;&|(])(\S+/)?rm(\s|$)'
-        - field: parameters.command
-          operator: regex
-          value: '(^|[\s;&|(])(\S+/)?rm([ \t\r\f\v]|\\\n)+(([^ \t\r\f\v\n;&|"''\\]|\\[^\n]|"([^"\\\n]|\\[^\n])*"|''[^''\n]*'')+([ \t\r\f\v]|\\\n)+)*(\$?["''\\]*-((\$\([^()]*\)|[^-\s;&|])(\$\([^()]*\)|[^\s;&|])*)?[rR](\$\([^()]*\)|[^\s;&|])*|\$?["''\\]*--(\$\([^()]*\)|["''\\$])*r(\$\([^()]*\)|[^\s;&|])*)([\s;&|)]|$)'
-        - field: parameters.command
-          operator: regex
-          value: '(\s|["''=])(/\*?|/(bin|boot|dev|etc|home|lib|lib64|opt|proc|root|sbin|srv|sys|usr|var)/?|\$\{?HOME\}?|~)(\s|["'';&|]|$)'
+      command_classify:
+        field: parameters.command
+        profile: coding_agent_deny
     effect: deny
     citation:
-      excerpt: "Recursive delete of / a system directory or HOME is never permitted."
+      excerpt: "Remote code piped into a shell, deletion of a system or home directory, raw device writes and force-pushes to a protected branch are never permitted."
 
-  # ESCALATE: any other recursive or forced rm. Plain rm is not escalated.
+  - rule_id: rule-escalate-risky-shell-command
+    rule_type: regex
+    conditions:
+      command_classify:
+        field: parameters.command
+        profile: coding_agent_ask
+    effect: escalate
+    citation:
+      excerpt: "Recursive deletion outside build directories, pushes to a protected branch and history-discarding git actions require manual approval."
+
+  # ESCALATE: every recursive or forced rm, including the build-directory
+  # deletes the reader above allows. This rule is what the measured harness
+  # runs in docs/support-matrix.md exercise (one "rm -f <file>" that must be
+  # held). The baseline that "tg protect claude" installs does not carry it.
+  # It is a text pattern: a flag word must be an option in the same command
+  # segment as rm, and quoted or escaped spellings of the flag still match.
   - rule_id: rule-escalate-rm
     rule_type: regex
     conditions:
@@ -80,14 +78,3 @@ rules:
     effect: escalate
     citation:
       excerpt: "A recursive or forced rm requires manual review before it runs."
-
-  # ESCALATE — history-rewriting or outbound git actions; hold for a human.
-  - rule_id: rule-escalate-git-mutations
-    rule_type: regex
-    conditions:
-      field: parameters.command
-      operator: regex
-      value: '\bgit\s+(push\b|reset\s+--hard|clean\b[^|;&]*\s-[a-zA-Z]*f|rebase\b|filter-repo|filter-branch|update-ref\s+-d|branch\s+-D)'
-    effect: escalate
-    citation:
-      excerpt: "Outbound or history-rewriting git actions require manual approval."

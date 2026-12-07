@@ -625,6 +625,11 @@ func conditionHasPathClassify(c domain.Condition) bool {
 	if c.PathClassify != nil {
 		return true
 	}
+	// write_classify with a path list judges where a write lands, which is
+	// the same protection for the file-write tools.
+	if w := c.WriteClassify; w != nil && (len(w.Require.DeniedPathPrefixes) > 0 || len(w.Require.AllowedPathPrefixes) > 0) {
+		return true
+	}
 	for _, ch := range c.And {
 		if conditionHasPathClassify(ch) {
 			return true

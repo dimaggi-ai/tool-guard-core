@@ -22,9 +22,10 @@ rules:
     conditions:
       write_classify:
         require:
-          # Protect the shipped policy bundle and the standard Core/hook
-          # audit-log names wherever the integration is installed.
-          # Runtime -protect-self remains the unconditional protection.
+          # Protect this file and the standard Core/hook audit-log names
+          # wherever the integration is installed. A directory named
+          # policies/ is not listed: projects have their own, and the hook's
+          # -protect-self guards the directory the guard really loads.
           denied_path_prefixes:
             - /etc/
             - /root/
@@ -33,8 +34,6 @@ rules:
             - /sbin/
             - /boot/
             - /var/
-            - policies/
-            - /**/policies/
             - coding_agent_writes.yaml
             - /**/coding_agent_writes.yaml
             - decisions.jsonl
@@ -75,8 +74,6 @@ rules:
                 - /etc/tool-guard/
                 - /var/lib/tool-guard/
                 - /var/log/tool-guard/
-                - policies/
-                - /**/policies/
                 - coding_agent_writes.yaml
                 - /**/coding_agent_writes.yaml
                 - decisions.jsonl

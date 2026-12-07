@@ -95,7 +95,7 @@ func TestApplyPatchIsReadPerFile(t *testing.T) {
 		{"empty path", map[string]interface{}{"command": p("*** Add File:   ", "+x")}, "/w", "deny", "empty path"},
 		{"no file in the text", map[string]interface{}{"command": "*** Begin Patch\n*** End Patch"}, "/w", "deny", "confined to the working tree"},
 		{"text is not a string", map[string]interface{}{"command": 7}, "/w", "deny", "not a string"},
-		{"no cwd, relative protected name", map[string]interface{}{"command": p("*** Add File: policies/x.yaml", "+x")}, "", "deny", ""},
+		{"no cwd, relative protected name", map[string]interface{}{"command": p("*** Add File: coding_agent_writes.yaml", "+x")}, "", "deny", ""},
 	}
 	for _, c := range cases {
 		dec, reason := applyPatchDecision(t, args, c.input, c.cwd)

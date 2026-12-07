@@ -118,7 +118,7 @@ func TestProtectClaudeApplyPreservesAndIsIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	policy := filepath.Join(cfgDir, "tool-guard", "policies", "coding-agent-baseline.yaml")
-	if data, err := os.ReadFile(policy); err != nil || !bytes.Contains(data, []byte("deny-recursive-root-delete")) {
+	if data, err := os.ReadFile(policy); err != nil || !bytes.Contains(data, []byte("deny-destructive-shell-command")) {
 		t.Fatalf("starter policy missing/invalid: err=%v data=%s", err, data)
 	}
 	if legacy := filepath.Join(home, ".config", "tool-guard"); filepath.Clean(legacy) != filepath.Clean(filepath.Join(cfgDir, "tool-guard")) {

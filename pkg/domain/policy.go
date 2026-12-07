@@ -404,7 +404,10 @@ type ShellClassify struct {
 type CommandClassify struct {
 	// Field resolves to a free-text shell command string.
 	Field string `json:"field"`
-	// Profile must be "gh_read". Unknown profiles match at evaluation time.
+	// Profile is "gh_read", "coding_agent_deny" or "coding_agent_ask". The two
+	// coding_agent profiles read one shell command the same way and match when
+	// its guard decision is deny, or ask. Unknown profiles match at evaluation
+	// time.
 	Profile string `json:"profile"`
 }
 

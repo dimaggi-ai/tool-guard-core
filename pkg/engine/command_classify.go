@@ -56,11 +56,25 @@ func ClassifyCommand(cmd string) (CommandClass, string) {
 }
 
 func evalCommandClassify(c *domain.CommandClassify, fields map[string]interface{}) (bool, string) {
-	if strings.TrimSpace(c.Field) == "" || c.Profile != "gh_read" {
+	if strings.TrimSpace(c.Field) == "" || !validCommandProfile(c.Profile) {
 		return true, "command_classify: invalid field or profile"
 	}
 	raw, ok := resolveField(c.Field, fields)
 	cmd, isString := raw.(string)
+	if c.Profile != "gh_read" {
+		// The coding-agent guard profiles. A call with no command string runs
+		// no shell text, so neither profile fires: a tool that lands in the
+		// shell group by default (an MCP tool) is not a shell command.
+		if !ok || !isString {
+			return false, ""
+		}
+		verdict, reason := ClassifyGuardCommand(cmd, guardCwd(fields))
+		if (c.Profile == "coding_agent_deny" && verdict == "deny") ||
+			(c.Profile == "coding_agent_ask" && verdict == "ask") {
+			return true, "command_classify: " + reason
+		}
+		return false, ""
+	}
 	if !ok || !isString {
 		return true, "command_classify: command is missing or not a string"
 	}
@@ -70,6 +84,23 @@ func evalCommandClassify(c *domain.CommandClassify, fields map[string]interface{
 		}
 	}
 	return false, ""
+}
+
+func validCommandProfile(p string) bool {
+	return p == "gh_read" || p == "coding_agent_deny" || p == "coding_agent_ask"
+}
+
+// guardCwd is the working directory the caller reported, in either spelling
+// the hook uses.
+func guardCwd(fields map[string]interface{}) string {
+	for _, k := range []string{"cwd", "parameters.cwd"} {
+		if v, ok := resolveField(k, fields); ok {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+		}
+	}
+	return ""
 }
 
 func classifyCommandSegments(cmd string) []commandSegmentResult {
