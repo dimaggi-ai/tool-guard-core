@@ -111,7 +111,7 @@ Output:
 Flip one byte in the file and re-verify - `tg verify` reports the
 exact line where the chain broke and exits 5.
 
-## 5. Dry-run a policy set over a batch of calls
+## 6. Dry-run a policy set over a batch of calls
 
 Before deploying a policy change, see what it would do to real traffic.
 `tg simulate` runs the whole policy set against a JSONL file of envelopes
@@ -155,7 +155,7 @@ stdin. Each JSON `rule_fires` row includes `policy_id`, `policy_version`, and
 remains visible in the decision counts but does not fail the applied-action
 gate because the call would proceed.
 
-## 5b. Measure coverage — what fraction of calls is governed at all
+## 6b. Measure coverage — what fraction of calls is governed at all
 
 `tg simulate` shows the *decisions and applied actions*; `tg coverage` shows the *blind spots* —
 how many of your agent's tool calls have any governing policy versus pass only
@@ -179,7 +179,7 @@ Tool Guard coverage — 3 policies, 3705 tool calls
 `-min-coverage 90` exits 3 when coverage drops below the threshold (a CI gate
 against a growing agent outrunning its policy); `-json` for machines.
 
-## 6. Guard Claude Code with `tg protect`
+## 7. Guard Claude Code with `tg protect`
 
 The native workflow is preview-first and reversible:
 
@@ -205,7 +205,7 @@ To remove it, preview and then apply rollback:
 See [protect.md](protect.md) for paths, overrides, backup behavior, and current
 target support.
 
-## 6b. Wire another agent with `tg hook`
+## 7b. Wire another agent with `tg hook`
 
 `tg hook` is the command that `examples/coding-agent-guard/install.sh` wires
 into each harness. It reads one PreToolUse JSON
@@ -223,7 +223,7 @@ Add it to your Claude Code `~/.claude/settings.json`:
         "hooks": [
           {
             "type": "command",
-            "command": "bin/tg hook -policy-dir /path/to/policies -protect-self -fail-closed-tools bash,powershell,write,edit,notebookedit"
+            "command": "/absolute/path/to/bin/tg hook -policy-dir /path/to/policies -protect-self -fail-closed-groups shell,filesystem_writes,network_egress"
           }
         ]
       }
