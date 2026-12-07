@@ -80,17 +80,31 @@ func ViolatesProtectedPaths(env *domain.ActionEnvelope, prefixes []string) (bool
 				done <- verdict{true, "protected path: the check failed, so the call is denied by -protect-paths"}
 			}
 		}()
-		hit, reason := violatesProtectedPaths(env, prefixes)
-		if !hit {
-			// The floor: the protected-path check of commit 22ed838,
-			// frozen. A call it denies is denied, with its reason, so this
-			// check never allows a call that 22ed838 denies for a protected
-			// path. It runs only when the check above allows: a deny is
-			// final, and 22ed838 is slow on some inputs that the check
-			// above denies at once.
-			hit, reason = mainfloor.ViolatesProtectedPaths(env, prefixes)
+		check := func(env *domain.ActionEnvelope) (bool, string) {
+			hit, reason := violatesProtectedPaths(env, prefixes)
+			if !hit {
+				// The floor: the protected-path check of commit 22ed838,
+				// frozen. A call it denies is denied, with its reason, so
+				// this check never allows a command text that 22ed838
+				// denies for a protected path. It runs only when the check
+				// above allows: a deny is final, and 22ed838 is slow on
+				// some inputs that the check above denies at once.
+				hit, reason = mainfloor.ViolatesProtectedPaths(env, prefixes)
+			}
+			return hit, reason
 		}
-		done <- verdict{hit, reason}
+		// A Bash command that starts with literal assignments
+		// (`S=/tmp/out; make > $S/log`) is checked as the two texts it can
+		// be: each use holding the assigned value, and each use empty. Both
+		// go through both checks, and a deny of either stands. Any other
+		// call is checked as written.
+		for _, reading := range assignReadingEnvelopes(env) {
+			if hit, reason := check(reading); hit {
+				done <- verdict{hit, reason}
+				return
+			}
+		}
+		done <- verdict{false, ""}
 	}()
 	select {
 	case v := <-done:
@@ -98,6 +112,55 @@ func ViolatesProtectedPaths(env *domain.ActionEnvelope, prefixes []string) (bool
 	case <-time.After(protectBudget):
 		return true, fmt.Sprintf("protected path: the check did not end in %s, so the call is denied by -protect-paths", protectBudget)
 	}
+}
+
+// assignReadingEnvelopes returns the envelopes ViolatesProtectedPaths checks
+// for env: env itself, or, for a Bash command leadingAssignReadings can read,
+// one copy per reading with the command replaced. Only the tool named "bash"
+// qualifies: another shell tool can run a shell where "$S" is plain text.
+func assignReadingEnvelopes(env *domain.ActionEnvelope) []*domain.ActionEnvelope {
+	if strings.ToLower(strings.TrimSpace(env.ToolName)) != "bash" {
+		return []*domain.ActionEnvelope{env}
+	}
+	var params map[string]json.RawMessage
+	if err := json.Unmarshal(env.Parameters, &params); err != nil {
+		return []*domain.ActionEnvelope{env}
+	}
+	// "command" must be the one command parameter, in that spelling, so the
+	// text replaced is the text the checks read.
+	var cmd string
+	for k := range params {
+		if strings.EqualFold(k, "cmd") || (strings.EqualFold(k, "command") && k != "command") {
+			return []*domain.ActionEnvelope{env}
+		}
+	}
+	if json.Unmarshal(params["command"], &cmd) != nil || cmd == "" {
+		return []*domain.ActionEnvelope{env}
+	}
+	literal, empty, ok := leadingAssignReadings(cmd)
+	if !ok {
+		return []*domain.ActionEnvelope{env}
+	}
+	var out []*domain.ActionEnvelope
+	for _, text := range []string{literal, empty} {
+		raw, err := json.Marshal(text)
+		if err != nil {
+			return []*domain.ActionEnvelope{env}
+		}
+		copied := make(map[string]json.RawMessage, len(params))
+		for k, v := range params {
+			copied[k] = v
+		}
+		copied["command"] = raw
+		encoded, err := json.Marshal(copied)
+		if err != nil {
+			return []*domain.ActionEnvelope{env}
+		}
+		reading := *env
+		reading.Parameters = encoded
+		out = append(out, &reading)
+	}
+	return out
 }
 
 // protectBudget is the time one call of ViolatesProtectedPaths may take. A

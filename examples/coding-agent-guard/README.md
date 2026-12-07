@@ -16,9 +16,11 @@ and `find -delete` are allowed by this policy. Use `-protect-path` for a file
 that must not be changed or removed, within the limits in [Protected paths](#protected-paths).
 
 The `coding_agent_secret_egress` policy checks text for known key formats and
-listed URLs. In a shell command, a listed URL anywhere in the text satisfies
-the host carve-out, even inside a comment. A command can therefore send a
-known key to an unlisted host while naming a listed host in a comment.
+listed URLs. In a shell command, the host carve-out holds only when a listed
+URL is the one URL in the command, the command has no comment, and no other
+word reads as a host name or an IP address. The check reads text. A command
+can still send a known key to an unlisted host that it builds from a variable
+or reaches through a redirect.
 Do not rely on this policy to restrict shell network destinations.
 
 ## Install

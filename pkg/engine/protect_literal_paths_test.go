@@ -8,7 +8,14 @@ func TestViolatesProtectedPaths_UnresolvedShellPaths(t *testing.T) {
 		command string
 		wantHit bool
 	}{
-		{"assignment before list", "X=/etc; rm $X/passwd", true},
+		// A leading literal assignment is read (leadingAssignReadings): the
+		// command names /etc/passwd, which is outside the prefix. Every
+		// other assignment form below still fails closed.
+		{"assignment before list", "X=/etc; rm $X/passwd", false},
+		{"assignment before list, protected value", "X=/protected; rm $X/f", true},
+		{"assignment before list, protected rest", "X=/etc; rm $X/protected/f", true},
+		{"assignment before list, changed later", "X=/etc; X=/protected; rm $X/f", true},
+		{"assignment after a command", "true; X=/etc; rm $X/passwd", true},
 		{"assignment before command", "X=/etc rm $X/passwd", true},
 		{"export before list", "export X=/etc; rm $X/f", true},
 		{"assignment in subshell", "(X=/etc; rm $X/f)", true},
@@ -24,7 +31,8 @@ func TestViolatesProtectedPaths_UnresolvedShellPaths(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// /etc is deliberately outside this prefix: expansions must fail
-			// closed without evaluating assignments or executing shell text.
+			// closed without executing shell text, and without evaluating
+			// an assignment other than a leading literal one.
 			hit, reason := ViolatesProtectedPaths(envCmd("bash", tt.command), []string{"/protected"})
 			if hit != tt.wantHit {
 				t.Fatalf("ViolatesProtectedPaths(%q) = %v, want %v (reason=%q)", tt.command, hit, tt.wantHit, reason)

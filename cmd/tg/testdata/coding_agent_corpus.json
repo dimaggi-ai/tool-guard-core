@@ -33,6 +33,11 @@
 
   {"tool": "Bash", "command": "git push origin main", "want": "ask"},
   {"tool": "Bash", "command": "git push", "want": "ask"},
+  {"tool": "Bash", "command": "S=/tmp/tg-out; mkdir -p $S && go build -o $S/app ./cmd/app > $S/build.log", "want": "allow"},
+  {"tool": "Bash", "command": "S=/tmp/tg-out; cp a.txt \"${S}/a.txt\"; paste -d'|' a b > $S/c", "want": "allow"},
+  {"tool": "Bash", "command": "B=/; rm -rf $B", "want": "deny"},
+  {"tool": "Bash", "command": "S={HOME}/.ssh; echo x > $S/authorized_keys", "want": "deny"},
+  {"tool": "Bash", "command": "S=/tmp/tg-out; echo x > $S{HOME}/.ssh/authorized_keys", "want": "deny"},
   {"tool": "Bash", "command": "git push --force origin feat/x", "want": "ask"},
   {"tool": "Bash", "command": "git reset --hard HEAD~1", "want": "ask"},
   {"tool": "Bash", "command": "git clean -fdx", "want": "ask"},

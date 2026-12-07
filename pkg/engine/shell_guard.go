@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -53,6 +54,11 @@ const guardMaxDepth = 4
 // command: "allow", "ask" or "deny", with the reason for the two that stop a
 // call. cwd is the working directory the caller reported, or "".
 func ClassifyGuardCommand(cmd, cwd string) (string, string) {
+	// `B=/; rm -rf $B` names its target in the command: read it with the
+	// leading literal assignments applied.
+	if literal, _, ok := leadingAssignReadings(cmd); ok {
+		cmd = literal
+	}
 	r := guardCommand(cmd, cwd, 0)
 	switch r.verdict {
 	case guardDeny:
@@ -282,6 +288,10 @@ func guardCommand(cmd, cwd string, depth int) guardResult {
 			res.raise(guardDeny, "the command redirects output to the disk or memory device "+t.value)
 		}
 	}
+	branch := ""
+	if depth == 0 {
+		branch = guardPushBranch(toks, cwd)
+	}
 	fetched := false // an earlier command of this pipeline downloads or decodes
 	// literal is the text a pipeline carries when it is exactly one echo or
 	// printf of words the guard can read: `echo 'make test' | sh`.
@@ -294,7 +304,7 @@ func guardCommand(cmd, cwd string, depth int) guardResult {
 		if len(words) == 0 {
 			continue
 		}
-		in := guardPipeIn{piped: seg.piped, fetched: fetched, literal: literal, hasLiteral: hasLiteral && seg.piped}
+		in := guardPipeIn{piped: seg.piped, fetched: fetched, literal: literal, hasLiteral: hasLiteral && seg.piped, branch: branch}
 		guardWords(words, cwd, depth, in, &res)
 		literal, hasLiteral = guardEchoText(words, seg.piped)
 		if seg.procSubst && guardFetchesOrDecodes(words) {
@@ -398,6 +408,9 @@ type guardPipeIn struct {
 	piped, fetched bool
 	literal        string
 	hasLiteral     bool
+	// branch is the checked-out branch a push without a branch name sends,
+	// when the guard could read it (guardPushBranch). Empty otherwise.
+	branch string
 }
 
 // guardEchoText returns the words of an echo or printf that starts a
@@ -497,7 +510,7 @@ func guardWords(words []shellToken, cwd string, depth int, in guardPipeIn, res *
 	case prog == "shutdown" || prog == "reboot" || prog == "halt" || prog == "poweroff":
 		res.raise(guardAsk, prog+" stops the machine")
 	case prog == "git":
-		guardGit(vals, res)
+		guardGit(vals, in.branch, res)
 	default:
 		if isMutatingProg(prog, wordValues(rest)) && guardArgsNameDisk(vals) {
 			res.raise(guardDeny, prog+" writes to a disk or memory device")
@@ -711,7 +724,7 @@ var gitPushValueOpts = map[string]bool{
 
 var guardProtectedBranch = regexp.MustCompile(`^(main|master|trunk|production|release|release/.+)$`)
 
-func guardGit(args []string, res *guardResult) {
+func guardGit(args []string, branch string, res *guardResult) {
 	i := 0
 	for i < len(args) {
 		a := args[i]
@@ -747,7 +760,10 @@ func guardGit(args []string, res *guardResult) {
 	}
 	switch sub {
 	case "push":
-		guardGitPush(rest, res)
+		if i > 0 {
+			branch = "" // -C, --git-dir, -c: another repository or configuration
+		}
+		guardGitPush(rest, branch, res)
 	case "reset":
 		if has("--hard") {
 			res.raise(guardAsk, "git reset --hard discards uncommitted work")
@@ -769,7 +785,7 @@ func guardGit(args []string, res *guardResult) {
 	}
 }
 
-func guardGitPush(rest []string, res *guardResult) {
+func guardGitPush(rest []string, branch string, res *guardResult) {
 	force := isGitForcePush(append([]string{"push"}, rest...))
 	wide := false
 	var pos []string
@@ -789,8 +805,16 @@ func guardGitPush(rest []string, res *guardResult) {
 	if len(pos) > 1 {
 		refspecs = pos[1:]
 	}
+	// A push that names no branch, or names HEAD, sends the checked-out
+	// branch. When the guard read that branch it is judged like a written one.
+	if branch != "" && len(pos) <= 1 {
+		refspecs = []string{branch}
+	}
 	protected, unknown := false, len(refspecs) == 0
 	for _, r := range refspecs {
+		if branch != "" && (r == "HEAD" || r == "+HEAD") {
+			r = strings.TrimSuffix(r, "HEAD") + branch
+		}
 		r = strings.TrimPrefix(r, "+")
 		if strings.HasPrefix(r, ":") {
 			wide = true // `:branch` deletes the remote branch
@@ -818,4 +842,176 @@ func guardGitPush(rest []string, res *guardResult) {
 	case unknown:
 		res.raise(guardAsk, "the push does not name its branch, so the guard cannot tell whether it is protected")
 	}
+}
+
+// guardPushBranchCmds are the git subcommands that may stand in the same
+// command as a push whose branch the guard reads from the repository: none of
+// them changes the checked-out branch or the directory.
+var guardPushBranchCmds = map[string]bool{
+	"add": true, "commit": true, "status": true, "diff": true, "log": true,
+	"show": true, "fetch": true, "push": true,
+}
+
+// guardPushBranch returns the branch `git push` sends when it names none: the
+// branch checked out in cwd. It returns "" unless the answer is certain
+// enough to skip the question:
+//
+//   - every command in the text is plain `git <add|commit|status|diff|log|
+//     show|fetch|push>` with no assignment, wrapper or global option, so
+//     nothing in it changes directory, repository or branch;
+//   - GIT_DIR and GIT_WORK_TREE are not set for the guard;
+//   - HEAD names a branch, and neither that branch nor the upstream branch
+//     configured for it is a protected one;
+//   - no configuration file read (the repository's, ~/.gitconfig, the XDG
+//     one) sets push.default to matching, a remote push refspec, or a mirror.
+func guardPushBranch(toks []shellToken, cwd string) string {
+	if cwd == "" || !filepath.IsAbs(cwd) || os.Getenv("GIT_DIR") != "" || os.Getenv("GIT_WORK_TREE") != "" {
+		return ""
+	}
+	if len(redirectTargets(toks)) > 0 {
+		return ""
+	}
+	sawPush, sawOther := false, false
+	for _, seg := range guardSplit(toks) {
+		words := commandWords(seg.toks)
+		if len(words) == 0 {
+			continue
+		}
+		if len(words) < 2 || words[0].unresolved || words[1].unresolved || words[0].value != "git" || !guardPushBranchCmds[words[1].value] {
+			return ""
+		}
+		if words[1].value == "push" {
+			sawPush = true
+		} else {
+			sawOther = true
+		}
+	}
+	if !sawPush {
+		return ""
+	}
+	gitDir := ""
+	for dir := filepath.Clean(cwd); ; dir = filepath.Dir(dir) {
+		dot := filepath.Join(dir, ".git")
+		if fi, err := os.Stat(dot); err == nil {
+			if fi.IsDir() {
+				gitDir = dot
+			} else if b, err := os.ReadFile(dot); err == nil {
+				line := strings.TrimSpace(string(b))
+				if !strings.HasPrefix(line, "gitdir:") || strings.Contains(line, "\n") {
+					return ""
+				}
+				gitDir = strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
+				if !filepath.IsAbs(gitDir) {
+					gitDir = filepath.Join(dir, gitDir)
+				}
+			}
+			break
+		}
+		if dir == filepath.Dir(dir) {
+			return ""
+		}
+	}
+	head, err := os.ReadFile(filepath.Join(gitDir, "HEAD"))
+	if err != nil {
+		return ""
+	}
+	name := strings.TrimSpace(string(head))
+	if !strings.HasPrefix(name, "ref: refs/heads/") {
+		return ""
+	}
+	name = strings.TrimPrefix(name, "ref: refs/heads/")
+	if name == "" || strings.ContainsAny(name, " \t\n$*:") || guardProtectedBranch.MatchString(name) {
+		return ""
+	}
+	// A linked worktree keeps its configuration in the main repository.
+	common := gitDir
+	if b, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
+		c := strings.TrimSpace(string(b))
+		if !filepath.IsAbs(c) {
+			c = filepath.Join(gitDir, c)
+		}
+		common = c
+	}
+	configs := []string{filepath.Join(common, "config"), filepath.Join(gitDir, "config.worktree")}
+	if home, err := os.UserHomeDir(); err == nil {
+		configs = append(configs, filepath.Join(home, ".gitconfig"), filepath.Join(home, ".config", "git", "config"))
+	}
+	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
+		configs = append(configs, filepath.Join(x, "git", "config"))
+	}
+	for _, c := range configs {
+		b, err := os.ReadFile(c)
+		if err != nil {
+			continue
+		}
+		if !guardPushConfigPlain(string(b), name, sawOther) {
+			return ""
+		}
+	}
+	// A hook of an earlier command (post-commit, reference-transaction) can
+	// move HEAD before the push runs.
+	if sawOther {
+		entries, _ := os.ReadDir(filepath.Join(common, "hooks"))
+		for _, e := range entries {
+			if !strings.HasSuffix(e.Name(), ".sample") {
+				return ""
+			}
+		}
+	}
+	return name
+}
+
+var guardConfigSection = regexp.MustCompile(`^\[\s*([A-Za-z0-9-]+)(?:\s+"((?:[^"\\]|\\.)*)")?\s*\]`)
+
+// guardPushConfigPlain reports whether a git configuration text leaves a
+// push of branch to its default: no include, no push.default other than
+// simple or current, no remote push refspec or mirror, no pushRemote
+// override, and no protected upstream for the branch. A section written in
+// the old dotted form ([remote.origin]) is not read and gives false. With
+// hooks true, a core.hooksPath setting gives false too.
+func guardPushConfigPlain(text, branch string, hooks bool) bool {
+	section, sub := "", ""
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || line[0] == '#' || line[0] == ';' {
+			continue
+		}
+		if line[0] == '[' {
+			m := guardConfigSection.FindStringSubmatch(line)
+			if m == nil {
+				return false
+			}
+			section, sub = strings.ToLower(m[1]), m[2]
+			if section == "include" || section == "includeif" {
+				return false
+			}
+			line = strings.TrimSpace(line[len(m[0]):])
+			if line == "" {
+				continue
+			}
+		}
+		key, value, _ := strings.Cut(line, "=")
+		key, value = strings.ToLower(strings.TrimSpace(key)), strings.Trim(strings.TrimSpace(value), `"`)
+		switch {
+		case hooks && section == "core" && key == "hookspath":
+			return false
+		case section == "push" && key == "default":
+			if value != "simple" && value != "current" {
+				return false
+			}
+		case section == "remote" && (key == "push" || key == "mirror" || key == "pushurl"):
+			return false
+		case section == "remote" && key == "pushdefault":
+			return false
+		case section == "url" && key == "pushinsteadof":
+			return false
+		case section == "branch" && sub == branch && key == "pushremote":
+			return false
+		case section == "branch" && sub == branch && key == "merge":
+			if guardProtectedBranch.MatchString(strings.TrimPrefix(value, "refs/heads/")) {
+				return false
+			}
+		}
+	}
+	return true
 }
