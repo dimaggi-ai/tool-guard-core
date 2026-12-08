@@ -150,6 +150,7 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 	reviewer := fs.String("escalation-reviewer", "", "path of a program that may clear a policy escalation before the harness asks the user. Run directly (no shell) only for an escalated call, with the call as JSON on stdin; it prints {\"score\": <harm estimate 0..1>, \"model\": ..., \"prompt_version\": ..., \"prompt_sha256\": ...}. A score at or below -escalation-reviewer-max-score turns the escalation into an allow; any error keeps the escalation. The review is written into the call's audit record (deep_eval_result). See cmd/tg/hook_reviewer.go for the contract")
 	reviewerMax := fs.Float64("escalation-reviewer-max-score", 0.10, "highest reviewer harm score that clears an escalation (0..1)")
 	reviewerTimeout := fs.Duration("escalation-reviewer-timeout", 8*time.Second, "time limit for one -escalation-reviewer call; on timeout the escalation stands")
+	publishScan := fs.Bool("publish-scan", true, "before a shell call that runs git add, git commit, git push, gh gist create|edit, gh release create|upload|edit or gh api --input, scan the content it would publish for keys in a known provider format and set parameters.publish_scan to the verdict (status, files, rule ids; never the key). false turns the scan off; a publish_scan parameter the agent sends is removed either way. See cmd/tg/hook_publish_scan.go")
 	parseErr := fs.Parse(args)
 	// Until input is decoded, auto has no known harness. Include both
 	// contracts on early errors so either harness receives the decision.
@@ -336,6 +337,14 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 	}
 
 	env = hookEnvelope(tool, in, *agentID)
+	// The publish-content scan writes its verdict into the base parameters
+	// HERE, before newHookEnvelopeSet builds the alias variants below from
+	// env.Parameters: every variant copies those parameters, so each one
+	// carries the same publish_scan and none carries a value the agent sent
+	// (attachPublishScan removes it, with the scan on or off). Attached
+	// after the set is built, the verdict would reach the base envelope only,
+	// and a variant could be evaluated without it.
+	publishVerdict := attachPublishScan(env, in.Cwd, *publishScan)
 	// Alias families (Path/path/file_path, Content/text/content,
 	// CommandLine/script/command) can carry more than one distinct value in a
 	// single call, and which one a harness will act on is not knowable from the
@@ -349,7 +358,7 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 	// an envelope with a path parameter (newHookEnvelopeSet). The envelopes
 	// are built one at a time as they are checked, and each check stops at
 	// the first deny.
-	envs, patchDeny := newHookEnvelopeSet(env, hookParams(in), in.Cwd)
+	envs, patchDeny := newHookEnvelopeSet(env, env.Parameters, in.Cwd)
 	truncatedVariants := envs.truncated
 
 	// A tool input that is not an object, or a command that is not a
@@ -424,6 +433,11 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 	}
 
 	dec, reason, result, auditPolicyHash := evalHook(*policyDir, *policyFile, env, envs.all(), truncatedVariants, mode, failDecide, *unknownToolsDeny, judgeSecret)
+	if dec == "deny" && publishVerdict != nil && len(publishVerdict.Findings) > 0 && publishScanRuleMatched(result) {
+		// A policy reason is the citation text and cannot hold a field
+		// value, so the hook names the files and rules itself.
+		reason = strings.TrimRight(reason, "\n") + "\n" + publishScanReason(publishVerdict)
+	}
 	if dispatching && dispatchShellTool(env) && dec == "allow" {
 		dec, reason = dispatchBashEnvelopes(envs.all(), truncatedVariants)
 		if dec == hookNoDecision && dialect != dialectClaude {
@@ -1361,7 +1375,7 @@ Usage:
           [-protect-read-path PATH ...] [-protect-read-paths P1,P2]
           [-unknown-tools-deny] [-audit-log FILE] [-dispatch gh_read]
           [-escalation-reviewer PROGRAM] [-escalation-reviewer-max-score 0.10]
-          [-escalation-reviewer-timeout 8s]
+          [-escalation-reviewer-timeout 8s] [-publish-scan=false]
 
 Reads ONE PreToolUse JSON object on stdin, evaluates it, and writes one
 decision to stdout. Always exits 0.
@@ -1389,6 +1403,14 @@ decision to stdout. Always exits 0.
                         into an allow; any reviewer error keeps it. The
                         review is stored in the call's audit record
                         (deep_eval_result), inside the chain hash.
+  -publish-scan=false   do not scan what a shell call publishes. By default,
+                        before git add, git commit, git push, gh gist,
+                        gh release or gh api --input, the hook reads the
+                        content the command would publish (within 500ms
+                        and 1 MiB) and sets parameters.publish_scan to
+                        {status, findings: [{file, rule}], note}; the
+                        keys themselves are never copied. A publish_scan
+                        parameter the agent sends is always removed.
 
 On an internal error (unparseable stdin, a policy load failure, an evaluator
 panic) the hook fails CLOSED — deny — for a tool in the shell,

@@ -23,6 +23,22 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   allowed, and nothing read `git add` of a key file. Neither rule sees
   `git add .` or `git add -A`.
 
+- `tg hook` scans the content a shell call would publish to GitHub. Before
+  `git add`, `git commit`, `git push`, `gh gist create` or `edit`,
+  `gh release create`, `upload` or `edit`, or `gh api --input FILE` /
+  `-F name=@FILE`, it reads the untracked files under the pathspecs, the
+  lines tracked files add to their index copy, the staged changes and the
+  unpushed commits (at most 50), and runs the pinned gitleaks provider rules
+  over them. The verdict goes into `parameters.publish_scan` as a status,
+  file names and rule ids, never the key. `coding_agent_secret_egress.yaml`
+  `rule-key-content-to-github` denies status `found`, and the reason names
+  the files and rules; `rule-publish-scan-incomplete` records a scan that
+  hit a cap (500 ms, 256 KiB per file, 1 MiB, 200 files) or a git error.
+  Git runs with no system or user configuration, no hooks, no fsmonitor, no
+  external diff or textconv, and no command that runs a clean filter.
+  `-publish-scan=false` turns the scan off. So `git add -A && git commit
+  && git push` of a file that holds a key is denied. See limit 8.
+
 - Every `llm_classify` judge call is recorded in the audit record under
   `judge_evaluations`, including the safe verdicts that do not fire a rule:
   status (`ok`, `unavailable`, `timeout`, `refused`, `malformed`), verdict,

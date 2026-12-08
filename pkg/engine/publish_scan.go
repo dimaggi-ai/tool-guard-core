@@ -1,0 +1,527 @@
+package engine
+
+import (
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+)
+
+// This file holds the pure half of the publish-content scan of `tg hook`:
+// ReadPublishCommand reads a shell command for the parts that stage, commit,
+// push or upload content to GitHub, and ScanPublishFile looks for keys in one
+// file's content. The hook (cmd/tg/hook_publish_scan.go) reads the files and
+// runs git between the two. Nothing here reads a file or starts a process.
+
+// PublishFinding is one key in a known provider format that ScanPublishFile
+// found. It names the file and the gitleaks rule, never the key.
+type PublishFinding struct {
+	File string `json:"file"`
+	Rule string `json:"rule"`
+}
+
+// publishExcludedRules are the provider rules ScanPublishFile does not
+// report. It is the exclude_rules list of coding_agent_secret_commands.yaml:
+// formats that are not keys on their own (an AWS key id, a JWT) or that
+// match ordinary command text (curl auth, the Sourcegraph rule).
+var publishExcludedRules = []string{
+	"aws-access-token", "yandex-aws-access-token", "jwt", "jwt-base64",
+	"curl-auth-user", "curl-auth-header", "sourcegraph-access-token",
+}
+
+// publishGlobalPaths compiles the paths of the gitleaks global allowlist
+// (third_party/gitleaks/gitleaks.toml [allowlist] paths): lock files, go.sum,
+// vendored code, images, fonts and other files gitleaks does not scan.
+var publishGlobalPaths = sync.OnceValue(func() []*regexp.Regexp {
+	var out []*regexp.Regexp
+	for _, a := range secretGlobalAllowlists {
+		for _, p := range a.Paths {
+			out = append(out, regexp.MustCompile(p))
+		}
+	}
+	return out
+})
+
+// ScanPublishFile returns the keys in a known provider format in text, the
+// content of the file at path that a command would publish. It runs the
+// pinned gitleaks rules of class provider, without the rules in
+// publishExcludedRules, and reads at most 1 MiB of text. skipped is true, and
+// there are no findings, when path matches the gitleaks global path
+// allowlist; ScanPublishFile(path, "") tells a caller that before it reads
+// the file. path is the file's path as the findings name it, relative to the
+// repository for a file in one.
+func ScanPublishFile(path, text string) (findings []PublishFinding, skipped bool) {
+	slash := filepath.ToSlash(path)
+	for _, re := range publishGlobalPaths() {
+		if re.MatchString(slash) {
+			return nil, true
+		}
+	}
+	if text == "" {
+		return nil, false
+	}
+	for _, f := range classifySecrets(text, maximumSecretMaxBytes).Findings {
+		if f.Class != "provider" || slices.Contains(publishExcludedRules, f.RuleID) {
+			continue
+		}
+		findings = append(findings, PublishFinding{File: path, Rule: f.RuleID})
+	}
+	return findings, false
+}
+
+// PublishCommand is what ReadPublishCommand finds in one shell command.
+type PublishCommand struct {
+	// Steps are the parts of the command that publish content, in order.
+	Steps []PublishStep
+}
+
+// PublishStep is one git add, git commit, git push or gh upload of a
+// command.
+type PublishStep struct {
+	// Kind is "git-add" (git add or git stage), "git-commit", "git-push" or
+	// "gh" (gh gist create or edit, gh release create, upload or edit, gh
+	// api).
+	Kind string
+	// Dirs are the directories the step runs in, in the order they apply:
+	// the operand of each cd before it, then each git -C. A relative one is
+	// read under the one before it, the first under the directory of the
+	// call. A leading "~" stands for the home directory.
+	Dirs []string
+	// Paths are the pathspec operands of git add or git commit, as written.
+	Paths []string
+	// Files are files whose whole content the step publishes: gh operands,
+	// --notes-file, --input, -F name=@FILE and git commit -F.
+	Files []string
+	// All is git add -A or --all, or git commit -a or --all.
+	All bool
+	// Update is git add -u or --update: tracked files only.
+	Update bool
+	// Revs are what git push sends besides HEAD: the source of each refspec.
+	Revs []string
+	// DirUnknown is true when the directory of the step cannot be read
+	// from the command text: a cd with a variable, pushd, a subshell. The
+	// step is then not scanned.
+	DirUnknown bool
+	// Unread names content the step publishes that the text does not show:
+	// standard input, an operand built from a variable, xargs.
+	Unread []string
+}
+
+// pubSeg is one simple command of a command line, with the separator that
+// ends it and the number of open parentheses before it.
+type pubSeg struct {
+	toks  []shellToken
+	next  string
+	depth int
+}
+
+func publishSegments(toks []shellToken) []pubSeg {
+	var segs []pubSeg
+	var cur []shellToken
+	depth, start := 0, 0
+	flush := func(next string) {
+		if len(cur) > 0 {
+			segs = append(segs, pubSeg{cur, next, start})
+		}
+		cur = nil
+	}
+	for _, t := range toks {
+		if t.kind != tokSep {
+			if cur == nil {
+				start = depth
+			}
+			cur = append(cur, t)
+			continue
+		}
+		flush(t.value)
+		switch t.value {
+		case "(":
+			depth++
+		case ")":
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+	flush("")
+	return segs
+}
+
+// ReadPublishCommand reads cmd for the git and gh commands that publish
+// content to GitHub. It reads the text only: a command run through sh -c,
+// eval or a git alias is not read.
+func ReadPublishCommand(cmd string) PublishCommand {
+	var out PublishCommand
+	var dirs []string
+	dirUnknown := false
+	for _, seg := range publishSegments(tokenizeShellZsh(cmd)) {
+		words := commandWords(seg.toks)
+		lead := 0
+		for lead < len(words) && isAssignmentWord(words[lead]) {
+			lead++
+		}
+		gitEnv := false
+		for _, w := range words[:lead] {
+			gitEnv = gitEnv || strings.HasPrefix(w.value, "GIT_")
+		}
+		words = words[lead:]
+		if len(words) == 0 {
+			continue
+		}
+		vals := wordValues(words)
+		inner, _ := unwrapShellWrappers(vals)
+		peeled := words[:len(words)-len(inner)]
+		words = words[len(words)-len(inner):]
+		viaXargs := false
+		for _, w := range peeled {
+			viaXargs = viaXargs || filepath.Base(w.value) == "xargs"
+			gitEnv = gitEnv || strings.HasPrefix(w.value, "GIT_") && strings.Contains(w.value, "=")
+		}
+		if len(words) == 0 || words[0].unresolved {
+			continue
+		}
+		switch filepath.Base(words[0].value) {
+		case "cd":
+			d, ok := publishCdTarget(words[1:])
+			if !ok || seg.next != "&&" || seg.depth > 0 || len(peeled) > 0 {
+				dirUnknown = true
+				continue
+			}
+			dirs = append(dirs, d)
+			continue
+		case "pushd", "popd":
+			dirUnknown = true
+			continue
+		case "git":
+			if step, ok := readGitPublish(words); ok {
+				step.Dirs = append(slices.Clone(dirs), step.Dirs...)
+				step.DirUnknown = step.DirUnknown || dirUnknown || gitEnv
+				if viaXargs {
+					step.Unread = append(step.Unread, "operands from xargs")
+				}
+				out.Steps = append(out.Steps, step)
+			}
+		case "gh":
+			if step, ok := readGhPublish(words); ok {
+				step.Dirs = slices.Clone(dirs)
+				step.DirUnknown = dirUnknown
+				if viaXargs {
+					step.Unread = append(step.Unread, "operands from xargs")
+				}
+				out.Steps = append(out.Steps, step)
+			}
+		}
+	}
+	return out
+}
+
+// publishCdTarget returns the directory of cd ARGS when it is one literal
+// word: not "-", not a variable, not ~user.
+func publishCdTarget(args []shellToken) (string, bool) {
+	for len(args) > 0 && (args[0].value == "-P" || args[0].value == "-L") {
+		args = args[1:]
+	}
+	if len(args) == 1 && args[0].value == "--" {
+		return "", false
+	}
+	if len(args) > 1 && args[0].value == "--" {
+		args = args[1:]
+	}
+	if len(args) != 1 {
+		return "", false
+	}
+	d := args[0]
+	if d.unresolved || d.value == "" || d.value == "-" {
+		return "", false
+	}
+	if strings.HasPrefix(d.value, "~") && d.value != "~" && !strings.HasPrefix(d.value, "~/") {
+		return "", false
+	}
+	return d.value, true
+}
+
+// pubOpt is one option of a command line: its name ("-m", "--message") and
+// its value, if it takes one.
+type pubOpt struct {
+	name  string
+	value shellToken
+	has   bool
+}
+
+// pubArgSpec says which options of a command take a value. short holds the
+// letters of short options that take the next word (or the rest of the
+// word); shortAttached the letters whose value can only be attached (-S,
+// -Skey); long the long names that take the next word when no "=" is
+// written.
+type pubArgSpec struct {
+	short, shortAttached string
+	long                 []string
+}
+
+// parsePubArgs splits args into options and operands, as getopt does: "--"
+// ends the options, and "-" is an operand.
+func parsePubArgs(args []shellToken, spec pubArgSpec) (opts []pubOpt, operands []shellToken) {
+	for i := 0; i < len(args); i++ {
+		w := args[i]
+		v := w.value
+		if v == "--" {
+			return opts, append(operands, args[i+1:]...)
+		}
+		if !strings.HasPrefix(v, "-") || v == "-" {
+			operands = append(operands, w)
+			continue
+		}
+		if strings.HasPrefix(v, "--") {
+			name, value, eq := strings.Cut(v, "=")
+			o := pubOpt{name: name}
+			if eq {
+				o.value, o.has = shellToken{kind: tokWord, value: value, unresolved: w.unresolved}, true
+			} else if slices.Contains(spec.long, name[2:]) && i+1 < len(args) {
+				i++
+				o.value, o.has = args[i], true
+			}
+			opts = append(opts, o)
+			continue
+		}
+		for j := 1; j < len(v); j++ {
+			c := v[j]
+			o := pubOpt{name: "-" + string(c)}
+			switch {
+			case strings.IndexByte(spec.short, c) >= 0:
+				if j+1 < len(v) {
+					o.value, o.has = shellToken{kind: tokWord, value: v[j+1:], unresolved: w.unresolved}, true
+				} else if i+1 < len(args) {
+					i++
+					o.value, o.has = args[i], true
+				}
+				j = len(v)
+			case strings.IndexByte(spec.shortAttached, c) >= 0:
+				if j+1 < len(v) {
+					o.value, o.has = shellToken{kind: tokWord, value: v[j+1:], unresolved: w.unresolved}, true
+				}
+				j = len(v)
+			}
+			opts = append(opts, o)
+		}
+	}
+	return opts, operands
+}
+
+// readGitPublish reads git [global options] add|stage|commit|push.
+func readGitPublish(words []shellToken) (PublishStep, bool) {
+	var step PublishStep
+	i := 1
+	for i < len(words) {
+		v := words[i].value
+		if !strings.HasPrefix(v, "-") {
+			break
+		}
+		switch {
+		case v == "-C":
+			if i+1 >= len(words) {
+				return step, false
+			}
+			d := words[i+1]
+			if d.unresolved || (strings.HasPrefix(d.value, "~") && d.value != "~" && !strings.HasPrefix(d.value, "~/")) {
+				step.DirUnknown = true
+			} else if d.value != "" {
+				step.Dirs = append(step.Dirs, d.value)
+			}
+			i += 2
+		case v == "-c":
+			if i+1 < len(words) && strings.HasPrefix(strings.ToLower(words[i+1].value), "core.worktree") {
+				step.DirUnknown = true
+			}
+			i += 2
+		case v == "--git-dir" || v == "--work-tree":
+			step.DirUnknown = true
+			i += 2
+		case strings.HasPrefix(v, "--git-dir=") || strings.HasPrefix(v, "--work-tree="):
+			step.DirUnknown = true
+			i++
+		case v == "--namespace" || v == "--config-env" || v == "--super-prefix":
+			i += 2
+		default:
+			i++
+		}
+	}
+	if i >= len(words) || words[i].unresolved {
+		return step, false
+	}
+	args := words[i+1:]
+	switch words[i].value {
+	case "add", "stage":
+		step.Kind = "git-add"
+		opts, operands := parsePubArgs(args, pubArgSpec{long: []string{"chmod", "pathspec-from-file"}})
+		for _, o := range opts {
+			switch o.name {
+			case "-A", "--all", "--no-ignore-removal":
+				step.All = true
+			case "-u", "--update":
+				step.Update = true
+			case "--pathspec-from-file":
+				step.Unread = append(step.Unread, "pathspecs from a file")
+			}
+		}
+		addPubPaths(&step, operands)
+	case "commit":
+		step.Kind = "git-commit"
+		opts, operands := parsePubArgs(args, pubArgSpec{
+			short: "mFCct", shortAttached: "Su",
+			long: []string{"message", "file", "reuse-message", "reedit-message", "template", "author",
+				"date", "cleanup", "fixup", "squash", "trailer", "pathspec-from-file"},
+		})
+		for _, o := range opts {
+			switch o.name {
+			case "-a", "--all":
+				step.All = true
+			case "-F", "--file":
+				if o.has {
+					addPubFile(&step, o.value)
+				}
+			case "--pathspec-from-file":
+				step.Unread = append(step.Unread, "pathspecs from a file")
+			}
+		}
+		addPubPaths(&step, operands)
+	case "push":
+		step.Kind = "git-push"
+		opts, operands := parsePubArgs(args, pubArgSpec{
+			short: "o", long: []string{"repo", "push-option", "receive-pack", "exec"},
+		})
+		for _, o := range opts {
+			switch o.name {
+			case "--all", "--mirror", "--branches", "--tags":
+				step.Unread = append(step.Unread, "git push "+o.name+" (only HEAD and the named refs are scanned)")
+			}
+		}
+		if len(operands) > 1 {
+			for _, r := range operands[1:] {
+				src, _, _ := strings.Cut(strings.TrimPrefix(r.value, "+"), ":")
+				switch {
+				case r.unresolved:
+					step.Unread = append(step.Unread, "a refspec built from a variable")
+				case src == "" || strings.HasPrefix(src, "-"):
+				default:
+					step.Revs = append(step.Revs, src)
+				}
+			}
+		}
+	default:
+		return step, false
+	}
+	return step, true
+}
+
+// addPubPaths adds pathspec operands to step.
+func addPubPaths(step *PublishStep, operands []shellToken) {
+	for _, w := range operands {
+		if w.unresolved {
+			step.Unread = append(step.Unread, "a path built from a variable")
+			continue
+		}
+		if w.value != "" {
+			step.Paths = append(step.Paths, w.value)
+		}
+	}
+}
+
+// addPubFile adds a file whose whole content step publishes. "-" is
+// standard input.
+func addPubFile(step *PublishStep, w shellToken) {
+	switch {
+	case w.unresolved:
+		step.Unread = append(step.Unread, "a file name built from a variable")
+	case w.value == "-":
+		step.Unread = append(step.Unread, "content from standard input")
+	case w.value != "":
+		step.Files = append(step.Files, w.value)
+	}
+}
+
+// readGhPublish reads gh gist create|edit, gh release create|upload|edit
+// and gh api.
+func readGhPublish(words []shellToken) (PublishStep, bool) {
+	step := PublishStep{Kind: "gh"}
+	if len(words) < 2 || words[1].unresolved {
+		return step, false
+	}
+	verb := ""
+	if len(words) > 2 {
+		verb = words[2].value
+	}
+	switch words[1].value {
+	case "gist":
+		switch verb {
+		case "create", "new":
+			opts, operands := parsePubArgs(words[3:], pubArgSpec{short: "df", long: []string{"desc", "filename"}})
+			_ = opts
+			if len(operands) == 0 {
+				step.Unread = append(step.Unread, "content from standard input")
+			}
+			for _, w := range operands {
+				addPubFile(&step, w)
+			}
+		case "edit":
+			opts, _ := parsePubArgs(words[3:], pubArgSpec{short: "adfr", long: []string{"add", "desc", "filename", "remove"}})
+			for _, o := range opts {
+				if (o.name == "-a" || o.name == "--add") && o.has {
+					addPubFile(&step, o.value)
+				}
+			}
+		default:
+			return step, false
+		}
+	case "release":
+		var spec pubArgSpec
+		switch verb {
+		case "create", "new":
+			spec = pubArgSpec{short: "tnFR", long: []string{"title", "notes", "notes-file", "target", "discussion-category", "notes-start-tag", "repo"}}
+		case "upload":
+			spec = pubArgSpec{short: "R", long: []string{"repo"}}
+		case "edit":
+			spec = pubArgSpec{short: "tnFR", long: []string{"title", "notes", "notes-file", "tag", "target", "discussion-category", "repo"}}
+		default:
+			return step, false
+		}
+		opts, operands := parsePubArgs(words[3:], spec)
+		for _, o := range opts {
+			if (o.name == "-F" || o.name == "--notes-file") && o.has {
+				addPubFile(&step, o.value)
+			}
+		}
+		if verb != "edit" && len(operands) > 1 {
+			for _, w := range operands[1:] {
+				// An asset may carry a display label: FILE#LABEL.
+				if i := strings.IndexByte(w.value, '#'); i > 0 {
+					w.value = w.value[:i]
+				}
+				addPubFile(&step, w)
+			}
+		}
+	case "api":
+		opts, _ := parsePubArgs(words[2:], pubArgSpec{
+			short: "XHfFqtp",
+			long:  []string{"method", "header", "raw-field", "field", "input", "jq", "template", "hostname", "cache", "preview"},
+		})
+		for _, o := range opts {
+			switch {
+			case o.name == "--input" && o.has:
+				addPubFile(&step, o.value)
+			case (o.name == "-F" || o.name == "--field") && o.has:
+				if _, file, ok := strings.Cut(o.value.value, "=@"); ok {
+					w := o.value
+					w.value = file
+					addPubFile(&step, w)
+				}
+			}
+		}
+		if len(step.Files) == 0 && len(step.Unread) == 0 {
+			return step, false
+		}
+	default:
+		return step, false
+	}
+	return step, true
+}

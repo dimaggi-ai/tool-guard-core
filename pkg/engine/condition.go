@@ -374,7 +374,7 @@ func resolveField(path string, fields map[string]interface{}) (interface{}, bool
 		case map[string]interface{}:
 			v, ok := m[part]
 			if !ok {
-				return nil, false
+				return resolveFlatPrefix(path, fields)
 			}
 			current = v
 		default:
@@ -382,6 +382,36 @@ func resolveField(path string, fields map[string]interface{}) (interface{}, bool
 		}
 	}
 	return current, true
+}
+
+// resolveFlatPrefix resolves a path under a flattened key: FlattenEnvelope
+// stores each parameter as one key ("parameters.publish_scan"), so the path
+// "parameters.publish_scan.status" has no key of its own and no root map to
+// walk from. It walks the rest of the path inside the value of the longest
+// key that is a prefix of the path. A path that has a key of its own is
+// resolved before this runs, so the paths existing policies use resolve as
+// before. The publish-content scan of `tg hook` uses it: the hook writes a
+// map under parameters.publish_scan and coding_agent_secret_egress.yaml
+// matches on its status.
+func resolveFlatPrefix(path string, fields map[string]interface{}) (interface{}, bool) {
+	parts := strings.Split(path, ".")
+	for n := len(parts) - 1; n >= 1; n-- {
+		v, ok := fields[strings.Join(parts[:n], ".")]
+		if !ok {
+			continue
+		}
+		for _, part := range parts[n:] {
+			m, isMap := v.(map[string]interface{})
+			if !isMap {
+				return nil, false
+			}
+			if v, ok = m[part]; !ok {
+				return nil, false
+			}
+		}
+		return v, true
+	}
+	return nil, false
 }
 
 // compareEq checks equality with type coercion.
