@@ -119,12 +119,14 @@ const (
 type atomKind uint8
 
 const (
-	aLit    atomKind = iota // the text s
-	aRange                  // one character from lo to hi
-	aQ                      // one character other than /
-	aStar                   // any text without /
-	aDyn                    // any text
-	aDigits                 // any text of digits and -
+	aLit      atomKind = iota // the text s
+	aRange                    // one character from lo to hi
+	aQ                        // one character other than /
+	aStar                     // any text without /
+	aDyn                      // any text
+	aDigits                   // any text of digits and -
+	aClass                    // one character in bitmap class (never /)
+	aUTF8Cont                 // optional UTF-8 continuation bytes (0x80..0xBF)
 )
 
 type atom struct {
@@ -132,12 +134,47 @@ type atom struct {
 	opt    bool
 	s      string
 	lo, hi byte
+	class  [4]uint64
 	// startAt: a path may start at this atom. endAt: a path may end
 	// after it.
 	startAt, endAt bool
 	// skipTo, when above 0: the atoms from this one to skipTo are
 	// optional together. Text between two brace marks is kept whole.
 	skipTo int32
+	// altTo, when above 0: epsilon branch to another atom (used for the
+	// literal fallback of a bracket expression). jumpTo, when above 0:
+	// atom index to advance to after matching this atom (or skipping it).
+	altTo  int32
+	jumpTo int32
+}
+
+func (a *atom) setClassByte(c byte) {
+	if c == '/' {
+		return
+	}
+	a.class[c>>6] |= 1 << (c & 63)
+}
+
+func (a *atom) matchClassByte(c byte, fold bool) bool {
+	if c == '/' {
+		return false
+	}
+	if a.class[c>>6]&(1<<(c&63)) != 0 {
+		return true
+	}
+	if fold {
+		lo := foldByte(c)
+		if a.class[lo>>6]&(1<<(lo&63)) != 0 {
+			return true
+		}
+		if c >= 'a' && c <= 'z' {
+			up := c - 'a' + 'A'
+			if a.class[up>>6]&(1<<(up&63)) != 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // netPattern is a list of atoms read as an automaton. A position is an
@@ -199,7 +236,11 @@ func newNetPattern(atoms []atom, fold bool) *netPattern {
 			p.starts = append(p.starts, p.start[i])
 		}
 		if a.endAt {
-			p.isEnd[p.start[i+1]] = true
+			if a.jumpTo > 0 {
+				p.isEnd[p.start[a.jumpTo]] = true
+			} else {
+				p.isEnd[p.start[i+1]] = true
+			}
 		}
 	}
 	p.mark = make([]uint32, n+1)
@@ -230,8 +271,15 @@ func (p *netPattern) addClosure(out []int32, q int32) []int32 {
 		}
 		i := p.atomOf[x]
 		a := &p.atoms[i]
-		if a.opt || a.kind == aStar || a.kind == aDyn || a.kind == aDigits {
-			p.stack = append(p.stack, p.start[i+1])
+		if a.opt || a.kind == aStar || a.kind == aDyn || a.kind == aDigits || a.kind == aUTF8Cont {
+			if a.jumpTo > 0 {
+				p.stack = append(p.stack, p.start[a.jumpTo])
+			} else {
+				p.stack = append(p.stack, p.start[i+1])
+			}
+		}
+		if a.altTo > 0 {
+			p.stack = append(p.stack, p.start[a.altTo])
 		}
 		if a.skipTo > 0 {
 			p.stack = append(p.stack, p.start[a.skipTo])
@@ -288,6 +336,20 @@ func (p *netPattern) next(x int32, c byte, dyn bool) int32 {
 		}
 	case aDyn:
 		if dyn {
+			return x
+		}
+	case aClass:
+		if a.matchClassByte(c, p.fold) {
+			if c >= 0x80 && int(i)+1 < len(p.atoms) && p.atoms[i+1].kind == aUTF8Cont {
+				return p.start[i+1]
+			}
+			if a.jumpTo > 0 {
+				return p.start[a.jumpTo]
+			}
+			return p.start[i+1]
+		}
+	case aUTF8Cont:
+		if c >= 0x80 && c <= 0xBF {
 			return x
 		}
 	}
@@ -544,29 +606,95 @@ func atomsOf(out []atom, ms []mchar, opt, flags bool) []atom {
 			flush()
 			out = append(out, atom{kind: aQ, opt: opt, startAt: st})
 		case m.k == mMeta && m.c == '[' && closes[i] > i:
-			// A bracket expression matches one character, and its own
-			// text when no file matches. A star holds both.
 			flush()
 			j := closes[i]
-			for k := i + 1; k+1 < j; k++ {
-				if ms[k].c == '[' && strings.IndexByte(".=:", ms[k+1].c) >= 0 {
-					// A collating element, an equivalence class or a
-					// character class ([[.k.]]) has a ] of its own: the
-					// star runs to the end of the part.
+			hasDyn := false
+			hasSpecial := false
+			for k := i + 1; k < j; k++ {
+				if ms[k].k == mDyn {
+					hasDyn = true
+				}
+				if k+1 < j && ms[k].c == '[' && strings.IndexByte(".=:", ms[k+1].c) >= 0 {
+					hasSpecial = true
+				}
+			}
+			// Zsh EXTENDED_GLOB # repeats the preceding bracket expression 0+ times.
+			zshRepeat := j+1 < len(ms) && ms[j+1].c == '#'
+			if hasDyn {
+				// An expansion inside [...] can close the bracket early and inject /.
+				a := atom{kind: aDyn, opt: opt, startAt: st}
+				for k := i + 1; k <= j; k++ {
+					if flags && ms[k].en {
+						a.endAt = true
+					}
+				}
+				out = append(out, a)
+				i = j
+				m = ms[j]
+				break
+			}
+			if hasSpecial || zshRepeat {
+				if hasSpecial {
 					for j+1 < len(ms) && ms[j+1].c != '/' {
 						j++
 					}
-					break
 				}
+				out = append(out, atom{kind: aStar, opt: opt, startAt: st})
+				for k := i + 1; k <= j; k++ {
+					if flags && ms[k].en {
+						out[len(out)-1].endAt = true
+					}
+				}
+				i = j
+				m = ms[j]
+				break
 			}
-			out = append(out, atom{kind: aStar, opt: opt, startAt: st})
+			// Exact one-character bracket class + UTF-8 continuation + literal fallback.
+			classAtom := buildBracketClassAtom(ms[i+1:j], opt, st)
 			for k := i + 1; k <= j; k++ {
 				if flags && ms[k].en {
-					out[len(out)-1].endAt = true
+					classAtom.endAt = true
 				}
 			}
+			idxClass := len(out)
+			out = append(out, classAtom)
+			// Optional UTF-8 continuation bytes after a non-ASCII leading byte.
+			idxCont := len(out)
+			out = append(out, atom{kind: aUTF8Cont, opt: true})
+			idxLit := len(out)
+			// Emit literal fallback for ms[i:j+1] preserving internal startAt/endAt marks.
+			litOpen := false
+			var litBuf []byte
+			litFlush := func() {
+				if litOpen {
+					out[len(out)-1].s = string(litBuf)
+					litBuf = litBuf[:0]
+				}
+				litOpen = false
+			}
+			for k := i; k <= j; k++ {
+				mk := ms[k]
+				kst := flags && mk.st
+				if !litOpen || kst {
+					litFlush()
+					out = append(out, atom{kind: aLit, opt: opt, startAt: kst})
+					litOpen = true
+				}
+				litBuf = append(litBuf, mk.c)
+				if flags && mk.en {
+					out[len(out)-1].endAt = true
+					litFlush()
+				}
+			}
+			litFlush()
+			idxAfter := int32(len(out))
+			out[idxClass].altTo = int32(idxLit)
+			out[idxClass].jumpTo = idxAfter
+			out[idxCont].jumpTo = idxAfter
 			i = j
 			m = ms[j]
+			// Do not re-apply m.en below; already handled on both branches.
+			continue
 		default:
 			if !openLit || st {
 				flush()
@@ -582,6 +710,72 @@ func atomsOf(out []atom, ms []mchar, opt, flags bool) []atom {
 	}
 	flush()
 	return out
+}
+
+// buildBracketClassAtom builds a one-character aClass atom from the body of
+// [...]. ASCII letter ranges are widened to both cases to stay sound under
+// locale-dependent LC_COLLATE ordering (e.g. bash 4 without globasciiranges).
+func buildBracketClassAtom(body []mchar, opt, startAt bool) atom {
+	a := atom{kind: aClass, opt: opt, startAt: startAt}
+	neg := false
+	k := 0
+	if len(body) > 0 && (body[0].c == '!' || body[0].c == '^') {
+		neg = true
+		k = 1
+	}
+	var set [4]uint64
+	add := func(c byte) {
+		set[c>>6] |= 1 << (c & 63)
+	}
+	hasNonASCII := false
+	for k < len(body) {
+		c := body[k].c
+		if c >= 0x80 {
+			hasNonASCII = true
+		}
+		if k+2 < len(body) && body[k+1].c == '-' {
+			lo, hi := c, body[k+2].c
+			if hi >= 0x80 {
+				hasNonASCII = true
+			}
+			if lo <= hi {
+				for b := int(lo); b <= int(hi); b++ {
+					add(byte(b))
+					// Widen ASCII letter ranges across case for LC_COLLATE safety.
+					if b >= 'a' && b <= 'z' {
+						add(byte(b - 'a' + 'A'))
+					} else if b >= 'A' && b <= 'Z' {
+						add(byte(b - 'A' + 'a'))
+					}
+				}
+			}
+			k += 3
+			continue
+		}
+		add(c)
+		k++
+	}
+	if neg {
+		for b := 0; b < 256; b++ {
+			if byte(b) == '/' {
+				continue
+			}
+			// Negated class matches any non-ASCII byte (UTF-8 multi-byte chars) and any excluded ASCII byte.
+			if b >= 0x80 || set[b>>6]&(1<<(b&63)) == 0 {
+				a.setClassByte(byte(b))
+			}
+		}
+	} else {
+		for b := 0; b < 256; b++ {
+			if byte(b) == '/' {
+				continue
+			}
+			if set[b>>6]&(1<<(b&63)) != 0 || (hasNonASCII && b >= 0x80) {
+				a.setClassByte(byte(b))
+			}
+		}
+	}
+	return a
 }
 
 // closingBrackets returns, for each index i, the index of the ] that
@@ -3811,9 +4005,14 @@ func (c *netCtx) check(cmd string, depth int, inherited []string, inhUncertain b
 		return false, ""
 	}
 
-	// The shell option nocaseglob makes a pattern match without letter case.
-	if strings.Contains(strings.ToLower(cmd), "nocaseglob") {
+	// The shell options nocaseglob and interactive_comments change how the
+	// shell matches patterns or parses # comments.
+	lowerCmd := strings.ToLower(cmd)
+	if strings.Contains(lowerCmd, "nocaseglob") {
 		return true, "nocaseglob"
+	}
+	if strings.Contains(lowerCmd, "interactive_comments") {
+		return true, "interactive_comments"
 	}
 
 	// Rule 1: a reading of any run or word.

@@ -91,6 +91,12 @@ func ViolatesProtectedPaths(env *domain.ActionEnvelope, prefixes []string) (bool
 				// some inputs that the check above denies at once.
 				hit, reason = mainfloor.ViolatesProtectedPaths(env, prefixes)
 			}
+			if hit {
+				// Name the protected path and the word that reached it,
+				// not whatever text the check that fired returned.
+				params := parseParams(env.Parameters)
+				reason = explainShellReason(reason, firstString(params, "command", "cmd"), prefixes, paramWorkDirs(params))
+			}
 			return hit, reason
 		}
 		// A Bash command that starts with literal assignments
@@ -98,7 +104,7 @@ func ViolatesProtectedPaths(env *domain.ActionEnvelope, prefixes []string) (bool
 		// be: each use holding the assigned value, and each use empty. Both
 		// go through both checks, and a deny of either stands. Any other
 		// call is checked as written.
-		for _, reading := range assignReadingEnvelopes(env) {
+		for _, reading := range assignReadingEnvelopes(env, prefixes) {
 			if hit, reason := check(reading); hit {
 				done <- verdict{hit, reason}
 				return
@@ -115,10 +121,13 @@ func ViolatesProtectedPaths(env *domain.ActionEnvelope, prefixes []string) (bool
 }
 
 // assignReadingEnvelopes returns the envelopes ViolatesProtectedPaths checks
-// for env: env itself, or, for a Bash command leadingAssignReadings can read,
-// one copy per reading with the command replaced. Only the tool named "bash"
-// qualifies: another shell tool can run a shell where "$S" is plain text.
-func assignReadingEnvelopes(env *domain.ActionEnvelope) []*domain.ActionEnvelope {
+// for env: env itself, or, for a Bash command freeNameReadings or
+// leadingAssignReadings can read, one copy per reading with the command
+// replaced. The free names are read first (cp a "$OUT/x" holds "/x", "./x"
+// and the environment value of OUT), then the leading literal assignments
+// of each of those texts. Only the tool named "bash" qualifies: another
+// shell tool can run a shell where "$S" is plain text.
+func assignReadingEnvelopes(env *domain.ActionEnvelope, prefixes []string) []*domain.ActionEnvelope {
 	if strings.ToLower(strings.TrimSpace(env.ToolName)) != "bash" {
 		return []*domain.ActionEnvelope{env}
 	}
@@ -137,12 +146,23 @@ func assignReadingEnvelopes(env *domain.ActionEnvelope) []*domain.ActionEnvelope
 	if json.Unmarshal(params["command"], &cmd) != nil || cmd == "" {
 		return []*domain.ActionEnvelope{env}
 	}
-	literal, empty, ok := leadingAssignReadings(cmd)
-	if !ok {
+	texts := []string{cmd}
+	if free, ok := freeNameReadings(cmd, expandPrefixes(prefixes)); ok {
+		texts = free
+	}
+	var readings []string
+	for _, text := range texts {
+		if literal, empty, ok := leadingAssignReadings(text); ok {
+			readings = append(readings, literal, empty)
+		} else {
+			readings = append(readings, text)
+		}
+	}
+	if len(readings) == 1 && readings[0] == cmd {
 		return []*domain.ActionEnvelope{env}
 	}
 	var out []*domain.ActionEnvelope
-	for _, text := range []string{literal, empty} {
+	for _, text := range readings {
 		raw, err := json.Marshal(text)
 		if err != nil {
 			return []*domain.ActionEnvelope{env}
@@ -2366,6 +2386,17 @@ func globTouchesProtected(literal string, ancestors bool, prefixes []string) (bo
 		return false, ""
 	}
 	pattern := bracketExprRe.ReplaceAllString(literal, "?")
+	if !startsWithPathShape(literal) {
+		// An unparseable bracket in a word that does not begin like a path
+		// cannot name a protected file, so it is read literally. This is what
+		// lets the python list literal in
+		//   python3 -c "subprocess.run(['cat', '/etc/hostname'])"
+		// through, which used to deny because "['cat', '/etc/hostname']" was
+		// handed to path.Match, failed to parse, and counted as a match. A word
+		// that does begin like a path keeps the fail-closed reading, so the
+		// evasion "~/.claude/settings.jso[n" still counts (protect_review6_test.go).
+		pattern = escapeUnmatchedBrackets(pattern)
+	}
 	for _, cand := range literalPathCandidates(pattern) {
 		pat := strings.Split(strings.TrimRight(normalizeIfWindowsPath(cand), "/"), "/")
 		for _, prefix := range prefixes {
@@ -2522,6 +2553,46 @@ func globComponentsMatch(pat, p []string, ancestors bool) bool {
 		return false
 	}
 	return globComponentsMatch(pat[1:], p[1:], ancestors)
+}
+
+// unmatchedBracketRe finds a '[' that no bracket expression regex covered.
+var unmatchedBracketRe = regexp.MustCompile(`\[`)
+
+// pathShapePrefixRe matches the start of a word that reads as a path: an
+// absolute path, a home-relative path, a relative path, or an environment
+// reference that expands into one.
+var pathShapePrefixRe = regexp.MustCompile(`^(~|/|\./|\.\./|\.\./\.\./|\$\{?(HOME|PWD|CDPATH|XDG_[A-Z_]+)\}?|\*|\?)`)
+
+// startsWithPathShape reports whether a word begins like a path. The protected
+// path floor reads such words as paths and fails closed on anything in them it
+// cannot parse; other words are read as text.
+func startsWithPathShape(word string) bool {
+	return pathShapePrefixRe.MatchString(strings.Trim(word, `"'`))
+}
+
+// escapeUnmatchedBrackets escapes every '[' that is not part of a bracket
+// expression. The shell treats an unterminated '[' as a literal character,
+// and path.Match rejects it with ErrBadPattern, so leaving it raw turns a
+// word such as "[cat," into a pattern that matches anything. Escaping it keeps
+// the word literal, which is what the shell would run.
+func escapeUnmatchedBrackets(s string) string {
+	if !strings.Contains(s, "[") {
+		return s
+	}
+	covered := make([]bool, len(s))
+	for _, m := range bracketExprRe.FindAllStringIndex(s, -1) {
+		for i := m[0]; i < m[1]; i++ {
+			covered[i] = true
+		}
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '[' && !covered[i] {
+			b.WriteRune('\\')
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }
 
 // isProperAncestor reports whether dir is a directory above the protected

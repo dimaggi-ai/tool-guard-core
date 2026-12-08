@@ -28,11 +28,15 @@ import (
 //     NAME=value or NAME="value" and ended by ";", a newline or "&&". The
 //     value holds only letters, digits and _ . / + : @ % , -, so it has no
 //     expansion, no glob, no tilde and no space.
-//   - The text has no backslash, backquote, "$(", "<<", "<(", ">(" or "#",
-//     and no eval, source or "." command. With none of these a quote is
-//     opened and closed by its own character only, so the function knows
-//     which uses the first shell expands, and no later text can assign the
-//     name through a string.
+//   - The text's quotes balance, and it holds no unquoted backquote, no
+//     backslash outside single quotes, no "#" outside quotes and no ANSI-C
+//     quoting ($'...'); see unquotedHazards. It holds no eval, source or
+//     "." command either. With none of these a quote is opened and closed
+//     by its own character only, so the function knows which uses the first
+//     shell expands, and no later text can assign the name through a
+//     string. Inside single quotes a backslash and a "#" are plain text,
+//     which is what lets a command that carries them only inside single
+//     quotes still be read.
 //   - After the assignments the only expansions are uses of the resolved
 //     names, and no word can name one of them or run hidden text
 //     (assignWordsPlain).
@@ -43,7 +47,7 @@ import (
 //     single quotes that a child shell would expand to nothing) leaves that
 //     name unresolved.
 func leadingAssignReadings(cmd string) (literal, empty string, ok bool) {
-	if strings.ContainsAny(cmd, "\\`#") {
+	if unquotedHazards(cmd) {
 		return "", "", false
 	}
 	for _, bad := range []string{"$(", "<<", "<(", ">("} {
@@ -52,6 +56,13 @@ func leadingAssignReadings(cmd string) (literal, empty string, ok bool) {
 		}
 	}
 	if assignRunsText.MatchString(cmd) {
+		return "", "", false
+	}
+	// An IFS assignment anywhere in the command can split an unquoted $NAME at run
+	// time into the name of a variable that was never assigned, so a later
+	// "printf -v $NAME" rebinds the name the reading rests on. The reading is
+	// dropped, and a write through that name is judged unresolved.
+	if ifsAssignRe.MatchString(cmd) {
 		return "", "", false
 	}
 	values := map[string]string{}
@@ -258,12 +269,45 @@ var assignRunsWords = map[string]bool{
 	"builtin": true, "functions": true, "zcompile": true, "sched": true,
 }
 
+// unquotedHazards reports whether the text holds a character whose effect on
+// quoting cannot be tracked: a quote that never closes, a backquote outside
+// single quotes, a backslash outside single quotes, a "#" outside quotes, or
+// ANSI-C and locale quoting ($'...' and $"..."), where a backslash escapes
+// inside the quotes. Inside single quotes a backslash and a "#" are plain
+// text, and that is the only reason a command may carry them at all here.
+func unquotedHazards(cmd string) bool {
+	single, double := false, false
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		switch {
+		case c == '\'' && !double:
+			single = !single
+		case c == '"' && !single:
+			double = !double
+		case single:
+			// plain text: no escape, no comment, no command substitution
+		case c == '`' || c == '#':
+			return true
+		case c == '\\':
+			return true
+		case c == '$' && i+1 < len(cmd) && (cmd[i+1] == '\'' || cmd[i+1] == '"'):
+			return true
+		}
+	}
+	return single || double
+}
+
 // assignLeading matches one leading literal assignment and its terminator.
 var assignLeading = regexp.MustCompile(`^[ \t\n]*([A-Za-z_][A-Za-z0-9_]*)=(?:([A-Za-z0-9_./+:@%,-]+)|"([A-Za-z0-9_./+:@%,-]+)")[ \t]*(?:;|\n|&&)`)
 
 // assignRunsText matches a command that runs a string or a file in the
 // current shell, where a name can be assigned out of sight.
 var assignRunsText = regexp.MustCompile(`(^|[\s;&|(){}!])(eval|source|\.)(\s|$)`)
+
+// ifsAssignRe matches an assignment to IFS, the character bash uses to split an
+// unquoted expansion. A command that sets it can turn one tracked name into another
+// at run time, so no reading taken from the text is trustworthy.
+var ifsAssignRe = regexp.MustCompile("(^|[ \t\n;&|`(])IFS\\+?=")
 
 // assignSpecialNames are names bash, zsh or fish read or set themselves. An
 // assignment to one can fail, change another name, or change how later words

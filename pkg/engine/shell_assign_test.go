@@ -59,6 +59,11 @@ func TestLeadingAssignReadings(t *testing.T) {
 		{"S=/tmp/*; rm $S", "", "", false},
 		{"S='/tmp/a b'; rm $S", "", "", false},
 		{"S=/tmp/{a,b}; rm $S", "", "", false},
+		// ANSI-C and locale quoting put a backslash inside the quotes, and an
+		// unclosed quote leaves the quote state unknown: neither is read.
+		{"S=/tmp/a; echo $'a b' > $S/x", "", "", false},
+		{"S=/tmp/a; echo $\"a b\" > $S/x", "", "", false},
+		{"S=/tmp/a; echo 'x > $S/x", "", "", false},
 		// Text the function does not read.
 		{"S=/tmp/a; echo \\$S > $S/x", "", "", false},
 		{"S=/tmp/a; echo `id` > $S/x", "", "", false},
@@ -124,10 +129,21 @@ func TestProtectedPathsLeadingAssignment(t *testing.T) {
 		{"Bash", "S=" + root + "; rm -rf $S/guard", true},
 		// With the use empty, the rest of the word is the protected path.
 		{"Bash", "S=" + scratch + "; echo x > $S" + guarded + "/policy.yaml", true},
-		// Forms that stay unresolved are denied as before.
-		{"Bash", "echo x > $S/build.log", true},
+		// A name the command never gives a value to is read from the
+		// environment as well (freeNameReadingsEnv). With nothing in the
+		// environment, bash writes /build.log, which is outside the
+		// protected set. The check still fails closed when the tail of the
+		// use names a protected path, when the environment gives one, or when
+		// the value is not a plain path; TestFreeNameTailReachesProtected and
+		// the free-name tests pin those.
+		{"Bash", "echo x > $S/build.log", false},
 		{"Bash", "S=" + scratch + "; read S; echo x > $S/build.log", true},
 		{"Bash", "S=" + scratch + "; bash -c 'echo x > $S/build.log'", true},
+		// A "cd" before the assignment can leave the assignment unrun when the
+		// cd fails, so the form is not read as an assignment at all and the
+		// name stays unresolved: fail closed. Relaxing this is what let a
+		// pre-set environment value write through the name; the reproductions
+		// in pkg/engine/protect_floor_review_repro_test.go pin that.
 		{"Bash", "cd /x && S=" + scratch + "; echo x > $S/build.log", true},
 		// Only the Bash tool: another shell tool may run a shell where $S
 		// is not a variable.

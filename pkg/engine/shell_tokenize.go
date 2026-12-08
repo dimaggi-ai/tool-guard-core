@@ -154,6 +154,20 @@ func tokenizeShell(cmd string) []shellToken { return tokenizeShellMode(cmd, fals
 // after >? stays an argument of the command.
 func tokenizeShellZsh(cmd string) []shellToken { return tokenizeShellMode(cmd, true) }
 
+// commentStart reports whether the "#" at i opens a comment. It must be the first
+// byte of the command or follow a space, a tab or a newline: bash keeps every other
+// byte inside a word, so the words "a\r#", "a(#" and "a>?#" hold an ordinary "#".
+func commentStart(cmd string, i int) bool {
+	if i == 0 {
+		return true
+	}
+	switch cmd[i-1] {
+	case ' ', '\t', '\n':
+		return true
+	}
+	return false
+}
+
 func tokenizeShellMode(cmd string, zsh bool) []shellToken {
 	var toks []shellToken
 
@@ -198,6 +212,25 @@ func tokenizeShellMode(cmd string, zsh bool) []shellToken {
 		if c == ' ' || c == '\t' {
 			flush(i)
 			i++
+			continue
+		}
+
+		// A "#" begins a comment that runs to the end of the line, but only after
+		// real blanks. bash and zsh ignore a comment, so its text is not an
+		// argument, and reading it as one both blocks commands whose comment
+		// merely mentions a protected path and lets a "'" after the "#" open a
+		// quote that swallows the next line.
+		//
+		// The gate is narrower than bash. This tokenizer ends a word at a carriage
+		// return, at "(" and ")", and at the redirection operators, where bash
+		// keeps the byte inside the word. So "echo a<CRLF>#", "echo @(#)" and
+		// "echo a>?#" are single words whose "#" is ordinary and whose write after
+		// it is real; skipping from that "#" hides the write. Only a line start and
+		// blanks are accepted, which can only cost an over-read, never a bypass.
+		if c == '#' && commentStart(cmd, i) {
+			for i < n && cmd[i] != '\n' {
+				i++
+			}
 			continue
 		}
 

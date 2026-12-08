@@ -254,13 +254,10 @@ func TestViolatesProtectedPaths_ShellReadOnly(t *testing.T) {
 // updated per the tokenizer rework — the old code was encoding false negatives.)
 func TestViolatesProtectedPaths_FormerlyUncaughtNowFailClosed(t *testing.T) {
 	cases := map[string]string{
-		// 1. Variable expansion — old scanner left $POLICY_DIR unresolved and
-		//    missed it; now the unresolved arg to rm fails closed.
-		"variable expansion": "rm $POLICY_DIR/rules.yaml",
-		// 2. Command substitution — old scanner did not parse $(...); now the
+		// 1. Command substitution — old scanner did not parse $(...); now the
 		//    unresolved `dd of=` target fails closed.
 		"command substitution": `dd of=$(echo /protected/f)`,
-		// 3. Concatenated quoting — old unquote() stripped only one outer pair
+		// 2. Concatenated quoting — old unquote() stripped only one outer pair
 		//    and mangled the path; the tokenizer concatenates the pieces to the
 		//    real /protected/f and catches it outright.
 		"concatenated quoting": "rm '/prot'ected/f",
@@ -272,6 +269,38 @@ func TestViolatesProtectedPaths_FormerlyUncaughtNowFailClosed(t *testing.T) {
 				t.Errorf("%q must now be caught or fail closed under the tokenizer; got no violation (reason=%q)", cmd, reason)
 			}
 		})
+	}
+}
+
+// TestViolatesProtectedPaths_FreeNameNotFloorHit is the false positive the
+// protected-path floor used to produce: a command that reads a name it never
+// assigns. The floor no longer denies these, because the command text cannot
+// show a route to a protected path, and denying them interrupted ordinary work
+// ("cp a.txt \"$OUT/dir/x.txt\"", "rm $POLICY_DIR/rules.yaml") at a rate users
+// could not live with. They are not free passes either: a delete, move or
+// overwrite with an unresolved target is escalated by the irreversibility floor,
+// and cmd/tg/testdata/guard_false_positive_corpus.json asserts that none of
+// these shapes is ever auto-allowed end to end. A free name followed by the tail
+// of a protected path stays a floor hit.
+func TestViolatesProtectedPaths_FreeNameNotFloorHit(t *testing.T) {
+	notHit := []string{
+		"rm $POLICY_DIR/rules.yaml",
+		`cp a.txt "$OUT/dir/x.txt"`,
+		"rm -rf \"$D/x\"",
+	}
+	for _, cmd := range notHit {
+		if hit, reason := ViolatesProtectedPaths(envCmd("bash", cmd), testPrefixes); hit {
+			t.Errorf("%q must not be a protected-path hit; reason=%q", cmd, reason)
+		}
+	}
+	hit := []string{
+		"rm $X/protected/f",
+		`rm -rf "$X/protected/sub"`,
+	}
+	for _, cmd := range hit {
+		if ok, _ := ViolatesProtectedPaths(envCmd("bash", cmd), testPrefixes); !ok {
+			t.Errorf("%q must stay a protected-path hit", cmd)
+		}
 	}
 }
 

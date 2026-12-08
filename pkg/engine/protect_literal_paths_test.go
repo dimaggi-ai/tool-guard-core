@@ -19,7 +19,14 @@ func TestViolatesProtectedPaths_UnresolvedShellPaths(t *testing.T) {
 		{"assignment before command", "X=/etc rm $X/passwd", true},
 		{"export before list", "export X=/etc; rm $X/f", true},
 		{"assignment in subshell", "(X=/etc; rm $X/f)", true},
-		{"quoted variable concatenation", `rm "$X"/f`, true},
+		// A free name with no protected tail is not a floor hit: the value the
+		// shell starts with is not shown, and nothing in the text can reach
+		// /protected. The command is still stopped, by the irreversibility floor
+		// (rule-recoverable-risk-escalate escalates rm with an unresolved target);
+		// cmd/tg/testdata/guard_false_positive_corpus.json asserts it is never
+		// auto-allowed. The two cases above, where the assignment is a literal
+		// protected value or the tail names the protected path, stay hits.
+		{"quoted variable concatenation", `rm "$X"/f`, false},
 		{"parameter default", "rm ${X:-/etc}/f", true},
 		{"command substitution", "rm $(echo /etc)/f", true},
 		{"safe echo variable", "echo $HOME", false},
