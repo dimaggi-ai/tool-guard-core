@@ -51,6 +51,31 @@ See [docs/protect.md](docs/protect.md).
   harness reported. Embedders that construct envelopes positionally must use
   keyed fields; an empty value keeps the previous resolution against the
   guard's own process directory.
+- **New audit records use canonical `v3`** (v2 plus the judge evidence).
+  Upgrade the verifier before the emitter, or rotate the audit log at the
+  upgrade: a 0.8 verifier refuses a v3 record with `unsupported canonical
+  trace version "v3"`, while this build verifies v1, v2 and v3, including a
+  chain that moves through all three inside one file
+  (measured in `pkg/audit/chain_versions_test.go`). One exception is measured
+  and not papered over: a rotated archive written before provenance stamping
+  can stamp `"_canonical_v": "v2"` on records that carry no `schema_version`,
+  `engine_version` or `policy_set_hash`. That chain fails verification under
+  0.8.2 and under this build alike (`canonical v2 trace requires
+  schema_version "v2"`), and the verifier will not re-read it as v1, because
+  that would let someone strip provenance from a real v2 record and still
+  pass. Treat such an archive as a documented waiver over a known date range.
+- **The shipped irreversibility floor now escalates a write that lands
+  outside the working directory.** `rule-outside-workspace-write-escalate`
+  catches `cp x /usr/local/bin/x`, `cp x ../../../etc/cron.d/x`,
+  `echo x > /etc/cron.d/x`, `echo x >> ~/.bashrc`, `tee`, `install` and
+  `ln -s` whose target is outside the directory the session works in — the
+  places where an agent's change is invisible in the diff and outlives the
+  session. Writes inside the checkout, writes in scratch space (`/tmp`,
+  `/var/tmp`, `$TMPDIR`) and reads outside the working directory are
+  unaffected. Measured over 400 shell commands from real Claude Code sessions:
+  five more asks out of 400, no new denies. A deployment that loaded
+  `policies/irreversibility_floor.yaml` gets this on upgrade; a deployment
+  with its own copy of the floor does not.
 - **`tg hook` puts read and search tools in the `filesystem` tool group.**
   `grep`, `glob`, `ls` and the rest of that table were classified `shell`. A
   policy scoped `tool_groups: [shell]` no longer matches them and a policy

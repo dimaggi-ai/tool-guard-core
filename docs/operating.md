@@ -293,10 +293,27 @@ directory. A word that holds `/proc/NAME/cwd` counts in the same way. So does a 
 for the policy and audit paths; keep `bash` out of the write-capable policy
 scope if you need stronger shell containment.
 
-Quotes and escapes are tokenized. Examples of denied unresolved write targets include
-`X=/etc; rm $X/passwd`, `X=/etc rm $X/passwd`, `export X=/etc; rm $X/f`,
-`(X=/etc; rm $X/f)`, `rm "$X"/f`, `rm ${X:-/etc}/f`, and
-`rm $(echo /etc)/f`. `echo $HOME` remains allowed by this path check.
+Quotes and escapes are tokenized. A write target that starts with a name the
+command never assigns (`cp a.txt "$OUT/dir/x.txt"`, `rm -rf "$D/x"`) is read
+three times: with the name empty, as `.`, and with the value the name has in
+the environment of `tg hook`. The command is denied when one of these
+readings reaches a protected path, or when the text after the name starts with
+the last parts of one (`"$X/.claude/settings.json"`). `$HOME` is read as the
+home directory. This holds only when the name starts the word and a `/`
+follows it, the name appears nowhere else in the command (no assignment,
+`read`, `for NAME in`, `${NAME:-...}`), and the command has no `$(`, backquote,
+here-document, comment, `eval`, `source`, `read`, `export`, `declare`,
+`printf -v` or `set`. Examples of unresolved write targets that are still
+denied: `X=/etc rm $X/passwd`, `export X=/etc; rm $X/f`, `(X=/etc; rm $X/f)`,
+`rm ${X:-/etc}/f`, `rm $(echo /etc)/f`, `sed -i "s/$OLD/$NEW/" FILE` and
+`unset D; rm -rf "$D/x"`. `echo $HOME` remains allowed by this path check.
+
+The reason of a shell protected-path deny names the word and the protected
+path it reaches, as in `shell command word "/home/u/.claude/x" is inside
+protected path /home/u/.claude`. When no word names a protected path (an
+unresolved word, a command larger than the check reads), the reason says that
+the check cannot rule one out, quotes what it could not read and lists the
+protected paths.
 
 When the guard fires, the proxy returns **HTTP 403** and records a
 boundary-deny trace in the audit chain so `tg verify` remains intact.
@@ -489,6 +506,13 @@ Before the first 0.8 writer appends to an existing chain:
    for that chain as one coordinated change. Do not run mixed 0.7/0.8 writers.
 4. Resume traffic. The first new record is v2 and links to the existing v1
    tail; subsequent `tg verify` runs must use 0.8 or newer.
+
+0.9 writers stamp canonical v3: v2 plus the `llm_classify` judge records
+(`judge_evaluations`, see [audit-export.md](audit-export.md#policy-judge-records-llm_classify)).
+The same rule applies one step up: v2 to v3 is accepted, v3 to v2 is
+rejected, and a 0.8 verifier cannot read a v3 record. Deploy the 0.9
+verifier to every audit consumer before the first 0.9 writer appends, and do
+not run 0.8 and 0.9 writers against one chain.
 
 After a v2 record exists, do not roll a writer back to 0.7 against that log. An
 emergency downgrade requires either restoring the verified v1-only backup or

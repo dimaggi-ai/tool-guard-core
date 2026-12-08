@@ -191,7 +191,8 @@ Mutating any of those fields breaks
 but are not part of the canonical hash. Deep-evaluation `tokens_in` and
 `tokens_out` remain hash-bearing. The exact hashed sets are the immutable versioned
 structs in `pkg/audit/canonical.go`; records without `_canonical_v` use v1,
-while new records carry `_canonical_v: "v2"`. Escalation approvals are
+while new records carry `_canonical_v: "v3"` (v2 plus the `llm_classify`
+judge records, `judge_evaluations`). Escalation approvals are
 written as their own chained entries, so the approval record is itself
 tamper-evident. The v2 writer transition is a coordinated upgrade: 0.8 can
 verify a monotonic v1-to-v2 chain and rejects any later v1 record. A 0.7

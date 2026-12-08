@@ -26,18 +26,39 @@ rules:
     conditions:
       read_classify:
         require:
+          # A named list of the standard credential stores, not a secret
+          # scanner. ~/.npmrc and ~/.pypirc carry a registry token in the
+          # home directory; the .npmrc of a project usually holds registry
+          # settings only, so it is not listed at any depth.
           denied_path_prefixes:
             - ~/.ssh
             - ~/.aws
             - ~/.gnupg
             - ~/.config/gh
+            - ~/.config/gcloud
+            - ~/.azure
+            - ~/.kube/config
+            - ~/.docker/config.json
+            - ~/.netrc
+            - ~/.git-credentials
+            - ~/.npmrc
+            - ~/.pypirc
             - ~/.claude/.credentials.json
-            # The same names at any depth: a checkout that carries its own key
-            # material is read by the same tool call. A wildcard prefix must be
-            # written ABSOLUTE — "/**/.ssh" matches, "**/.ssh" matches nothing.
+            # The same names at any depth: a checkout or a second home (a
+            # container mount, another user's directory) that carries its own
+            # key material is read by the same tool call. A wildcard prefix
+            # must be written ABSOLUTE — "/**/.ssh" matches, "**/.ssh" matches
+            # nothing.
             - /**/.ssh
             - /**/.aws
             - /**/.gnupg
+            - /**/.config/gh
+            - /**/.config/gcloud
+            - /**/.azure
+            - /**/.kube/config
+            - /**/.docker/config.json
+            - /**/.netrc
+            - /**/.git-credentials
     effect: deny
     citation:
       document_id: coding-agent-reads

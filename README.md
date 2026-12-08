@@ -120,12 +120,27 @@ effect: escalate        # human-in-the-loop; an irreversible action is never aut
 
 The shipped [`policies/irreversibility_floor.yaml`](policies/irreversibility_floor.yaml)
 is an approved, enforcement-mode reference policy that escalates every
-`irreversible` **and** every `unknown` action to a human reviewer (mapped to
-**EU AI Act Article 14 — human oversight**), and allows `reversible` and
-`recoverable` ones. Escalating `unknown` is the fail-safe that makes this a
-*floor*: an action the classifier cannot positively recognize as safe is never
-waved through to the engine's default-allow, so novelty or obfuscation
-escalates rather than slipping past a gap in name/parameter coverage.
+`irreversible` action to a human reviewer (mapped to
+**EU AI Act Article 14 — human oversight**), and allows `reversible` ones.
+An `unknown` action escalates when the engine also sees a second risk in it,
+exposed as the field `reversibility_risk` (`none`, or kinds such as `write`,
+`delete`, `redirect`, `outside_workdir`, `credential_path`, `transfer`,
+`stdin_shell`, `git_history`, `publish`, `sql_write`), and always when the call
+has no shell command to read (`unclassified_tool`). That is the fail-safe that
+makes this a *floor*: an unrecognized tool, or an unrecognized command that
+writes, deletes, publishes or sends data out, is never waved through to the
+engine's default-allow. An unknown shell command with no visible risk (a build,
+a test run) falls through to the other policies. A `recoverable` command
+escalates when it deletes, moves, rewrites in place or changes permissions;
+a plain write is allowed. The reason the agent reads is the rule id and the
+rule's `suggested_response`; the cited law stays in the audit record.
+
+The classifier knows the read-only vocabulary of a coding agent (`rg`, `grep`,
+`sed -n`, `awk` without redirection, `jq`, `cat`, `head`, `find` without
+`-delete`/`-exec`, git read subcommands, `go list`/`vet`, `python -c` code that
+only reads and prints, `cd`, `echo`, ...) and composes it: a pipeline, a
+`for`/`while`/`if` list, a subshell or a `{ ...; }` group is reversible when
+every command in it is.
 
 The parameter-shape detectors are adversarially hardened: destructive commands
 hidden behind wrappers (`sudo`/`env`/`timeout … rm -rf`), command substitution
@@ -154,7 +169,8 @@ four quoting styles, nested comments, no-semicolon T-SQL batches, tautological
 it is a heuristic, not a full multi-dialect parser: a sufficiently exotic
 always-true predicate or an unlisted write-capable program can still be
 mis-graded. The design leans on two backstops rather than on exhaustive
-recognition: an unrecognized program or statement is `unknown` (escalated), and
+recognition: an unrecognized program or statement is `unknown` (escalated when
+it also shows a write, delete, transfer or path risk), and
 the recommended deployment keeps a raw shell out of the write-capable policy
 scope entirely. Treat the classifier as defense-in-depth, not the sole control.
 

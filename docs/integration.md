@@ -633,13 +633,13 @@ endpoint and retained on later `GET /escalations/{id}` responses.
   "trace_id": "trc-1770000000000000000",
   "trace_hash": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   "hash_algorithm": "sha256",
-  "canonical_trace_version": "v2",
+  "canonical_trace_version": "v3",
   "integrity_model": "hash-chain",
   "decision": "denied",
   "action_taken": "denied",
   "timestamp": "2026-08-25T00:00:00Z",
   "issuer": "proxy-instance-7",
-  "receipt_uri": "urn:tool-guard:trace:v2:sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  "receipt_uri": "urn:tool-guard:trace:v3:sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 }
 ```
 
