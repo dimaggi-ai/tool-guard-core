@@ -304,7 +304,7 @@ func validateCondition(c *domain.Condition, ctx string, depth int, underNot bool
 
 	if hasCommandClassify {
 		if strings.TrimSpace(c.CommandClassify.Field) == "" || !validCommandProfile(c.CommandClassify.Profile) {
-			return fmt.Errorf("%s/command_classify: field is required and profile must be gh_read, coding_agent_deny or coding_agent_ask", ctx)
+			return fmt.Errorf("%s/command_classify: field is required and profile must be gh_read, coding_agent_deny, coding_agent_ask or env_egress", ctx)
 		}
 	}
 

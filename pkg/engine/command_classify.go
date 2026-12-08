@@ -61,6 +61,16 @@ func evalCommandClassify(c *domain.CommandClassify, fields map[string]interface{
 	}
 	raw, ok := resolveField(c.Field, fields)
 	cmd, isString := raw.(string)
+	if c.Profile == "env_egress" {
+		// A call with no command string runs no shell text.
+		if !ok || !isString {
+			return false, ""
+		}
+		if hit, why := envEgress(cmd, 0); hit {
+			return true, "command_classify: environment variables sent off the machine: " + why
+		}
+		return false, ""
+	}
 	if c.Profile != "gh_read" {
 		// The coding-agent guard profiles. A call with no command string runs
 		// no shell text, so neither profile fires: a tool that lands in the
@@ -87,7 +97,7 @@ func evalCommandClassify(c *domain.CommandClassify, fields map[string]interface{
 }
 
 func validCommandProfile(p string) bool {
-	return p == "gh_read" || p == "coding_agent_deny" || p == "coding_agent_ask"
+	return p == "gh_read" || p == "coding_agent_deny" || p == "coding_agent_ask" || p == "env_egress"
 }
 
 // guardCwd is the working directory the caller reported, in either spelling
