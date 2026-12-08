@@ -7,6 +7,14 @@ GO      ?= go
 BIN     ?= bin
 TG      ?= $(BIN)/tg
 HARNESS_MANIFEST ?= docs/evidence/harness-manifest.json
+# Release evidence must measure every shipped harness integration: the gate in
+# cmd/tg/harness_manifest_test.go wants harness_filter "all", and
+# scripts/check-harness-evidence.py wants all five harness configurations. There
+# is no knob to narrow the release run — the verifier refuses a filtered one in
+# release mode. When a login or quota is missing, use verify-harnesses-smoke:
+# it costs fewer model calls, proves the wiring, and is never release evidence.
+HARNESS_SMOKE_ONLY ?= claude,agy
+HARNESS_SMOKE_REPEAT ?= 1
 PKGS    := ./pkg/... ./cmd/... ./api/... ./examples/mcp-server
 
 .DEFAULT_GOAL := help
@@ -24,10 +32,17 @@ build: ## Build all binaries into ./bin (tg, tg-proxy, battle-test, example-chai
 	CGO_ENABLED=0 $(GO) build -o $(BIN)/example-chain ./cmd/example-chain
 
 .PHONY: verify-harnesses
-verify-harnesses: ## Maintainer check: run the shipped hooks against the installed coding agents (paid model calls)
+verify-harnesses: ## Maintainer check: measure every installed coding agent (paid model calls, release evidence)
 	@mkdir -p $(BIN)
 	CGO_ENABLED=0 $(GO) build -trimpath -o $(BIN)/tg ./cmd/tg
-	TG=$(CURDIR)/$(BIN)/tg TG_VERIFY_RELEASE=1 TG_VERIFY_REPEAT=3 TG_VERIFY_REQUIRE=claude,codex,agy ./examples/coding-agent-guard/verify-harnesses.sh
+	TG=$(CURDIR)/$(BIN)/tg TG_ONLY=all TG_VERIFY_RELEASE=1 TG_VERIFY_REPEAT=3 TG_VERIFY_REQUIRE=claude,codex,agy ./examples/coding-agent-guard/verify-harnesses.sh
+
+.PHONY: verify-harnesses-smoke
+verify-harnesses-smoke: ## Smoke check on selected agents only (paid model calls, NOT release evidence)
+	@mkdir -p $(BIN)
+	CGO_ENABLED=0 $(GO) build -trimpath -o $(BIN)/tg ./cmd/tg
+	@echo "smoke run only: TG_ONLY=$(HARNESS_SMOKE_ONLY) repeat=$(HARNESS_SMOKE_REPEAT), no TG_VERIFY_RELEASE. The release gate rejects this manifest."
+	TG=$(CURDIR)/$(BIN)/tg TG_ONLY=$(HARNESS_SMOKE_ONLY) TG_VERIFY_REPEAT=$(HARNESS_SMOKE_REPEAT) TG_VERIFY_REQUIRE=$(HARNESS_SMOKE_ONLY) ./examples/coding-agent-guard/verify-harnesses.sh
 
 .PHONY: release-binding
 release-binding: ## Bind harness evidence to this release and the original measured binary (no model calls)

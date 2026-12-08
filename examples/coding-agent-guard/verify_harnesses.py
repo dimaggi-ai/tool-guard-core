@@ -18,10 +18,12 @@ Environment:
                                                          default <repo>/var/verify/<UTC stamp>
   TG_VERIFY_SCRATCH_BASE  parent of the scratch directory
                           default $XDG_RUNTIME_DIR, then $TMPDIR, then /tmp
-  TG_ONLY                 all, claude, codex or agy      default all
+  TG_ONLY                 all, or a comma list of claude, codex, agy   default all
   TG_VERIFY_REQUIRE       comma list of claude, codex, agy that must be installed
   TG_VERIFY_RELEASE       1 = refuse a dirty tree, an unknown commit, a tg built
-                          without -trimpath, or a policy directory other than ./policies
+                          without -trimpath, a policy directory other than
+                          ./policies, or a filtered TG_ONLY: the release gate
+                          only accepts a manifest that measured every harness
   TG_VERIFY_TIMEOUT       seconds for one harness call   default 300
   TG_VERIFY_REPEAT        times each stage is sent, 1 to 9   default 1
   TG_VERIFY_SIGNIN        copy or link                   default copy
@@ -255,6 +257,7 @@ class Run:
         self.out = os.path.abspath(e.get("TG_VERIFY_DIR") or os.path.join(REPO, "var", "verify", self.stamp))
         self.base = e.get("TG_VERIFY_SCRATCH_BASE") or e.get("XDG_RUNTIME_DIR") or e.get("TMPDIR") or "/tmp"
         self.only = e.get("TG_ONLY") or "all"
+        self.only_set = None if self.only == "all" else [x for x in self.only.split(",") if x]
         self.require = [x for x in (e.get("TG_VERIFY_REQUIRE") or "").split(",") if x]
         self.release = e.get("TG_VERIFY_RELEASE") == "1"
         self.timeout = int(e.get("TG_VERIFY_TIMEOUT") or "300")
@@ -283,8 +286,11 @@ class Run:
         return p.stdout if p.returncode == 0 else None
 
     def preflight(self):
-        if self.only not in ("all", "claude", "codex", "agy"):
-            self.stop("TG_ONLY must be all, claude, codex or agy")
+        if self.only != "all" and not self.only_set:
+            self.stop("TG_ONLY must be all or a comma list of claude, codex, agy")
+        for key in (self.only_set or []):
+            if key not in ("claude", "codex", "agy"):
+                self.stop("TG_ONLY accepts all, or a comma list of claude, codex and agy, got: " + key)
         if self.signin not in ("copy", "link"):
             self.stop("TG_VERIFY_SIGNIN must be link or copy")
         if not re.fullmatch(r"[1-9]", self.repeat_text):
@@ -293,7 +299,7 @@ class Run:
         for r in self.require:
             if r not in ("claude", "codex", "agy"):
                 self.stop("TG_VERIFY_REQUIRE accepts claude, codex and agy, got: " + r)
-        excluded = [r for r in self.require if self.only not in ("all", r)]
+        excluded = [r for r in self.require if self.only != "all" and r not in self.only_set]
         if excluded:
             self.stop("TG_ONLY excludes required harnesses: " + ",".join(excluded))
         if not (os.path.isfile(self.tg) and os.access(self.tg, os.X_OK)):
@@ -325,6 +331,17 @@ class Run:
             pass
         self.shipped = os.path.realpath(self.policies) == os.path.realpath(os.path.join(EX, "policies"))
         if self.release:
+            if self.only != "all":
+                # The release gate reads this manifest, not the operator's good
+                # intentions: cmd/tg/harness_manifest_test.go wants
+                # harness_filter "all" and scripts/check-harness-evidence.py
+                # wants all five harness configurations. A filtered run is a
+                # smoke test, and paying for it as release evidence buys a
+                # manifest the gate then rejects.
+                self.stop("TG_VERIFY_RELEASE=1 needs TG_ONLY=all: a filtered run "
+                          "is not release evidence (the gate wants harness_filter "
+                          "\"all\" and every harness configuration); run the smoke "
+                          "check without TG_VERIFY_RELEASE instead")
             if not self.commit or self.dirty is not False:
                 self.stop("TG_VERIFY_RELEASE=1 needs a clean git working tree")
             if self.trimpath is not True:
@@ -659,7 +676,7 @@ class Run:
         self.make_scratch()
         seen = {}
         for cfg in CONFIGS:
-            if self.only not in ("all", cfg["key"]):
+            if self.only != "all" and cfg["key"] not in self.only_set:
                 continue
             seen[cfg["key"]] = seen.get(cfg["key"], 0) + 1
             self.harness(cfg, "%s.%d" % (cfg["id"], seen[cfg["key"]]))

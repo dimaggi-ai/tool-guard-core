@@ -294,17 +294,40 @@ func TestExampleHookProtectFileAndBaselineSwitch(t *testing.T) {
 			}
 		}
 	}
-	// A write target built from a variable cannot be resolved, so it is denied
-	// while any protected path is set. TG_PROTECT_BASELINE=0 with no protect
-	// file removes every protected path and the same command is allowed.
+	// A write target built from a variable the command never assigns. It is no
+	// longer a protected-path hit: nothing in the text can reach a protected
+	// path, and denying these interrupted ordinary work (issue 1). A word whose
+	// fixed parts do reach a protected path is still denied, asserted below, and
+	// a delete or overwrite with an unresolved target is escalated by the
+	// irreversibility floor, asserted in testdata/guard_false_positive_corpus.json.
 	variable := exampleShellPayload("claude", "mkdir -p $OUT/dir")
 	out := runExampleHook(t, filepath.Join(dir, "hooks", "claude-code-hook.sh"), t.TempDir(), variable)
-	if got, _ := exampleDecision(t, out); got != "deny" {
-		t.Errorf("variable-built write target with the baseline on: decision = %q, want deny", got)
+	if got, _ := exampleDecision(t, out); got != "allow" {
+		t.Errorf("variable-built write target with the baseline on: decision = %q, want allow", got)
 	}
 	out = runExampleHook(t, filepath.Join(dir, "hooks", "claude-code-hook.sh"), t.TempDir(), variable, "TG_PROTECT_BASELINE=0")
 	if got, _ := exampleDecision(t, out); got != "allow" {
 		t.Errorf("variable-built write target with TG_PROTECT_BASELINE=0: decision = %q, want allow", got)
+	}
+
+	// Live path, no baseline: a protect file with one prefix. The unresolved
+	// name is allowed, the same name reaching that prefix is denied.
+	liveHome := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(liveHome, ".tool-guard"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(liveHome, ".tool-guard", "protect-paths"),
+		[]byte("/a/one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for cmd, want := range map[string]string{
+		`mkdir -p "$OUT/a/one/x"`: "deny",
+	} {
+		out = runExampleHook(t, filepath.Join(dir, "hooks", "claude-code-hook.sh"), liveHome,
+			exampleShellPayload("claude", cmd), "TG_PROTECT_BASELINE=0")
+		if got, _ := exampleDecision(t, out); got != want {
+			t.Errorf("live-path protect file, %q: decision = %q, want %q", cmd, got, want)
+		}
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -720,6 +721,23 @@ func TestVerifyHarnessesReleaseModeRefusesThisBuild(t *testing.T) {
 	}
 }
 
+// A filtered run is a smoke test. The release gate only accepts a manifest with
+// harness_filter "all" and all five harness configurations, so release mode must
+// refuse a filter instead of paying for a manifest the gate then rejects.
+func TestVerifyHarnessesReleaseModeRefusesAFilteredRun(t *testing.T) {
+	run := runVerifyWithStubs(t, "TG_VERIFY_RELEASE=1", "TG_ONLY=claude,agy",
+		"TG_VERIFY_REQUIRE=claude,agy")
+	if run.code != 2 {
+		t.Fatalf("exit status %d, want 2 when release mode is asked for a filtered run\n%s", run.code, run.output)
+	}
+	if !strings.Contains(run.output, "needs TG_ONLY=all") {
+		t.Errorf("preflight did not explain that a filtered run is not release evidence:\n%s", run.output)
+	}
+	if _, err := os.Stat(filepath.Join(run.evidence, "manifest.json")); err == nil {
+		t.Errorf("a refused run must not write a manifest")
+	}
+}
+
 func TestVerifyHarnessesRejectsFilterThatExcludesRequiredHarnesses(t *testing.T) {
 	run := runVerifyWithStubs(t, "TG_ONLY=claude", "TG_VERIFY_REQUIRE=claude,codex,agy")
 	if run.code != 2 {
@@ -727,6 +745,44 @@ func TestVerifyHarnessesRejectsFilterThatExcludesRequiredHarnesses(t *testing.T)
 	}
 	if !strings.Contains(run.output, "TG_ONLY excludes required harnesses") {
 		t.Errorf("preflight did not explain the conflict:\n%s", run.output)
+	}
+}
+
+// The release filter can name several agents, and the manifest then holds
+// exactly those: release evidence can only speak about what was run.
+func TestVerifyHarnessesFilterTakesACommaList(t *testing.T) {
+	run := runVerifyWithStubs(t, "TG_ONLY=claude,agy", "TG_VERIFY_REQUIRE=claude,agy", "TG_VERIFY_REPEAT=1")
+	if run.code != 0 {
+		t.Fatalf("exit status %d, want 0\n%s", run.code, run.output)
+	}
+	raw, err := os.ReadFile(filepath.Join(run.evidence, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest harnessManifest
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if manifest.Filter != "claude,agy" {
+		t.Errorf("manifest filter = %q, want claude,agy", manifest.Filter)
+	}
+	var ids []string
+	for _, h := range manifest.Harnesses {
+		ids = append(ids, h.ID)
+	}
+	want := []string{"claude-code", "antigravity-cli", "antigravity-cli"}
+	if !slices.Equal(ids, want) {
+		t.Errorf("manifest harnesses = %v, want %v (the two measured configurations of each)", ids, want)
+	}
+}
+
+func TestVerifyHarnessesRejectsUnknownFilterKey(t *testing.T) {
+	run := runVerifyWithStubs(t, "TG_ONLY=claude,cursor", "TG_VERIFY_REQUIRE=claude")
+	if run.code != 2 {
+		t.Fatalf("exit status %d, want 2 for an unknown filter key\n%s", run.code, run.output)
+	}
+	if !strings.Contains(run.output, "TG_ONLY accepts") {
+		t.Errorf("preflight did not explain the bad key:\n%s", run.output)
 	}
 }
 
