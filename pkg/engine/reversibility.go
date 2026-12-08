@@ -99,45 +99,8 @@ func worst(a, b ReversibilityClass) ReversibilityClass {
 // When nothing is recognized anywhere it returns Unknown. The exact mappings
 // live in the tables below.
 func ClassifyReversibility(env domain.ActionEnvelope) ReversibilityClass {
-	nameClass := nameGroupReversibility(env.ToolName, env.ToolGroup)
-	params := parseParams(env.Parameters)
-
-	// Authoritative parameter surfaces (the real action being taken).
-	authSurface := Reversible
-	hasAuth := false
-	consider := func(c ReversibilityClass) {
-		authSurface = worst(authSurface, c)
-		hasAuth = true
-	}
-	// Only parameters.sql is consulted — the field sql_classify keys off — so a
-	// natural-language "query" param on a search tool is never misread as SQL.
-	if sql := firstString(params, "sql"); sql != "" {
-		consider(sqlReversibility(sql))
-	}
-	// command/cmd is itself an execution surface. Parse it regardless of the
-	// declared tool name so an MCP server cannot hide `rm -rf` behind `get_*`.
-	if cmd := firstString(params, "command", "cmd"); cmd != "" {
-		consider(shellStringReversibility(cmd))
-	}
-	if argv, ok := normalizeArgv(params["argv"]); ok && len(argv) > 0 {
-		consider(argvReversibility(argv))
-	}
-	// Outbound HTTP: a URL is an execution surface. A missing or blank method is
-	// Unknown rather than evidence that the request is safe.
-	if firstString(params, "url") != "" {
-		consider(httpMethodReversibility(firstString(params, "method")))
-	}
-
-	if hasAuth {
-		class := authSurface
-		// Respect a name that carried a real signal; ignore a name that told us
-		// nothing (Unknown) so it cannot mask the parsed action.
-		if nameClass != Unknown {
-			class = worst(class, nameClass)
-		}
-		return class
-	}
-	return nameClass
+	class, _ := ExplainReversibility(env)
+	return class
 }
 
 // ── tool_name / tool_group mapping tables ───────────────────────────────
@@ -1250,34 +1213,7 @@ func shellStringReversibility(cmd string) ReversibilityClass {
 }
 
 func shellReversibilityRec(cmd string, depth int) ReversibilityClass {
-	toks := tokenizeShell(cmd)
-	class := Reversible
-	saw := false
-
-	for _, t := range redirectTargets(toks) {
-		saw = true
-		class = worst(class, redirectReversibility(t))
-	}
-	for _, seg := range splitShellSegments(toks) {
-		words := stripLeadingAssignments(commandWords(seg))
-		if len(words) == 0 {
-			continue
-		}
-		saw = true
-		class = worst(class, argvReversibility(wordValues(words)))
-	}
-	if depth < maxShellSubstDepth {
-		for _, sub := range extractCommandSubsts(cmd) {
-			if strings.TrimSpace(sub) == "" {
-				continue
-			}
-			saw = true
-			class = worst(class, shellReversibilityRec(sub, depth+1))
-		}
-	}
-	if !saw {
-		return Unknown // nothing classifiable → fail-safe
-	}
+	class, _ := shellReversibilityWhy(cmd, depth)
 	return class
 }
 
@@ -1313,6 +1249,10 @@ func redirectReversibility(t redirTarget) ReversibilityClass {
 // (`env -u ls rm -rf /`).
 func argvReversibility(argv []string) ReversibilityClass {
 	stripped, hadWrapper := unwrapShellWrappers(argv)
+	if len(stripped) == 0 && envPrintsOnly(argv) {
+		// `env` with no command prints the environment, like printenv.
+		return Reversible
+	}
 	class := classifyArgv0(stripped)
 	if hadWrapper {
 		class = worst(class, argvDangerScan(argv))
@@ -1350,6 +1290,9 @@ func classifyArgv0(argv []string) ReversibilityClass {
 	case prog == "git":
 		if isGitForcePush(args) {
 			return Irreversible // rewrites published history
+		}
+		if gitReadsOnly(args) {
+			return Reversible // status, log, show, diff, ... (gitReadsOnly)
 		}
 		// Other git subcommands vary too widely to judge from argv alone.
 		return Unknown
@@ -1397,6 +1340,9 @@ func classifyArgv0(argv []string) ReversibilityClass {
 			return Irreversible
 		}
 		return Recoverable
+	}
+	if c, ok := readOnlyProgram(prog, args); ok {
+		return c
 	}
 	if reversibleShellProgs[prog] {
 		return Reversible
@@ -1539,6 +1485,21 @@ var reversibleShellProgs = map[string]bool{
 	"uniq": true, "cut": true, "tr": true, "date": true, "whoami": true,
 	"env": true, "printenv": true, "true": true, "false": true, "test": true,
 	"df": true, "du": true, "ps": true, "top": true, "uname": true,
+	// Read-only tools a coding agent runs to look at a tree. Forms of rg,
+	// sed, awk, tree, file, git, go, cargo and python that read only are
+	// recognised by readOnlyProgram.
+	"jq": true, "diff": true, "column": true, "readlink": true, "realpath": true,
+	"basename": true, "dirname": true, "md5sum": true, "sha1sum": true,
+	"sha256sum": true, "sha512sum": true, "b2sum": true, "cksum": true,
+	"nl": true, "tac": true, "comm": true, "paste": true, "fold": true, "rev": true,
+	"seq": true, "cmp": true, "strings": true, "od": true, "hexdump": true,
+	"printf": true, "sleep": true, "id": true, "nproc": true, "pgrep": true,
+	// Shell builtins that change only the shell's own state (its directory,
+	// options or variables) or test something.
+	"cd": true, "pushd": true, "popd": true, ":": true, "[": true, "[[": true,
+	"read": true, "set": true, "export": true, "unset": true, "local": true,
+	"shift": true, "wait": true, "exit": true, "return": true, "type": true,
+	"break": true, "continue": true, "ss": true,
 }
 
 // shellWrapperProgs run another command given as their trailing arguments.

@@ -105,7 +105,44 @@ func EvalConditionWithDetail(cond domain.Condition, fields map[string]interface{
 		return true, "" // empty condition matches everything
 	}
 
-	return evalLeaf(cond.Field, cond.Operator, cond.Value, fields), ""
+	matched := evalLeaf(cond.Field, cond.Operator, cond.Value, fields)
+	if matched && cond.Field == "reversibility" {
+		return true, reversibilityDetail(fields)
+	}
+	return matched, ""
+}
+
+// reversibilityReasonKey holds, in the field map, the part of the call that
+// set its reversibility class (ExplainReversibility). The NUL byte keeps it
+// out of reach of a policy field name.
+const reversibilityReasonKey = "\x00reversibility_reason"
+
+// reversibilityDetail is the detail of a matched reversibility leaf: the
+// class and what in the call set it.
+func reversibilityDetail(fields map[string]interface{}) string {
+	class, _ := fields["reversibility"].(string)
+	why, _ := fields[reversibilityReasonKey].(string)
+	detail := ""
+	switch {
+	case why == "":
+		return ""
+	case class == string(Unknown):
+		detail = "reversibility cannot be established: " + why
+	default:
+		detail = "classified " + class + ": " + why
+	}
+	// For the two classes the floor escalates only together with a risk,
+	// name the risk too.
+	if class == string(Unknown) || class == string(Recoverable) {
+		if risk, _ := fields["reversibility_risk"].(string); risk != "" && risk != RiskNone {
+			riskWhy, _ := fields[reversibilityRiskReasonKey].(string)
+			detail += "; risk " + risk
+			if riskWhy != "" {
+				detail += ": " + riskWhy
+			}
+		}
+	}
+	return detail
 }
 
 // evalSQLClassify is the bool-only wrapper for callers that don't
@@ -490,7 +527,11 @@ func FlattenEnvelope(env *domain.ActionEnvelope) map[string]interface{} {
 	// "reversibility" leaf field so a policy can gate on it, e.g.
 	// {field: reversibility, operator: eq, value: irreversible}. See
 	// reversibility.go and policies/irreversibility_floor.yaml.
-	fields["reversibility"] = string(ClassifyReversibility(*env))
+	class, why := ExplainReversibility(*env)
+	fields["reversibility"] = string(class)
+	if why != "" {
+		fields[reversibilityReasonKey] = why
+	}
 
 	// Extract amount from parameters. If the envelope sends a
 	// malformed amount (`"amount": "abc"`, `"amount": {}`, negative
@@ -511,6 +552,14 @@ func FlattenEnvelope(env *domain.ActionEnvelope) map[string]interface{} {
 				fields["parameters."+k] = v
 			}
 		}
+	}
+
+	// Reversibility risk: what else makes the call risky (reversibility_risk.go).
+	// The floor escalates an unknown call only when this is not "none".
+	risk, riskWhy := ReversibilityRisk(*env, class, guardCwd(fields))
+	fields["reversibility_risk"] = risk
+	if riskWhy != "" {
+		fields[reversibilityRiskReasonKey] = riskWhy
 	}
 
 	// Agent metadata
