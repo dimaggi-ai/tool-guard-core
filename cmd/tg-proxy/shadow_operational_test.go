@@ -541,8 +541,8 @@ func TestProxy_EscalationRegistrationFailureClearsPolicyAttribution(t *testing.T
 				t.Fatalf("audit trace count = %d, want 2", len(traces))
 			}
 			last := traces[1]
-			if last.CanonicalVersion != "v2" {
-				t.Errorf("canonical version = %q, want v2", last.CanonicalVersion)
+			if last.CanonicalVersion != audit.CanonicalTraceVersion {
+				t.Errorf("canonical version = %q, want the current %q", last.CanonicalVersion, audit.CanonicalTraceVersion)
 			}
 			if last.ActionTaken != domain.ActionDenied {
 				t.Errorf("audit action = %q, want denied", last.ActionTaken)

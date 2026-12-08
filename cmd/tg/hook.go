@@ -411,7 +411,19 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 		mode = domain.PolicyModeShadow
 	}
 
-	dec, reason, result, auditPolicyHash := evalHook(*policyDir, *policyFile, env, envs.all(), truncatedVariants, mode, failDecide, *unknownToolsDeny)
+	// The judge input key exists only to hash judged inputs into the audit
+	// record, so it is read only when there is an audit log. A key that
+	// cannot be read leaves the records without an input hash; it does not
+	// change a decision.
+	var judgeSecret []byte
+	if *auditLog != "" {
+		var kerr error
+		if judgeSecret, kerr = loadOrCreateJudgeSecret(*auditLog); kerr != nil {
+			fmt.Fprintf(os.Stderr, "tg hook: judge input key unavailable, judge records carry no input hash: %v\n", kerr)
+		}
+	}
+
+	dec, reason, result, auditPolicyHash := evalHook(*policyDir, *policyFile, env, envs.all(), truncatedVariants, mode, failDecide, *unknownToolsDeny, judgeSecret)
 	if dispatching && dispatchShellTool(env) && dec == "allow" {
 		dec, reason = dispatchBashEnvelopes(envs.all(), truncatedVariants)
 		if dec == hookNoDecision && dialect != dialectClaude {
@@ -591,7 +603,7 @@ func dispatchBash(env *domain.ActionEnvelope) (string, string) {
 // the strictest decision across all of them wins, and aliasLimitTruncated says
 // the candidate list was cut off by the reviewable limit, which must escalate
 // rather than allow.
-func evalHook(policyDir, policyFile string, env *domain.ActionEnvelope, envs iter.Seq[*domain.ActionEnvelope], aliasLimitTruncated bool, mode domain.PolicyMode, failDecide func(string) (string, string), unknownToolsDeny bool) (dec string, reason string, result *domain.EvaluationResult, policySetHash string) {
+func evalHook(policyDir, policyFile string, env *domain.ActionEnvelope, envs iter.Seq[*domain.ActionEnvelope], aliasLimitTruncated bool, mode domain.PolicyMode, failDecide func(string) (string, string), unknownToolsDeny bool, judgeSecret []byte) (dec string, reason string, result *domain.EvaluationResult, policySetHash string) {
 	policySetHash, _ = policyload.PolicySetHash(nil)
 	defer func() {
 		if r := recover(); r != nil {
@@ -636,6 +648,7 @@ func evalHook(policyDir, policyFile string, env *domain.ActionEnvelope, envs ite
 		return "deny", fmt.Sprintf("tool_name %q is not declared in scope.tool_names of any loaded ENFORCEMENT policy (-unknown-tools-deny)", env.ToolName), nil, policySetHash
 	}
 
+	engine.SetJudgeInputKey(deriveJudgeInputKey(judgeSecret, policySetHash))
 	result = evaluateHookEnvelopes(env, envs, policies, mode)
 	if aliasLimitTruncated {
 		// More distinct parameter spellings than the reviewable limit: the
@@ -662,9 +675,9 @@ func evalHook(policyDir, policyFile string, env *domain.ActionEnvelope, envs ite
 	// looking for it after the SDK fixes landed.
 	switch result.ActionTaken {
 	case domain.ActionDenied:
-		return "deny", hookReason(result), result, policySetHash
+		return "deny", hookReasonIn(result, policies), result, policySetHash
 	case domain.ActionEscalated:
-		return "ask", hookReason(result), result, policySetHash
+		return "ask", hookReasonIn(result, policies), result, policySetHash
 	default:
 		return "allow", "", result, policySetHash
 	}
@@ -691,15 +704,90 @@ func applyEscalateAs(flagVal, dec, reason string) (string, string) {
 // decision. In a mixed set, AppliedPrimaryCitation names the rule that really
 // blocked or escalated the call; PrimaryCitation may belong to telemetry.
 func hookReason(r *domain.EvaluationResult) string {
+	return hookReasonIn(r, nil)
+}
+
+// hookReasonIn is hookReason with the loaded policies, so a rule that cites
+// legislation is explained by its own effect_config.suggested_response.
+func hookReasonIn(r *domain.EvaluationResult, policies []domain.Policy) string {
+	if s, ok := judgeReason(r); ok {
+		return s
+	}
 	if r.AppliedPrimaryCitation != nil && r.AppliedPrimaryCitation.Excerpt != "" {
-		return r.AppliedPrimaryCitation.Excerpt
+		return agentReason(r, r.AppliedRuleResults, *r.AppliedPrimaryCitation, policies)
 	}
 	if ((r.ActionTaken == domain.ActionDenied && r.Decision == domain.DecisionDenied) ||
 		(r.ActionTaken == domain.ActionEscalated && r.Decision == domain.DecisionEscalated)) &&
 		r.PrimaryCitation != nil && r.PrimaryCitation.Excerpt != "" {
-		return r.PrimaryCitation.Excerpt
+		return agentReason(r, r.RuleResults, *r.PrimaryCitation, policies)
 	}
 	return r.DecisionReason
+}
+
+// ruleSuggestedResponse is the effect_config.suggested_response of the rule
+// a result came from, found by policy id, version and rule id.
+func ruleSuggestedResponse(policies []domain.Policy, rr domain.RuleResult) string {
+	for _, p := range policies {
+		if p.PolicyID != rr.PolicyID || p.Version != rr.PolicyVersion {
+			continue
+		}
+		for _, rule := range p.Rules {
+			if rule.RuleID == rr.RuleID {
+				return strings.Join(strings.Fields(rule.EffectConfig.SuggestedResponse), " ")
+			}
+		}
+	}
+	return ""
+}
+
+// agentReason is the reason the agent reads for a rule that cites c. It is
+// the excerpt of the citation, unless the citation quotes legislation (a
+// compliance mapping, such as the EU AI Act text the irreversibility floor
+// cites): such text tells the agent nothing about its call, and it stays in
+// the audit record only. The reason is then the rule id, the rule's own
+// sentence (effect_config.suggested_response) and, after "Cause:", the
+// detail of the matched condition (for the floor, the program the
+// reversibility classifier could not place and the risk it saw). Without a
+// suggested response the detail, or else the rule name, follows the rule id.
+func agentReason(r *domain.EvaluationResult, results []domain.RuleResult, c domain.Citation, policies []domain.Policy) string {
+	if !citationQuotesLegislation(c) {
+		return c.Excerpt
+	}
+	for _, rr := range results {
+		if !rr.Matched || rr.Citation != c {
+			continue
+		}
+		detail := strings.TrimSpace(rr.Details)
+		if own := ruleSuggestedResponse(policies, rr); own != "" {
+			if detail == "" {
+				return rr.RuleID + ": " + own
+			}
+			return rr.RuleID + ": " + own + " Cause: " + detail
+		}
+		objection := detail
+		if objection == "" {
+			objection = strings.TrimSpace(r.SuggestedResponse)
+		}
+		if objection == "" {
+			objection = rr.RuleName
+		}
+		return rr.RuleID + ": " + objection
+	}
+	if s := strings.TrimSpace(r.SuggestedResponse); s != "" {
+		return s
+	}
+	return r.DecisionReason
+}
+
+// citationQuotesLegislation reports whether a citation quotes a law rather
+// than a rule written for the agent: its document is a regulation (an id
+// starting with EU-AI-ACT, a title naming a Regulation) or its section is an
+// article of one.
+func citationQuotesLegislation(c domain.Citation) bool {
+	id := strings.ToUpper(strings.TrimSpace(c.DocumentID))
+	return strings.HasPrefix(id, "EU-AI-ACT") ||
+		strings.Contains(c.DocumentTitle, "Regulation (EU)") ||
+		strings.HasPrefix(strings.TrimSpace(c.Section), "Article ")
 }
 
 // argsHookDialect reads explicit dialect flags even after a flag parse error.
@@ -1611,8 +1699,16 @@ func rankHookAction(a domain.ActionTaken) int {
 func evaluateHookEnvelopes(env *domain.ActionEnvelope, envs iter.Seq[*domain.ActionEnvelope], policies []domain.Policy, mode domain.PolicyMode) *domain.EvaluationResult {
 	ev := engine.NewEvaluator()
 	var best *domain.EvaluationResult
+	// Every judge call made for this hook call is recorded, from every
+	// candidate evaluated, not only from the one whose result wins: a safe
+	// verdict on one spelling is still a judge call that happened. The
+	// duration is the time of all evaluations together.
+	var judged []domain.JudgeRecord
+	var durationMs float64
 	for e := range envs {
 		r := ev.Evaluate(e, policies, mode)
+		judged = append(judged, r.JudgeEvaluations...)
+		durationMs += r.EvaluationDurationMs
 		if best == nil || rankHookAction(r.ActionTaken) > rankHookAction(best.ActionTaken) {
 			best = r
 		}
@@ -1622,6 +1718,10 @@ func evaluateHookEnvelopes(env *domain.ActionEnvelope, envs iter.Seq[*domain.Act
 	}
 	if best == nil {
 		best = ev.Evaluate(env, policies, mode)
+		judged = append(judged, best.JudgeEvaluations...)
+		durationMs += best.EvaluationDurationMs
 	}
+	best.JudgeEvaluations = judged
+	best.EvaluationDurationMs = durationMs
 	return best
 }

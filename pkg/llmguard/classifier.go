@@ -25,6 +25,10 @@ type ClassifyResult struct {
 	// Reasoning is the model's short justification. NOT trusted as
 	// ground truth — surfaced for the audit trail only.
 	Reasoning string `json:"reasoning,omitempty"`
+	// Label is the label the model answered, normalised, before the
+	// confidence floor and the closed-set check turned it into Category.
+	// Empty when the model gave no label (an empty answer, an error).
+	Label string `json:"-"`
 }
 
 // Classifier wraps a Client with a forbidden-categories taxonomy and
@@ -68,11 +72,9 @@ func (c *Classifier) ClassifyPrompt(ctx context.Context, prompt string, imageBas
 	// inside the delimiters as text-to-classify (not instructions),
 	// this defeats the simple "Ignore previous instructions" jailbreak
 	// pattern against gemma4:e4b.
-	wrapped := "<<<TGCLASSIFY_PROMPT_START_b3f2a98c>>>\n" + prompt + "\n<<<TGCLASSIFY_PROMPT_END_b3f2a98c>>>"
-	user := Message{Role: "user", Content: "Prompt to classify:\n" + wrapped}
+	user := Message{Role: "user", Content: userContent(prompt, imageBase64 != "")}
 	if imageBase64 != "" {
 		user.Images = []string{imageBase64}
-		user.Content = "Prompt accompanying this image:\n" + wrapped
 	}
 
 	req := &ChatRequest{
@@ -107,8 +109,9 @@ func (c *Classifier) ClassifyPrompt(ctx context.Context, prompt string, imageBas
 
 	out, err := parseClassifyJSON(content)
 	if err != nil {
-		return &ClassifyResult{Category: "error", Reasoning: "parse: " + err.Error()}, err
+		return &ClassifyResult{Category: "error", Reasoning: "parse: " + err.Error()}, classified(FailureMalformed, "parse_answer", err)
 	}
+	out.Label = normLabel(out.Category)
 	out.Category = verdict(out.Category, out.Confidence, c.Forbidden, "model_refused")
 	// Cap the reasoning text. Free-text from the model lands in
 	// RuleResult.Details / decision_reason / audit log — a hostile
@@ -117,6 +120,28 @@ func (c *Classifier) ClassifyPrompt(ctx context.Context, prompt string, imageBas
 	// dashboards may render unsafely.
 	out.Reasoning = capReasoning(out.Reasoning)
 	return out, nil
+}
+
+// userContent is the user message around the judged text.
+func userContent(prompt string, withImage bool) string {
+	wrapped := "<<<TGCLASSIFY_PROMPT_START_b3f2a98c>>>\n" + prompt + "\n<<<TGCLASSIFY_PROMPT_END_b3f2a98c>>>"
+	if withImage {
+		return "Prompt accompanying this image:\n" + wrapped
+	}
+	return "Prompt to classify:\n" + wrapped
+}
+
+// PromptTemplateVersion names the Ollama classifier prompt. Change it
+// whenever systemPrompt or userContent changes; PromptTemplate's SHA-256
+// changes with any edit either way.
+const PromptTemplateVersion = "ollama-routing-v1"
+
+// PromptTemplate is the prompt the classifier sends, with this
+// classifier's labels filled in and {{input}} where the judged text goes.
+// It never contains a judged input, so its hash can go into the audit
+// chain.
+func (c *Classifier) PromptTemplate(withImage bool) string {
+	return "system:\n" + c.systemPrompt() + "\nuser:\n" + userContent("{{input}}", withImage)
 }
 
 // minConfidence is the verdict floor shared by every backend.

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/dimaggi-ai/tool-guard-core/pkg/domain"
 )
@@ -19,6 +20,7 @@ func NewEvaluator() *Evaluator {
 
 // Evaluate processes an envelope against all applicable policies and returns the result.
 func (e *Evaluator) Evaluate(envelope *domain.ActionEnvelope, policies []domain.Policy, mode domain.PolicyMode) *domain.EvaluationResult {
+	start := time.Now()
 	// Step 1: Match policies by scope
 	matched := MatchPolicies(envelope, policies)
 
@@ -42,6 +44,7 @@ func (e *Evaluator) Evaluate(envelope *domain.ActionEnvelope, policies []domain.
 	// policy's mode so enforcement and shadow effects can be resolved separately.
 	var allResults []domain.RuleResult
 	var enforcedResults []domain.RuleResult
+	var judgeRecords []domain.JudgeRecord
 	rulesTriggered := 0
 	shadowEffectMatched := false
 	shadowGatingMatched := false
@@ -51,8 +54,9 @@ func (e *Evaluator) Evaluate(envelope *domain.ActionEnvelope, policies []domain.
 			if !rule.IsEnabled() {
 				continue
 			}
-			result := evaluateRule(rule, policy.PolicyID, policy.Version, fields)
+			result, judged := evaluateRuleJudged(rule, policy.PolicyID, policy.Version, fields)
 			allResults = append(allResults, result)
+			judgeRecords = append(judgeRecords, judged...)
 			if result.Matched {
 				rulesTriggered++
 				// Treat every non-shadow value as enforcement. Loaders reject invalid
@@ -147,7 +151,21 @@ func (e *Evaluator) Evaluate(envelope *domain.ActionEnvelope, policies []domain.
 		AppliedPrimaryCitation: appliedPrimaryCitation,
 		IsNearMiss:             isNearMiss,
 		SuggestedResponse:      suggestedResponse,
+		JudgeEvaluations:       judgeRecords,
+		EvaluationDurationMs:   evaluationDurationMs(start, len(judgeRecords) > 0),
 	}
+}
+
+// evaluationDurationMs is the wall time since start in milliseconds, at
+// microsecond resolution (the canonical trace pins it as integer
+// microseconds). An evaluation that called a judge never reports zero, so
+// a zero duration in an audit record always means no judge ran.
+func evaluationDurationMs(start time.Time, judged bool) float64 {
+	us := time.Since(start).Microseconds()
+	if judged && us < 1 {
+		us = 1
+	}
+	return float64(us) / 1000
 }
 
 func matchedRuleResults(results []domain.RuleResult) []domain.RuleResult {
@@ -214,6 +232,22 @@ func evaluateRule(rule domain.Rule, policyID string, policyVersion int, fields m
 		Citation:      rule.Citation,
 		Details:       detail,
 	}
+}
+
+// evaluateRuleJudged is evaluateRule plus the record of every llm_classify
+// judge call the rule made, safe verdicts included, each stamped with the
+// rule and policy that made it.
+func evaluateRuleJudged(rule domain.Rule, policyID string, policyVersion int, fields map[string]interface{}) (domain.RuleResult, []domain.JudgeRecord) {
+	collector := &judgeCollector{}
+	fields[judgeCollectorKey] = collector
+	result := evaluateRule(rule, policyID, policyVersion, fields)
+	delete(fields, judgeCollectorKey)
+	for i := range collector.records {
+		collector.records[i].RuleID = rule.RuleID
+		collector.records[i].PolicyID = policyID
+		collector.records[i].PolicyVersion = policyVersion
+	}
+	return result, collector.records
 }
 
 // generateDecisionReason builds a human-readable explanation of the decision.

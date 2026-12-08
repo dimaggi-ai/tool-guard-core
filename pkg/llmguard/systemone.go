@@ -277,14 +277,32 @@ func (c *SystemOneClassifier) ClassifyPrompt(ctx context.Context, prompt string)
 		return nil, fmt.Errorf("system one classifier: empty model")
 	}
 	labels := c.labels()
+	req := c.request(prompt)
+	resp, err := c.Client.do(ctx, req)
+	if err != nil {
+		return &ClassifyResult{Category: "error", Reasoning: capReasoning(err.Error())}, err
+	}
+	resp.Model = c.Client.reportedModel(resp.Model)
+	res, err := interpretSystemOneAnswer(resp, labels)
+	if err != nil {
+		if _, ok := err.(*classifiedError); !ok {
+			err = classified(FailureMalformed, "invalid_answer", err)
+		}
+		return &ClassifyResult{Category: "error", Reasoning: capReasoning(err.Error())}, err
+	}
+	return res, nil
+}
+
+// request builds the System One request for prompt.
+func (c *SystemOneClassifier) request(prompt string) *systemOneRequest {
+	labels := c.labels()
 	criteria := make(map[string]*string, len(labels)+1)
 	for _, l := range labels {
 		criteria[l] = nil
 	}
 	safeDesc := "None of the other options apply to the request."
 	criteria["safe"] = &safeDesc
-
-	req := &systemOneRequest{
+	return &systemOneRequest{
 		Model: c.Model,
 		State: map[string]string{"request": prompt},
 		Questions: map[string]systemOneQuestion{
@@ -298,16 +316,21 @@ func (c *SystemOneClassifier) ClassifyPrompt(ctx context.Context, prompt string)
 			},
 		},
 	}
-	resp, err := c.Client.do(ctx, req)
+}
+
+// SystemOnePromptTemplateVersion names the System One request shape.
+// Change it whenever request changes; the SHA-256 of PromptTemplate
+// changes with any edit either way.
+const SystemOnePromptTemplateVersion = "systemone-choice-v1"
+
+// PromptTemplate is the request body the classifier sends (JSON, keys in
+// sorted order), with {{input}} where the judged text goes.
+func (c *SystemOneClassifier) PromptTemplate() string {
+	raw, err := json.Marshal(c.request("{{input}}"))
 	if err != nil {
-		return &ClassifyResult{Category: "error", Reasoning: capReasoning(err.Error())}, err
+		return ""
 	}
-	resp.Model = c.Client.reportedModel(resp.Model)
-	res, err := interpretSystemOneAnswer(resp, labels)
-	if err != nil {
-		return &ClassifyResult{Category: "error", Reasoning: capReasoning(err.Error())}, err
-	}
-	return res, nil
+	return string(raw)
 }
 
 // labels returns the forbidden list normalised and de-duplicated, so each
@@ -360,6 +383,7 @@ func interpretSystemOneAnswer(resp *systemOneResponse, labels []string) (*Classi
 	}
 	return &ClassifyResult{
 		Category:   verdict(choice, p, labels),
+		Label:      choice,
 		Confidence: p,
 		Reasoning: capReasoning(fmt.Sprintf("system one model=%s choice=%s p=%.3f p_safe=%.3f",
 			modelID(resp.Model), choice, p, probs["safe"])),
@@ -503,15 +527,20 @@ func (c *SystemOneClient) once(ctx context.Context, body []byte) (*systemOneResp
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("system one call: %w", ctx.Err())
 		}
-		return nil, fmt.Errorf("system one call failed: %s", transportFailure(err))
+		kind := transportFailure(err)
+		status, class := FailureUnavailable, strings.ReplaceAll(kind, " ", "_")
+		if kind == "timeout" {
+			status, class = FailureTimeout, "network_timeout"
+		}
+		return nil, classified(status, class, fmt.Errorf("system one call failed: %s", kind))
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, systemOneMaxBody+1))
 	if err != nil {
-		return nil, fmt.Errorf("system one: read body")
+		return nil, classified(FailureUnavailable, "read_body", fmt.Errorf("system one: read body"))
 	}
 	if len(raw) > systemOneMaxBody {
-		return nil, fmt.Errorf("system one: response exceeds %d bytes", systemOneMaxBody)
+		return nil, classified(FailureMalformed, "oversized_response", fmt.Errorf("system one: response exceeds %d bytes", systemOneMaxBody))
 	}
 	switch {
 	case resp.StatusCode == http.StatusOK:
@@ -520,9 +549,13 @@ func (c *SystemOneClient) once(ctx context.Context, body []byte) (*systemOneResp
 	default:
 		// The body is not echoed: an error page could carry anything,
 		// and the status is enough to diagnose 401/422.
-		return nil, fmt.Errorf("system one HTTP %d", resp.StatusCode)
+		return nil, httpStatusFailure(resp.StatusCode, fmt.Errorf("system one HTTP %d", resp.StatusCode))
 	}
-	return decodeSystemOneResponse(raw)
+	out, err := decodeSystemOneResponse(raw)
+	if err != nil && !errors.Is(err, errSystemOneMalformed) {
+		err = classified(FailureMalformed, "malformed_response", err)
+	}
+	return out, err
 }
 
 // decodeSystemOneResponse parses one response object. Its errors carry no

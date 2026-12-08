@@ -75,13 +75,24 @@ func evalLLMClassifyWithDetail(s *domain.LLMClassify, fields map[string]interfac
 	if s == nil {
 		return false, ""
 	}
+	model := s.Model
+	if model == "" {
+		model = defaultLLMModel(s.Backend)
+	}
+	backend := s.Backend
+	if backend == "" {
+		backend = domain.LLMBackendOllama
+	}
+
 	// Resolve the prompt text from the envelope.
 	rawPrompt, ok := resolveField(s.PromptField, fields)
 	if !ok {
+		addJudgeRecord(fields, newJudgeCall(backend, model, "", "").failed(domain.JudgeStatusMalformed, "input_missing"))
 		return true, fmt.Sprintf("llm_classify: prompt field %q missing — fail closed", s.PromptField)
 	}
 	prompt, ok := rawPrompt.(string)
 	if !ok {
+		addJudgeRecord(fields, newJudgeCall(backend, model, "", "").failed(domain.JudgeStatusMalformed, "input_not_string"))
 		return true, fmt.Sprintf("llm_classify: prompt field %q is not a string (%T) — fail closed", s.PromptField, rawPrompt)
 	}
 
@@ -95,10 +106,6 @@ func evalLLMClassifyWithDetail(s *domain.LLMClassify, fields map[string]interfac
 		}
 	}
 
-	model := s.Model
-	if model == "" {
-		model = defaultLLMModel(s.Backend)
-	}
 	timeout := time.Duration(s.TimeoutSeconds) * time.Second
 	if timeout <= 0 {
 		timeout = 30 * time.Second
@@ -108,12 +115,14 @@ func evalLLMClassifyWithDetail(s *domain.LLMClassify, fields map[string]interfac
 
 	// Test / dry-run hook path: skip the network call entirely.
 	if h := GetLLMClassifyHook(); h != nil {
+		call := newJudgeCall("hook", model, prompt, imageURL)
+		call.template(judgeTemplateHook, "")
 		res, err := h(ctx, prompt, imageURL, s.Forbidden, model)
-		return interpretClassifyResult(res, err)
+		return interpretJudged(fields, call, res, err)
 	}
 
 	if s.Backend == domain.LLMBackendSystemOne {
-		return evalSystemOneClassify(ctx, model, s.Forbidden, prompt)
+		return evalSystemOneClassify(ctx, fields, model, s.Forbidden, prompt)
 	}
 
 	endpoint := s.OllamaURL
@@ -121,6 +130,8 @@ func evalLLMClassifyWithDetail(s *domain.LLMClassify, fields map[string]interfac
 		endpoint = "http://localhost:11434"
 	}
 	classifier := getOrCreateClassifier(endpoint, model, s.Forbidden)
+	call := newJudgeCall(backend, model, prompt, imageURL)
+	call.template(llmguard.PromptTemplateVersion, classifier.PromptTemplate(imageURL != ""))
 
 	// Multimodal path: fetch the image through the SSRF-hardened
 	// client. Validation + dial-time private-IP block + no redirects
@@ -135,12 +146,22 @@ func evalLLMClassifyWithDetail(s *domain.LLMClassify, fields map[string]interfac
 			// Also don't propagate the underlying error message;
 			// it can carry distinguishable DNS / TCP failure
 			// modes useful for an internal port scan.
+			addJudgeRecord(fields, call.failed(domain.JudgeStatusUnavailable, "image_fetch"))
 			return true, "llm_classify: image fetch failed — fail closed"
 		}
 		imageBase64 = b64
 	}
 	res, err := classifier.ClassifyPrompt(ctx, prompt, imageBase64)
-	return interpretClassifyResult(res, err)
+	return interpretJudged(fields, call, res, err)
+}
+
+// interpretJudged records the judge call and returns the rule outcome.
+func interpretJudged(fields map[string]interface{}, call *judgeCall, res *llmguard.ClassifyResult, err error) (bool, string) {
+	fired, detail := interpretClassifyResult(res, err)
+	rec := call.judgeRecordFor(res, err)
+	rec.Fired = fired
+	addJudgeRecord(fields, rec)
+	return fired, detail
 }
 
 func interpretClassifyResult(res *llmguard.ClassifyResult, err error) (bool, string) {
@@ -213,13 +234,17 @@ var (
 	systemOneClient    *llmguard.SystemOneClient
 )
 
-func evalSystemOneClassify(ctx context.Context, model string, forbidden []string, prompt string) (bool, string) {
+func evalSystemOneClassify(ctx context.Context, fields map[string]interface{}, model string, forbidden []string, prompt string) (bool, string) {
+	call := newJudgeCall(domain.LLMBackendSystemOne, model, prompt, "")
 	cli, err := getSystemOneClient()
 	if err != nil {
+		addJudgeRecord(fields, call.failed(domain.JudgeStatusUnavailable, "client_config"))
 		return true, fmt.Sprintf("llm_classify: %s — fail closed", boundedErr(err))
 	}
-	res, err := llmguard.NewSystemOneClassifier(cli, model, forbidden).ClassifyPrompt(ctx, prompt)
-	return interpretClassifyResult(res, err)
+	classifier := llmguard.NewSystemOneClassifier(cli, model, forbidden)
+	call.template(llmguard.SystemOnePromptTemplateVersion, classifier.PromptTemplate())
+	res, err := classifier.ClassifyPrompt(ctx, prompt)
+	return interpretJudged(fields, call, res, err)
 }
 
 func getSystemOneClient() (*llmguard.SystemOneClient, error) {

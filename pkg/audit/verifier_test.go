@@ -198,11 +198,12 @@ func TestChainVerifier_RejectsCanonicalVersionDowngrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	if result.Valid {
-		t.Fatal("v2-to-v1 downgrade reported as valid")
+		t.Fatal("downgrade from the current canonical version to v1 reported as valid")
 	}
 	found := false
+	wantMsg := "canonical version downgrade from " + CanonicalTraceVersion + " to v1"
 	for _, verifyErr := range result.Errors {
-		if verifyErr.Index == 1 && verifyErr.Message == "canonical version downgrade from v2 to v1" {
+		if verifyErr.Index == 1 && verifyErr.Message == wantMsg {
 			found = true
 		}
 	}

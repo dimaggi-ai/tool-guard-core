@@ -88,14 +88,14 @@ func (c *Client) Chat(ctx context.Context, req *ChatRequest) (*ChatResponse, err
 
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<22)) // 4 MiB cap
 	if err != nil {
-		return nil, fmt.Errorf("read body: %w", err)
+		return nil, classified(FailureUnavailable, "read_body", fmt.Errorf("read body: %w", err))
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("ollama HTTP %d: %s", resp.StatusCode, string(respBytes))
+		return nil, httpStatusFailure(resp.StatusCode, fmt.Errorf("ollama HTTP %d: %s", resp.StatusCode, string(respBytes)))
 	}
 	var out ChatResponse
 	if err := json.Unmarshal(respBytes, &out); err != nil {
-		return nil, fmt.Errorf("decode response: %w; body=%s", err, string(respBytes))
+		return nil, classified(FailureMalformed, "decode_response", fmt.Errorf("decode response: %w; body=%s", err, string(respBytes)))
 	}
 	return &out, nil
 }

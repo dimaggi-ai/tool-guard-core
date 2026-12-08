@@ -422,6 +422,8 @@ func (p *proxy) evaluate(w http.ResponseWriter, r *http.Request) {
 		SuggestedResponse:      result.SuggestedResponse,
 		IsNearMiss:             result.IsNearMiss,
 		EvaluationDurationMs:   0,
+		// Every llm_classify judge call, safe verdicts included.
+		JudgeEvaluations: result.JudgeEvaluations,
 	}
 	provenanceErr := p.stampTraceProvenance(&trace, policySetHash)
 	// When the applied action is escalated, register the pending entry so

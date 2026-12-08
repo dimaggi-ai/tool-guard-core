@@ -81,6 +81,12 @@ func appendHookAuditReviewed(path string, env *domain.ActionEnvelope, result *do
 		trace.AppliedPrimaryCitation = result.AppliedPrimaryCitation
 		trace.SuggestedResponse = result.SuggestedResponse
 		trace.IsNearMiss = result.IsNearMiss
+		// Zero only when no engine evaluation ran; an evaluation that
+		// called a judge always reports a nonzero duration.
+		trace.EvaluationDurationMs = result.EvaluationDurationMs
+		// Safe verdicts included: they are the denominator of the judge's
+		// error rate.
+		trace.JudgeEvaluations = append([]domain.JudgeRecord(nil), result.JudgeEvaluations...)
 	}
 	if review != nil {
 		r := *review

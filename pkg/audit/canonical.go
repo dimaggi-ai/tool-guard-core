@@ -39,12 +39,13 @@ import (
 const (
 	canonicalTraceVersionV1 = "v1"
 	canonicalTraceVersionV2 = "v2"
+	canonicalTraceVersionV3 = "v3"
 )
 
 // CanonicalTraceVersion is the schema version stamped on newly written
 // records. An absent DecisionTrace.CanonicalVersion means v1 so audit logs
 // produced before the on-record version marker remain verifiable forever.
-const CanonicalTraceVersion = canonicalTraceVersionV2
+const CanonicalTraceVersion = canonicalTraceVersionV3
 
 // effectiveCanonicalTraceVersion maps records written before the on-record
 // version marker to v1. Keep this interpretation in one place: both canonical
@@ -63,6 +64,8 @@ func canonicalTraceVersionRank(version string) (int, bool) {
 		return 1, true
 	case canonicalTraceVersionV2:
 		return 2, true
+	case canonicalTraceVersionV3:
+		return 3, true
 	default:
 		return 0, false
 	}
@@ -256,6 +259,117 @@ type canonicalDeepEvalV2 struct {
 	TemperatureMicros     int64  `json:"temperature_micros"`
 }
 
+// canonicalTraceV3 is canonicalTraceV2 with the llm_classify judge records
+// appended at the end. Every field before JudgeEvaluations has the same
+// name, order and encoding as in v2; v2 itself is left byte-for-byte
+// unchanged. judge_evaluations is always present ([] when no judge ran), so
+// an auditor can tell "no judge call" from "field missing".
+type canonicalTraceV3 struct {
+	canonicalTraceV2
+	JudgeEvaluations []canonicalJudgeV3 `json:"judge_evaluations"`
+}
+
+// canonicalJudgeV3 mirrors canonicalDeepEvalV2 for one llm_classify judge
+// call. The confidence is pinned as basis points (0-10000), like the deep
+// eval confidences. The judged text is never part of it: input_hmac is a
+// keyed hash.
+type canonicalJudgeV3 struct {
+	RuleID            string `json:"rule_id"`
+	PolicyID          string `json:"policy_id"`
+	PolicyVersion     int    `json:"policy_version"`
+	Backend           string `json:"backend"`
+	Status            string `json:"status"`
+	Verdict           string `json:"verdict"`
+	Category          string `json:"category"`
+	ConfidenceBP      int    `json:"confidence_bp"`
+	Model             string `json:"model"`
+	PromptTemplateVer string `json:"prompt_template_version"`
+	PromptSHA256      string `json:"prompt_sha256"`
+	LatencyMs         int64  `json:"latency_ms"`
+	ErrClass          string `json:"error_class"`
+	InputHMAC         string `json:"input_hmac"`
+	InputKeyID        string `json:"input_key_id"`
+	Fired             bool   `json:"fired"`
+}
+
+// ValidateJudgeRecords checks the invariants a judge record must hold to
+// be hashed or verified: a known status and verdict, a verdict only with
+// status ok, and no category unless the judge answered (status ok). A
+// record that claims a category while the judge was unavailable is
+// rejected, so an outage cannot be dressed up as a classification.
+func ValidateJudgeRecords(records []domain.JudgeRecord) error {
+	for i, r := range records {
+		switch r.Status {
+		case domain.JudgeStatusOK, domain.JudgeStatusUnavailable, domain.JudgeStatusTimeout,
+			domain.JudgeStatusRefused, domain.JudgeStatusMalformed:
+		default:
+			return fmt.Errorf("judge_evaluations[%d]: unknown judge status %q", i, r.Status)
+		}
+		switch r.Verdict {
+		case domain.JudgeVerdictForbidden, domain.JudgeVerdictSafe, domain.JudgeVerdictNone:
+		default:
+			return fmt.Errorf("judge_evaluations[%d]: unknown judge verdict %q", i, r.Verdict)
+		}
+		if r.Status != domain.JudgeStatusOK {
+			if r.Category != "" {
+				return fmt.Errorf("judge_evaluations[%d]: category %q claimed while judge status is %q", i, r.Category, r.Status)
+			}
+			if r.Verdict != domain.JudgeVerdictNone {
+				return fmt.Errorf("judge_evaluations[%d]: verdict %q claimed while judge status is %q", i, r.Verdict, r.Status)
+			}
+			if r.ErrClass == "" {
+				return fmt.Errorf("judge_evaluations[%d]: judge status %q without error_class", i, r.Status)
+			}
+		}
+		if r.Verdict == domain.JudgeVerdictSafe && r.Fired {
+			return fmt.Errorf("judge_evaluations[%d]: a safe verdict cannot fire its rule", i)
+		}
+		if r.Verdict != domain.JudgeVerdictSafe && !r.Fired {
+			return fmt.Errorf("judge_evaluations[%d]: verdict %q must fire its rule (llm_classify fails closed)", i, r.Verdict)
+		}
+		if math.IsNaN(r.Confidence) || r.Confidence < 0 || r.Confidence > 1 {
+			return fmt.Errorf("judge_evaluations[%d]: confidence outside [0,1]", i)
+		}
+		if r.LatencyMs < 0 {
+			return fmt.Errorf("judge_evaluations[%d]: negative latency_ms", i)
+		}
+		if (r.InputHMAC == "") != (r.InputKeyID == "") {
+			return fmt.Errorf("judge_evaluations[%d]: input_hmac and input_key_id must be set together", i)
+		}
+	}
+	return nil
+}
+
+func canonicalTraceBytesV3(t *domain.DecisionTrace) ([]byte, error) {
+	v2 := canonicalTraceV2Projection(t)
+	v2.CanonicalV = canonicalTraceVersionV3
+	c := canonicalTraceV3{canonicalTraceV2: v2}
+	c.JudgeEvaluations = make([]canonicalJudgeV3, 0, len(t.JudgeEvaluations))
+	// Records keep evaluation order: the order of the rules and of the
+	// judge calls within a rule is part of what happened.
+	for _, r := range t.JudgeEvaluations {
+		c.JudgeEvaluations = append(c.JudgeEvaluations, canonicalJudgeV3{
+			RuleID:            r.RuleID,
+			PolicyID:          r.PolicyID,
+			PolicyVersion:     r.PolicyVersion,
+			Backend:           r.Backend,
+			Status:            r.Status,
+			Verdict:           r.Verdict,
+			Category:          r.Category,
+			ConfidenceBP:      int(math.Round(r.Confidence * 10000)),
+			Model:             r.Model,
+			PromptTemplateVer: r.PromptTemplateVer,
+			PromptSHA256:      r.PromptSHA256,
+			LatencyMs:         r.LatencyMs,
+			ErrClass:          r.ErrClass,
+			InputHMAC:         r.InputHMAC,
+			InputKeyID:        r.InputKeyID,
+			Fired:             r.Fired,
+		})
+	}
+	return encodeCanonical(&c)
+}
+
 // amountCentsCanonical converts a float dollar amount to integer
 // cents in a way that is symmetric for negative values and total for
 // all IEEE-754 inputs. Engine-level validation rejects negative and
@@ -290,11 +404,14 @@ func CanonicalTraceBytes(t *domain.DecisionTrace) ([]byte, error) {
 	switch version {
 	case canonicalTraceVersionV1:
 		if len(t.AppliedRuleResults) > 0 || t.AppliedPrimaryCitation != nil || t.AmountParseStatus != "" ||
-			t.EngineVersion != "" || t.PolicySetHash != "" || t.SchemaVersion != "" {
+			t.EngineVersion != "" || t.PolicySetHash != "" || t.SchemaVersion != "" || len(t.JudgeEvaluations) > 0 {
 			return nil, fmt.Errorf("v1 trace contains v2-only provenance fields")
 		}
 		return canonicalTraceBytesV1(t)
 	case canonicalTraceVersionV2:
+		if len(t.JudgeEvaluations) > 0 {
+			return nil, fmt.Errorf("v2 trace contains v3-only judge_evaluations")
+		}
 		if t.SchemaVersion != canonicalTraceVersionV2 {
 			return nil, fmt.Errorf("canonical v2 trace requires schema_version %q", canonicalTraceVersionV2)
 		}
@@ -302,6 +419,17 @@ func CanonicalTraceBytes(t *domain.DecisionTrace) ([]byte, error) {
 			return nil, err
 		}
 		return canonicalTraceBytesV2(t)
+	case canonicalTraceVersionV3:
+		if t.SchemaVersion != canonicalTraceVersionV3 {
+			return nil, fmt.Errorf("canonical v3 trace requires schema_version %q", canonicalTraceVersionV3)
+		}
+		if err := validateTraceProvenance(t); err != nil {
+			return nil, err
+		}
+		if err := ValidateJudgeRecords(t.JudgeEvaluations); err != nil {
+			return nil, err
+		}
+		return canonicalTraceBytesV3(t)
 	default:
 		return nil, fmt.Errorf("unsupported canonical trace version %q", version)
 	}
@@ -391,6 +519,13 @@ func canonicalTraceBytesV1(t *domain.DecisionTrace) ([]byte, error) {
 }
 
 func canonicalTraceBytesV2(t *domain.DecisionTrace) ([]byte, error) {
+	c := canonicalTraceV2Projection(t)
+	return encodeCanonical(&c)
+}
+
+// canonicalTraceV2Projection is the v2 field projection, shared by the v2
+// encoder and, with its marker replaced, by v3.
+func canonicalTraceV2Projection(t *domain.DecisionTrace) canonicalTraceV2 {
 	c := canonicalTraceV2{
 		CanonicalV: canonicalTraceVersionV2,
 		TraceID:    t.TraceID,
@@ -438,7 +573,7 @@ func canonicalTraceBytesV2(t *domain.DecisionTrace) ([]byte, error) {
 	if t.DeepEvalResult != nil {
 		c.DeepEval = canonicalDeepEvalRecordV2(t.DeepEvalResult)
 	}
-	return encodeCanonical(&c)
+	return c
 }
 
 func canonicalRuleResultsV2(results []domain.RuleResult) []canonicalRuleResultV2 {

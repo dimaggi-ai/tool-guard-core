@@ -61,6 +61,28 @@ func TestNewDecisionReceiptCopiesPersistedFields(t *testing.T) {
 	}
 }
 
+func TestNewDecisionReceiptSupportsCanonicalV2(t *testing.T) {
+	// Every version the verifier can read must still be receiptable. Naming
+	// only v1 and the current version dropped receipts for all v2 traces when
+	// the current version moved to v3, and existing deployments hold v2 logs.
+	trace := receiptTrace(t)
+	trace.CanonicalVersion = canonicalTraceVersionV2
+	trace.SchemaVersion = "v2"
+	hash, err := ComputeCanonicalTraceHash(trace)
+	if err != nil {
+		t.Fatalf("ComputeCanonicalTraceHash v2: %v", err)
+	}
+	trace.TraceHash = hash
+	receipt := NewDecisionReceipt(trace)
+	if receipt == nil || receipt.CanonicalTraceVersion != canonicalTraceVersionV2 {
+		t.Fatalf("v2 receipt = %+v, want canonical version %q", receipt, canonicalTraceVersionV2)
+	}
+	wantURI := "urn:tool-guard:trace:v2:" + trace.TraceHash
+	if receipt.ReceiptURI != wantURI {
+		t.Errorf("v2 receipt_uri=%q, want %q", receipt.ReceiptURI, wantURI)
+	}
+}
+
 func TestNewDecisionReceiptSupportsLegacyCanonicalVersion(t *testing.T) {
 	trace := receiptTrace(t)
 	trace.CanonicalVersion = ""

@@ -492,7 +492,7 @@ components:
           const: sha256
         canonical_trace_version:
           type: string
-          const: v2
+          const: v3
         integrity_model:
           type: string
           const: hash-chain
@@ -509,7 +509,7 @@ components:
             presence does not make this receipt a signature.
         receipt_uri:
           type: string
-          pattern: "^urn:tool-guard:trace:v2:sha256:[0-9a-f]{64}$"
+          pattern: "^urn:tool-guard:trace:v3:sha256:[0-9a-f]{64}$"
           description: >-
             Opaque, hash-keyed URN. It is intentionally not a fetchable URL;
             this API publishes no receipt resolver.

@@ -52,7 +52,10 @@ func NewDecisionReceipt(trace *domain.DecisionTrace) *DecisionReceipt {
 		return nil
 	}
 	canonicalVersion := effectiveCanonicalTraceVersion(trace)
-	if canonicalVersion != canonicalTraceVersionV1 && canonicalVersion != CanonicalTraceVersion {
+	// Any version the verifier can still read may be receipted. Naming only v1
+	// and the current version silently dropped receipts for every v2 trace once
+	// the current version moved to v3.
+	if _, ok := canonicalTraceVersionRank(canonicalVersion); !ok {
 		return nil
 	}
 	valid, err := VerifyCanonicalTraceHash(trace)

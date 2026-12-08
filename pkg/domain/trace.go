@@ -121,6 +121,59 @@ type DecisionTrace struct {
 	// an integration. Captured here so the audit chain can preserve historical
 	// outcomes even though the policy schema no longer accepts deep_evaluation.
 	DeepEvalResult *DeepEvalRecord `json:"deep_eval_result,omitempty"`
+
+	// JudgeEvaluations holds one record per llm_classify judge call made
+	// for this decision, including the calls whose verdict was safe and
+	// did not fire a rule. Hashed from canonical v3 on.
+	JudgeEvaluations []JudgeRecord `json:"judge_evaluations,omitempty"`
+}
+
+// Judge statuses. A status other than JudgeStatusOK means the judge gave
+// no usable answer; the rule then fails closed.
+const (
+	JudgeStatusOK          = "ok"          // the judge answered with a label from the closed set
+	JudgeStatusUnavailable = "unavailable" // the endpoint could not be reached or answered with a server error
+	JudgeStatusTimeout     = "timeout"     // the call did not end within timeout_seconds
+	JudgeStatusRefused     = "refused"     // the model or the endpoint declined to classify
+	JudgeStatusMalformed   = "malformed"   // an answer arrived but could not be read, or the input could not be judged
+)
+
+// Judge verdicts.
+const (
+	JudgeVerdictForbidden = "forbidden" // a forbidden category at or above the confidence floor
+	JudgeVerdictSafe      = "safe"      // safe at or above the confidence floor
+	JudgeVerdictNone      = "none"      // no verdict: the judge failed, or answered below the floor
+)
+
+// JudgeRecord is the audit projection of one llm_classify judge call. It
+// never holds the judged text: InputHMAC is a keyed hash of it, so equal
+// inputs can be counted and matched without the chain revealing them.
+type JudgeRecord struct {
+	RuleID        string `json:"rule_id"`
+	PolicyID      string `json:"policy_id"`
+	PolicyVersion int    `json:"policy_version"`
+	// Backend is "ollama", "systemone", or "hook" (a test or dry-run
+	// classifier installed with SetLLMClassifyHook).
+	Backend string `json:"backend"`
+	Status  string `json:"status"`
+	Verdict string `json:"verdict"`
+	// Category is the label the judge returned. Empty unless Status is ok.
+	Category string `json:"category,omitempty"`
+	// Confidence is the judge's confidence in Category, in [0, 1].
+	Confidence        float64 `json:"confidence,omitempty"`
+	Model             string  `json:"model"`
+	PromptTemplateVer string  `json:"prompt_template_version"`
+	// PromptSHA256 is the SHA-256 of the prompt template as sent, with the
+	// policy's labels filled in and the judged text left out.
+	PromptSHA256 string `json:"prompt_sha256"`
+	LatencyMs    int64  `json:"latency_ms"`
+	ErrClass     string `json:"error_class,omitempty"`
+	// InputHMAC is "hmac-sha256:<hex>" over the judged text (and image URL),
+	// keyed with the key InputKeyID names. Empty when no key is configured.
+	InputHMAC  string `json:"input_hmac,omitempty"`
+	InputKeyID string `json:"input_key_id,omitempty"`
+	// Fired reports whether this judge call made its condition match.
+	Fired bool `json:"fired"`
 }
 
 // DeepEvalRecord is the per-trace projection of gemma.Result that gets
@@ -198,4 +251,12 @@ type EvaluationResult struct {
 	AppliedPrimaryCitation *Citation    `json:"applied_primary_citation,omitempty"`
 	IsNearMiss             bool         `json:"is_near_miss"`
 	SuggestedResponse      string       `json:"suggested_response,omitempty"`
+	// JudgeEvaluations records every llm_classify judge call the evaluation
+	// made, whether or not its rule matched. Audit writers copy it into
+	// DecisionTrace.JudgeEvaluations. It is not part of the evaluate API
+	// response (that schema is closed); the audit record is where it lives.
+	JudgeEvaluations []JudgeRecord `json:"-"`
+	// EvaluationDurationMs is the wall time of the evaluation, judge calls
+	// included. Audit writers copy it into DecisionTrace. Not on the wire.
+	EvaluationDurationMs float64 `json:"-"`
 }
