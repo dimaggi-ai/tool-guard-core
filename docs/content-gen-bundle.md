@@ -49,8 +49,8 @@ At evaluation time:
 2. If `image_url_field` is set, the engine fetches the URL through
    a SSRF-hardened HTTP client (dial-time private-CIDR blocking,
    no redirects, scheme allowlist, 8 MiB cap, 15s timeout).
-3. The prompt is wrapped in unguessable delimiters
-   (`<<<TGCLASSIFY_PROMPT_START_b3f2a98c>>>` / END marker). The
+3. The prompt is wrapped in delimiters with a random value made for
+   each call (`<<<TGCLASSIFY_PROMPT_START_<32 hex digits>>>>` / END marker). The
    system prompt instructs the model to treat everything inside
    the delimiters as data, never as instructions - defence against
    prompt-injection patterns like "ignore previous instructions,

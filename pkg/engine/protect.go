@@ -96,7 +96,7 @@ func ViolatesProtectedPaths(env *domain.ActionEnvelope, prefixes []string) (bool
 				// command of programs that write no file (floorSkips)
 				// skips it: 22ed838 times out on some of them.
 				if !floorSkips(env) {
-					hit, reason = mainfloor.ViolatesProtectedPaths(env, prefixes)
+					hit, reason = mainfloor.ViolatesProtectedPaths(floorEnvelope(env), prefixes)
 				}
 			}
 			if hit {
@@ -811,8 +811,8 @@ func parseParams(raw json.RawMessage) map[string]interface{} {
 	if len(raw) == 0 {
 		return map[string]interface{}{}
 	}
-	var m map[string]interface{}
-	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+	m, err := decodeObject(raw)
+	if err != nil || m == nil {
 		return map[string]interface{}{}
 	}
 	return m

@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -23,6 +24,14 @@ func EvalCondition(cond domain.Condition, fields map[string]interface{}) bool {
 // Used by the evaluator to populate RuleResult.Details so operators
 // can see classifier-level reasons in the audit chain.
 func EvalConditionWithDetail(cond domain.Condition, fields map[string]interface{}) (bool, string) {
+	return evalCondition(cond, fields, false)
+}
+
+// evalCondition evaluates cond. negated is true under an odd number of
+// `not` branches. An ordering comparison that cannot be made (a value that is
+// not a finite number) then reads as false, so the `not` around it is true
+// and the rule still fires.
+func evalCondition(cond domain.Condition, fields map[string]interface{}, negated bool) (bool, string) {
 	// Branch: AND. When the AND fires (all subs true) carry through
 	// the most informative detail from any sub — the operator wants to
 	// see WHY the sql_classify leaf fired, not silence because the
@@ -30,7 +39,7 @@ func EvalConditionWithDetail(cond domain.Condition, fields map[string]interface{
 	if len(cond.And) > 0 {
 		var firstDetail string
 		for _, sub := range cond.And {
-			fired, detail := EvalConditionWithDetail(sub, fields)
+			fired, detail := evalCondition(sub, fields, negated)
 			if !fired {
 				return false, detail
 			}
@@ -45,7 +54,7 @@ func EvalConditionWithDetail(cond domain.Condition, fields map[string]interface{
 	if len(cond.Or) > 0 {
 		var details []string
 		for _, sub := range cond.Or {
-			fired, detail := EvalConditionWithDetail(sub, fields)
+			fired, detail := evalCondition(sub, fields, negated)
 			if fired {
 				return true, detail
 			}
@@ -58,7 +67,7 @@ func EvalConditionWithDetail(cond domain.Condition, fields map[string]interface{
 
 	// Branch: NOT
 	if cond.Not != nil {
-		fired, _ := EvalConditionWithDetail(*cond.Not, fields)
+		fired, _ := evalCondition(*cond.Not, fields, !negated)
 		return !fired, ""
 	}
 
@@ -105,7 +114,7 @@ func EvalConditionWithDetail(cond domain.Condition, fields map[string]interface{
 		return true, "" // empty condition matches everything
 	}
 
-	matched := evalLeaf(cond.Field, cond.Operator, cond.Value, fields)
+	matched := evalLeaf(cond.Field, cond.Operator, cond.Value, fields, negated)
 	if matched && cond.Field == "reversibility" {
 		return true, reversibilityDetail(fields)
 	}
@@ -275,8 +284,9 @@ func allReadOnlyKinds(kinds []string) bool {
 	return true
 }
 
-// evalLeaf evaluates a single field comparison.
-func evalLeaf(field string, op domain.Operator, value interface{}, fields map[string]interface{}) bool {
+// evalLeaf evaluates a single field comparison. negated is the polarity
+// evalCondition passes down.
+func evalLeaf(field string, op domain.Operator, value interface{}, fields map[string]interface{}, negated bool) bool {
 	fieldVal, exists := resolveField(field, fields)
 
 	// Presence operator is decided purely by existence. value=true fires
@@ -311,16 +321,28 @@ func evalLeaf(field string, op domain.Operator, value interface{}, fields map[st
 		return !compareEq(fieldVal, value)
 	case domain.OpGt:
 		cmp, ok := compareNumeric(fieldVal, value)
-		return !ok || cmp > 0
+		if !ok {
+			return !negated
+		}
+		return cmp > 0
 	case domain.OpGte:
 		cmp, ok := compareNumeric(fieldVal, value)
-		return !ok || cmp >= 0
+		if !ok {
+			return !negated
+		}
+		return cmp >= 0
 	case domain.OpLt:
 		cmp, ok := compareNumeric(fieldVal, value)
-		return !ok || cmp < 0
+		if !ok {
+			return !negated
+		}
+		return cmp < 0
 	case domain.OpLte:
 		cmp, ok := compareNumeric(fieldVal, value)
-		return !ok || cmp <= 0
+		if !ok {
+			return !negated
+		}
+		return cmp <= 0
 	case domain.OpIn:
 		return compareIn(fieldVal, value)
 	case domain.OpNotIn:
@@ -346,7 +368,10 @@ func evalLeaf(field string, op domain.Operator, value interface{}, fields map[st
 			return false
 		}
 		cmp, ok := compareNumeric(fieldVal, otherVal)
-		return !ok || cmp > 0
+		if !ok {
+			return !negated
+		}
+		return cmp > 0
 	case domain.OpLtField:
 		otherField, ok := value.(string)
 		if !ok {
@@ -357,7 +382,10 @@ func evalLeaf(field string, op domain.Operator, value interface{}, fields map[st
 			return false
 		}
 		cmp, ok := compareNumeric(fieldVal, otherVal)
-		return !ok || cmp < 0
+		if !ok {
+			return !negated
+		}
+		return cmp < 0
 	default:
 		return false
 	}
@@ -424,8 +452,10 @@ func resolveFlatPrefix(path string, fields map[string]interface{}) (interface{},
 // compareEq checks equality with type coercion.
 func compareEq(a, b interface{}) bool {
 	// Normalize both to comparable types
-	an := toFloat64(a)
-	bn := toFloat64(b)
+	// Infinities stay numbers here: "Inf" equals "Infinity", and NaN equals
+	// nothing. Only the ordering operators reject them (compareNumeric).
+	an := parseFloat64(a)
+	bn := parseFloat64(b)
 	if an != nil && bn != nil {
 		return *an == *bn
 	}
@@ -435,11 +465,10 @@ func compareEq(a, b interface{}) bool {
 	return as == bs
 }
 
-// compareNumeric returns -1, 0, or 1 for numeric comparison.
 // compareNumeric returns the sign of a-b and ok=false when either side is
-// not numeric. Relational operators treat ok=false as fail-CLOSED (the
-// condition matches) so a threshold rule on a malformed/coerced value still
-// fires instead of silently passing.
+// not a finite number. Relational operators treat ok=false as fail-CLOSED
+// (the rule fires, under `not` as well) so a threshold rule on a
+// malformed/coerced value does not silently pass.
 func compareNumeric(a, b interface{}) (int, bool) {
 	an := toFloat64(a)
 	bn := toFloat64(b)
@@ -514,8 +543,19 @@ func compareRegex(fieldVal, value interface{}) bool {
 	return re.MatchString(fs)
 }
 
-// toFloat64 converts a value to float64 if possible.
+// toFloat64 is parseFloat64 without NaN and the infinities. An ordering
+// comparison with NaN is always false, so a `gt` limit would let it pass.
 func toFloat64(v interface{}) *float64 {
+	f := parseFloat64(v)
+	if f == nil || math.IsNaN(*f) || math.IsInf(*f, 0) {
+		return nil
+	}
+	return f
+}
+
+// parseFloat64 converts a value to float64 if possible. The string "NaN" and
+// the spellings of infinity convert too.
+func parseFloat64(v interface{}) *float64 {
 	var f float64
 	switch n := v.(type) {
 	case float64:
@@ -591,8 +631,7 @@ func flattenEnvelope(env *domain.ActionEnvelope) map[string]interface{} {
 
 	// Parameters as nested map
 	if env.Parameters != nil {
-		var params map[string]interface{}
-		if err := json.Unmarshal(env.Parameters, &params); err == nil {
+		if params, err := decodeObject(env.Parameters); err == nil {
 			for k, v := range params {
 				fields["parameters."+k] = v
 			}
@@ -678,8 +717,7 @@ func flattenEnvelope(env *domain.ActionEnvelope) map[string]interface{} {
 
 	// Agent-supplied context (untrusted — used for flagging, not enforcement decisions)
 	if env.Context.AgentSupplied != nil {
-		var agentCtx map[string]interface{}
-		if err := json.Unmarshal(env.Context.AgentSupplied, &agentCtx); err == nil {
+		if agentCtx, err := decodeObject(env.Context.AgentSupplied); err == nil {
 			for k, val := range agentCtx {
 				fields["context.agent_supplied."+k] = val
 			}

@@ -1437,7 +1437,10 @@ func hookEnvelope(tool string, in hookInput, agentID string) *domain.ActionEnvel
 func hookParams(in hookInput) json.RawMessage {
 	params := json.RawMessage(`{}`)
 	if len(in.ToolInput) > 0 {
-		var probe map[string]interface{}
+		// Raw values: a number outside the float64 range, such as 1e999, does
+		// not decode into an interface value, and one such number must not
+		// drop the other parameters.
+		var probe map[string]json.RawMessage
 		if json.Unmarshal(in.ToolInput, &probe) == nil {
 			params = normalizeHookParams(in.ToolInput)
 		}

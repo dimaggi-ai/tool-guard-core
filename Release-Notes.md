@@ -259,6 +259,14 @@ run and the release binding did.
 
 ### Selected fixes
 
+- A numeric limit on a parameter now fires when the value is `NaN`, infinite
+  or not a number, also when the comparison is under `not`. Before, the string
+  `"NaN"` passed a `gt` limit.
+- A tool call with a JSON number such as `1e999`, which does not fit a float64,
+  no longer hides its other parameters from the policy rules and the
+  protected-path check.
+- The Ollama classifier marks the judged text with a new random value for each
+  call, so whoever wrote the text cannot know the closing marker.
 - `http_classify` no longer copies the raw URL into rule details when it
   fails closed on a URL it cannot parse. It reports the length of the URL.
   Records written by earlier versions keep the URL, which can carry a

@@ -185,9 +185,11 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   command that the policy allows.
 - The hook conformance corpus includes real-install captures from Claude Code
   2.1.325 (`Bash`, `Read`, `Write`) and Antigravity CLI 1.5.9 (`read_file`,
-  `run_command`, `write_file`), and from Claude Code 2.1.337 (`Bash`, `Write`),
+  `run_command`, `write_file`), from Claude Code 2.1.337 (`Bash`, `Write`),
   Codex CLI 0.169.0 (`Bash`, `apply_patch`) and Antigravity CLI 1.5.25
-  (`run_command`, `write_file`).
+  (`run_command`, `write_file`), and from Claude Code 2.1.353 (`Bash`,
+  `Write`), Codex CLI 0.179.0 (`Bash`, `apply_patch`) and Antigravity CLI
+  1.6.1 (`run_command`, `write_file`).
 - `tg hook` accepts a `command` array of strings for `apply_patch` with the
   example wrapper's fail-closed flags. Null or non-string array elements
   remain malformed input.
@@ -848,6 +850,26 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A rule that compares a parameter with `gt`, `gte`, `lt`, `lte`, `gt_field` or
+  `lt_field` now fires when the value is `NaN`, infinite or outside the float64
+  range. Before, the string `"NaN"` was read as a number that is neither above
+  nor below any limit, so a `gt` limit on a parameter such as
+  `parameters.score` did not fire. The rule also fires when the comparison is
+  under `not`. Before, text that is not a number, such as `"abc"`, did not
+  fire a rule with the comparison under `not`. The built-in `amount` field
+  still reads such a value as 1e18, so an upper limit on it fires and a lower
+  limit does not.
+- A tool call with a JSON number outside the float64 range, such as `1e999`,
+  no longer hides its other parameters. Before, `tg hook`, the policy rules and
+  the protected-path check read such a call as a call without parameters, so a
+  rule on any other parameter did not fire. A rule that fires because a
+  parameter is missing used to fire on such a call. It now fires only when the
+  parameter is missing from the call.
+- `llm_classify` with the Ollama backend puts a new random value in the
+  markers around the judged text for each call. Before, the markers were a
+  fixed string in the public source, so the judged text could contain the
+  closing marker. The audit record names the new prompt `ollama-routing-v2`.
+  A classifier confidence that is not finite is read as `ambiguous`.
 - The harness verifier counts a hook call for a stage only when the tool input
   names the stage's file. Before, it searched the whole hook payload, and
   Antigravity CLI sends the user's prompt in that payload. A write to another
