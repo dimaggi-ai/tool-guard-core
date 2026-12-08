@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -463,6 +464,11 @@ func toFloat64(v interface{}) *float64 {
 			return nil
 		}
 	default:
+		return nil
+	}
+	// Reject NaN and +/-Inf so numeric comparisons fail closed (!ok -> rule fires)
+	// rather than silently evaluating NaN > cap as false.
+	if math.IsNaN(f) || math.IsInf(f, 0) {
 		return nil
 	}
 	return &f
