@@ -819,5 +819,102 @@ func recursiveShellReachesDenied(cmd string, prefixes, dirs []string) bool {
 			}
 		}
 	}
-	return false
+	return recursiveDirWordReachesDenied(cmd, prefixes, dirs)
+}
+
+// recursiveDirWordReachesDenied is the recursive rule for the words ".", ".."
+// and "/", which shellPathsMentioned skips: `grep -rn foo .` run in the home
+// directory reads ~/.ssh. These words are common in commands that read
+// nothing (`git add .`, `echo /`), so the rule is narrower than the one for
+// other words. The word must stand in the same simple command as a recursive
+// marker, and "." and ".." are read under the directory that command runs in:
+// the working directory, changed by each earlier `cd DIR`. After a cd whose
+// operand the check cannot read, it judges no "." or ".." word.
+func recursiveDirWordReachesDenied(cmd string, prefixes, dirs []string) bool {
+	toks := tokenizeShellZsh(cmd)
+	cur := dirs
+	var words []shellToken
+	judge := func() bool {
+		defer func() { words = words[:0] }()
+		if len(words) == 0 {
+			return false
+		}
+		if first := words[0]; first.kind == tokWord && !first.unresolved && (first.value == "cd" || first.value == "pushd") {
+			switch {
+			case len(words) == 1:
+				cur = []string{"~"}
+			case len(words) == 2 && !words[1].unresolved && words[1].value != "-":
+				cur = []string{words[1].value}
+			default:
+				cur = nil
+			}
+			var next []string
+			for _, d := range cur {
+				for _, base := range dirs {
+					next = append(next, canonicalCandidatesBase(base, d)...)
+				}
+			}
+			cur = next
+			return false
+		}
+		// rm walks a tree to delete it and reads no file into the context;
+		// the irreversible rules judge `rm -rf /`.
+		if first := words[0]; !first.unresolved && (first.value == "rm" || strings.HasSuffix(first.value, "/rm")) {
+			return false
+		}
+		var b strings.Builder
+		b.WriteString(" ")
+		for _, w := range words {
+			b.WriteString(w.value)
+			b.WriteString(" ")
+		}
+		padded := b.String()
+		marked := false
+		for _, m := range recursiveShellMarkers {
+			if strings.Contains(padded, m) {
+				marked = true
+				break
+			}
+		}
+		if !marked {
+			return false
+		}
+		for _, w := range words[1:] {
+			if w.unresolved {
+				continue
+			}
+			v := strings.TrimSpace(w.value)
+			var base []string
+			switch v {
+			case "/":
+				base = []string{"/"}
+			case ".", "..":
+				base = cur
+			default:
+				continue
+			}
+			for _, d := range base {
+				for _, c := range canonicalCandidatesBase(d, v) {
+					for _, pref := range prefixes {
+						if c != "" && matchProtected(pref, c) {
+							return true
+						}
+					}
+				}
+			}
+		}
+		return false
+	}
+	for _, t := range toks {
+		if t.kind == tokSep {
+			if judge() {
+				return true
+			}
+			continue
+		}
+		if t.kind == tokWord {
+			words = append(words, t)
+		}
+	}
+	return judge()
 }

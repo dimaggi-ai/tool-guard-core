@@ -107,6 +107,48 @@ func TestReadClassify_RecursiveShellReachesDeniedPrefix(t *testing.T) {
 	}
 }
 
+// A recursive command that names the denied subtree's parent as ".", ".."
+// or "/" reaches it as well: `grep -rn foo .` in the home directory read
+// ~/.ssh and was allowed. The words count only in the simple command that
+// walks, and "." is read under the directory each `cd` leaves.
+func TestReadClassify_RecursiveDirWords(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	keys := filepath.Join(repo, "keys")
+	sub := filepath.Join(repo, "sub")
+	for _, d := range []string{keys, sub} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	denied := &domain.ReadClassify{Require: domain.ReadRequire{DeniedPathPrefixes: []string{keys}}}
+
+	cases := []struct {
+		cwd, command string
+		want         bool
+	}{
+		{repo, "grep -rn SECRET .", true},
+		{sub, "grep -rn SECRET ..", true},
+		{sub, "find / -name id_ed25519", true},
+		{sub, "cd " + repo + " && grep -rn SECRET .", true},
+		{sub, "cd .. && du -sh .", true},
+		{sub, "grep -rn SECRET .", false},
+		{repo, "cd sub && grep -rn SECRET .", false},
+		{repo, "git add . && git commit -m x", false},
+		{repo, "rm -rf build; echo .", false},
+		{repo, "rm -rf build; echo /", false},
+		{repo, "rm -rf .", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.command, func(t *testing.T) {
+			fired, reason := evalReadTool(t, "Bash", "shell", denied, map[string]interface{}{"command": tc.command}, tc.cwd)
+			if fired != tc.want {
+				t.Fatalf("cwd %s: fired=%v want=%v reason=%q", tc.cwd, fired, tc.want, reason)
+			}
+		})
+	}
+}
+
 // Findings A2 and E1 (MAJOR in both reviews): a reader named by another
 // runtime is not in the table, was regrouped into `shell`, and a shell-shaped
 // call with no command parameter was judged by nothing at all.

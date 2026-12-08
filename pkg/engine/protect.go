@@ -1719,6 +1719,14 @@ func shellTokensTouchProtected(toks []shellToken, prefixes []string, depth int, 
 				}
 			}
 		}
+		// `ln -s TARGET` with no other operand makes the link in the working
+		// directory, under the base name of TARGET: run in ~/.claude,
+		// `ln -sf /tmp/settings.json` replaces settings.json. The directory
+		// is read as a last operand "." and rebased below like the others.
+		if prog == "ln" && lnOperandCount(words[1:]) == 1 {
+			words = append(words[:len(words):len(words)], shellToken{kind: tokWord, value: ".", raw: ".", marked: "."})
+			vals = wordValues(words)
+		}
 		if base != "" {
 			rebased := make([]shellToken, len(words))
 			rebased[0] = words[0]
@@ -2172,6 +2180,35 @@ func homeVarWord(w shellToken) (value string, ok bool) {
 		return "", false
 	}
 	return value, true
+}
+
+// lnOperandCount counts the operands of an ln command: the words that are not
+// options, and every word after "--". A word after -t or -S (and their long
+// forms) is the option's value, and a -t value names the directory, so the
+// count is then not 1.
+func lnOperandCount(args []shellToken) int {
+	n := 0
+	afterDashDash := false
+	for i := 0; i < len(args); i++ {
+		v := args[i].value
+		if !afterDashDash && v == "--" {
+			afterDashDash = true
+			continue
+		}
+		if !afterDashDash && strings.HasPrefix(v, "-") && v != "-" {
+			switch {
+			case v == "-t" || v == "--target-directory":
+				return -1
+			case strings.HasPrefix(v, "--target-directory=") || (!strings.HasPrefix(v, "--") && strings.ContainsRune(v, 't')):
+				return -1
+			case v == "-S" || v == "--suffix":
+				i++
+			}
+			continue
+		}
+		n++
+	}
+	return n
 }
 
 // intoDirectoryProgs write a file named after a source operand when another

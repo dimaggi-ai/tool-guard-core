@@ -220,7 +220,11 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `Grep`/`Glob`/`ls` rooted at a parent, and a recursive shell command
   (`grep -r`, `find -exec`, `tar`, `rsync`) that names the parent, read the
   denied subtree without ever naming it. The same rule applies on the operator
-  floor below.
+  floor below. It also reads the parent written as `.`, `..` or `/`, as in
+  `grep -rn foo .` run in the home directory, which reads `~/.ssh`. Such a
+  word counts only in the command that walks, and `.` is read under the
+  directory that each earlier `cd` leaves, so `cd repo && grep -rn foo .` and
+  `git add .` are not denied.
 - `read_classify.require.shell_allowed_path_prefixes`: the confinement rule for
   a shell call. It reads the path-shaped words the command names, resolves
   relative ones against the reported cwd and any `workdir` the call carries, and
@@ -504,7 +508,11 @@ They reported the same set independently. Each fix carries a test.
   - a `~`, `$HOME` or bare `cd` after `HOME` is set with `printf -v` or
     `read`. The hook reads such a home as any directory;
   - a name in a collating element or a class of a bracket pattern, such as
-    `[[.k.]]`, `[[=k=]]` or `[[:alpha:]]`.
+    `[[.k.]]`, `[[=k=]]` or `[[:alpha:]]`;
+  - `ln -s TARGET` with no other operand, run in the directory of a
+    protected file, such as `ln -sf /tmp/settings.json` in `~/.claude`. The
+    link takes the base name of `TARGET` in the working directory, so the
+    hook reads the command as `ln -s TARGET .`. 22ed838 and 0.8.1 allowed it.
 - After a directory change the hook cannot resolve, a relative word whose
   last part can be the protected file name is denied, and so is a relative
   path with `..`. Such a change is a `cd`, `pushd`, `popd` or `chdir` to a

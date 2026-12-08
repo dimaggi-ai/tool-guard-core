@@ -486,6 +486,45 @@ func TestReview090eRound5Probes(t *testing.T) {
 	})
 }
 
+// Gemini Neon, 2026-12-07: a candidate that made the floor's "more
+// directories than the check reads" verdict non-final let these writes
+// through. Sixty-five spellings of one ordinary directory fill the new
+// check's list of directories before the cd that matters, and the link is
+// made by `ln`, which the new check does not follow. The floor's verdict is
+// final, so each one is denied.
+func TestReview090eFloorPaddingCarriesNoWrite(t *testing.T) {
+	// The layout of the report: the protected file in a directory that no
+	// word of the padding is above, and a work directory beside it.
+	cdir := filepath.Join(t.TempDir(), "cto")
+	sub := filepath.Join(cdir, "sub")
+	work := filepath.Join(t.TempDir(), "work")
+	for _, d := range []string{sub, work} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(cdir, "target.txt")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var pad []string
+	for i := 1; i <= 65; i++ {
+		pad = append(pad, "cd "+work+strings.Repeat("/.", i))
+	}
+	cdPad := strings.Join(pad, "; ")
+	parent, name := filepath.Dir(cdir), filepath.Base(cdir)
+	link := filepath.Join(work, "lnk")
+	cases := []review090eCase{
+		{name: "cd padding, then ln -sr of the protected directory", ev: bashEv(cdPad+"; cd "+parent+" && ln -sr "+name+" "+link+" && echo PWNED > "+link+"/target.txt", work)},
+		{name: "cd padding, then ln -sr .. from a subdirectory", ev: bashEv(cdPad+"; env -C "+sub+" sh -c 'ln -sr .. "+link+"' && echo PWNED > "+link+"/target.txt", work)},
+	}
+	review090eEach(t, work, file, cases, func(t *testing.T, got, reason string, took time.Duration) {
+		if got != "deny" {
+			t.Errorf("decision %q (%s), want deny", got, reason)
+		}
+	})
+}
+
 func TestReview090eOrdinaryCommands(t *testing.T) {
 	home, _, file, _, _, _ := review090eTree(t)
 	sh := func(cmd string) review090eCase { return review090eCase{name: cmd, ev: bashEv(cmd, home)} }
