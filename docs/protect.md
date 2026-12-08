@@ -124,6 +124,40 @@ after installation, it removes only its managed command and preserves those
 later user changes. If the managed marker is missing, rollback refuses to
 alter the file.
 
+## How the path floor reads a shell command
+
+A protected path blocks a write that reaches it. The floor follows the parts of a
+command a shell would treat as a target: redirections, copy and move operands,
+`tee`, `install`, `sed -i`, and a name the command itself assigned to a literal
+path. What it cannot read, it refuses, so an unusual command is a denial rather
+than a pass. Three reading rules are worth knowing, because they decide what
+looks like a path:
+
+- **A bracket expression matches one character**, and also its own text, because
+  a pattern that matches no file stays literal in the shell. So
+  `echo x > ~/.claude/settin[a]gs.json` and `echo x > ~/.claude/settings.jso[n`
+  are denied, and a quoted regular expression such as `rg '[a-z-]+:$' notes.md`
+  is not a file-name pattern and is not. A collating element, a POSIX class like
+  `[[:alpha:]]`, a zsh `#` after a bracket, and an expansion inside a bracket are
+  read wide instead, which can interrupt a command that reaches nothing.
+- **A `#` starts a comment only after a space, a tab, a newline, or at the start
+  of the command**, which is narrower than the tokenizer's own word starts. A
+  comment that names a protected path still counts: a check that follows quoting
+  closely enough to know a `#` is a comment is a check a quoting bug can blind.
+- **An assigned name is resolved only for a plain leading `NAME=literal`**, and
+  the reading is dropped when the command assigns `IFS` or another special name,
+  runs text with `eval` or `source`, or holds a substitution, a here-document or
+  an unbalanced quote. A write through such a name is judged unresolved and
+  refused.
+
+Two interruptions remain measured and accepted. `tr '[:alpha:]' '[:digit:]' < f`
+and a pattern that holds quotes inside a bracket, such as
+`rg -o "model[\"']?[:=] ?[\"']?gpt-[a-z0-9.-]+" review.log`, are read as
+file-name patterns, because the text of a word is read without tracking quotes —
+the same reading that catches a path written inside a string another program
+executes. And a command with more directories than the check reads is denied
+(`a command too large to check`), which is a fixed budget, not a judgment.
+
 ## Read mediation
 
 An agent CLI's "path is outside allowed working directories" prompt is a
