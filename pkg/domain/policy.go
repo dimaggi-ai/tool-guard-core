@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"encoding/json"
 	"time"
 )
 
@@ -97,6 +98,13 @@ type Policy struct {
 
 	// Rules are the individual evaluation rules
 	Rules []Rule `json:"rules"`
+
+	// DeepEvaluation stays in the Go domain model for compatibility with the
+	// DIMAGGI enterprise evaluator, which reads this shape from its own policy
+	// store. Core does not evaluate it, and the strict policy loader keeps
+	// rejecting the deep_evaluation field in public policy files: a new Core
+	// policy expresses the same intent with an llm_classify rule condition.
+	DeepEvaluation *DeepEvalConfig `json:"deep_evaluation,omitempty"`
 
 	// Compliance maps this policy to framework control IDs (e.g.
 	// {"eu_ai_act": ["art_12", "art_14"]}). The mapping is stored
@@ -404,10 +412,11 @@ type ShellClassify struct {
 type CommandClassify struct {
 	// Field resolves to a free-text shell command string.
 	Field string `json:"field"`
-	// Profile is "gh_read", "coding_agent_deny" or "coding_agent_ask". The two
-	// coding_agent profiles read one shell command the same way and match when
-	// its guard decision is deny, or ask. Unknown profiles match at evaluation
-	// time.
+	// Profile is "gh_read", "coding_agent_deny", "coding_agent_ask" or
+	// "env_egress". The two coding_agent profiles read one shell command the
+	// same way and match when its guard decision is deny, or ask. env_egress
+	// matches a command that sends environment variables to a network client.
+	// Unknown profiles match at evaluation time.
 	Profile string `json:"profile"`
 }
 
@@ -670,4 +679,38 @@ type SecretClassify struct {
 	Classes      []string `json:"classes"`
 	MaxBytes     int      `json:"max_bytes,omitempty"`
 	ExcludeRules []string `json:"exclude_rules,omitempty"`
+}
+
+// DeepEvalConfig is the shape the DIMAGGI enterprise hybrid evaluator consumes.
+// Core never executes it; public policies use LLMClassify instead. It stays
+// exported because the commercial product aliases this exact type
+// (internal/domain/policy.go) and unmarshals it from its own policy store
+// (internal/store/postgres/policies.go, internal/engine/hybrid.go), so removing
+// it stops that build. pkg/domain/enterprise_surface_test.go pins that surface.
+type DeepEvalConfig struct {
+	Model               string  `json:"model" yaml:"model"`
+	ContextFile         string  `json:"context_file,omitempty" yaml:"context"`
+	ConfidenceThreshold float64 `json:"confidence_threshold,omitempty" yaml:"confidence_threshold"`
+	ResponseFormat      string  `json:"response_format,omitempty" yaml:"response_format"`
+	FailMode            string  `json:"fail_mode,omitempty" yaml:"fail_mode"`
+}
+
+// UnmarshalJSON accepts both the JSON name context_file and the context alias
+// the enterprise YAML-to-JSON compatibility loader produces. context_file wins
+// when both are present.
+func (d *DeepEvalConfig) UnmarshalJSON(b []byte) error {
+	type alias DeepEvalConfig
+	aux := &struct {
+		Context string `json:"context"`
+		*alias
+	}{
+		alias: (*alias)(d),
+	}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	if aux.Context != "" && d.ContextFile == "" {
+		d.ContextFile = aux.Context
+	}
+	return nil
 }
