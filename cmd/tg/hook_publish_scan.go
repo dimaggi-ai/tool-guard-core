@@ -64,7 +64,6 @@ const (
 	publishScanOutCap      = 4 << 20   // bytes read from one git command
 	publishScanMaxFindings = 20
 	publishScanMaxCommits  = 50
-	publishScanBinaryProbe = 8 << 10 // a NUL in these first bytes marks a binary file
 )
 
 // publishScanVerdict is the value of parameters.publish_scan.
@@ -300,7 +299,7 @@ func (s *publishScanner) step(base string, st engine.PublishStep) {
 			specs = []string{":/"}
 		}
 		if !st.Update {
-			s.untracked(repo, dir, specs)
+			s.untracked(repo, dir, specs, st.Force)
 		}
 		s.tracked(repo, dir, specs)
 	case "git-commit":
@@ -384,9 +383,14 @@ func (s *publishScanner) repo(dir string) *publishRepo {
 }
 
 // untracked scans the files `git add` would add that git does not track:
-// every file under the pathspecs that is not ignored, in full.
-func (s *publishScanner) untracked(repo *publishRepo, dir string, specs []string) {
-	out, err := s.git(dir, append([]string{"ls-files", "-z", "--others", "--exclude-standard", "--full-name", "--"}, specs...)...)
+// every file under the pathspecs that is not ignored, in full. With force
+// (git add -f) the ignored files are added and scanned too.
+func (s *publishScanner) untracked(repo *publishRepo, dir string, specs []string, force bool) {
+	args := []string{"ls-files", "-z", "--others", "--full-name"}
+	if !force {
+		args = append(args, "--exclude-standard")
+	}
+	out, err := s.git(dir, append(append(args, "--"), specs...)...)
 	if err != nil {
 		s.gitFailed(err)
 		return
@@ -400,7 +404,7 @@ func (s *publishScanner) untracked(repo *publishRepo, dir string, specs []string
 			continue
 		}
 		s.seenFile[abs] = true
-		if _, skip := engine.ScanPublishFile(rel, ""); skip {
+		if engine.PublishSkip(rel, nil) {
 			continue
 		}
 		s.scanWholeFile(rel, abs)
@@ -428,9 +432,12 @@ func (s *publishScanner) tracked(repo *publishRepo, dir string, specs []string) 
 			continue
 		}
 		mode, sha, stage := f[0], f[1], f[2]
-		if mode == "120000" || mode == "160000" {
-			continue // a symlink or a submodule
+		if mode == "160000" {
+			continue // a submodule
 		}
+		// A symlink in the index is scanned like a file: when the work
+		// tree holds a regular file at its path, git add stages that file.
+		// When it is still a symlink, hashFile skips it.
 		if stage != "0" {
 			s.incomplete("a file with a merge conflict is not scanned")
 			continue
@@ -439,36 +446,53 @@ func (s *publishScanner) tracked(repo *publishRepo, dir string, specs []string) 
 		if s.seenFile[abs] {
 			continue
 		}
-		if _, skip := engine.ScanPublishFile(rel, ""); skip {
+		if engine.PublishSkip(rel, nil) {
 			continue
 		}
 		head, sum, ok := s.hashFile(abs, repo.format)
-		if !ok || sum == sha || bytes.IndexByte(head, 0) >= 0 {
-			continue // missing, not a regular file, unchanged or binary
+		if !ok || sum == sha {
+			continue // missing, not a regular file, or unchanged
 		}
 		s.seenFile[abs] = true
-		blob, err := s.git(dir, "cat-file", "blob", sha)
+		if engine.PublishSkip(rel, head) {
+			continue // a binary file with an image, font or program name
+		}
+		blob, _, err := s.readBlob(dir, sha)
 		if err != nil {
 			s.gitFailed(err)
 			continue
 		}
-		data, truncated, ok := readFileCapped(abs)
-		if !ok {
+		data, truncated, res := s.readFile(abs, false)
+		if res != readOK {
+			s.incomplete("a file could not be read")
 			continue
 		}
-		s.scanLines(rel, addedLines(blob, data), truncated)
+		s.scanLines(rel, addedLines(blob, data), truncated, head)
 	}
+}
+
+// readBlob returns the first publishScanFileCap bytes of the blob sha.
+// truncated is true when the blob is longer.
+func (s *publishScanner) readBlob(dir, sha string) (data []byte, truncated bool, err error) {
+	out, err := s.gitOut(dir, publishScanFileCap+1, "cat-file", "blob", sha)
+	switch {
+	case errors.Is(err, errPublishOutputCapped):
+		return out[:min(len(out), publishScanFileCap)], true, nil
+	case err != nil:
+		return nil, false, err
+	}
+	return out, false, nil
 }
 
 // staged scans the lines `git commit` would add: the staged changes.
 func (s *publishScanner) staged(dir string) {
-	out, err := s.git(dir, "diff", "--cached", "-U0", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color",
+	out, err := s.git(dir, "diff", "--cached", "-U0", "--full-index", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color",
 		"--no-relative", "--src-prefix=a/", "--dst-prefix=b/")
 	if err != nil {
 		s.gitFailed(err)
 		return
 	}
-	s.scanDiff(out)
+	s.scanDiff(dir, out)
 }
 
 // pushed scans the lines added by the commits `git push` would send: the
@@ -513,13 +537,13 @@ func (s *publishScanner) pushed(dir string, revs []string) {
 		return
 	}
 	out, err := s.git(dir, append(append([]string{"log", "-p", "-n", strconv.Itoa(publishScanMaxCommits), "-U0",
-		"--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--no-relative",
+		"--full-index", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--no-relative",
 		"--src-prefix=a/", "--dst-prefix=b/", "--format=commit %H"}, set...), "--")...)
 	if err != nil {
 		s.gitFailed(err)
 		return
 	}
-	s.scanDiff(out)
+	s.scanDiff(dir, out)
 }
 
 // scanNamedFile scans a file a gh command uploads, or the message file of
@@ -540,47 +564,89 @@ func (s *publishScanner) scanNamedFile(dir, name string) {
 	}
 	s.seenFile[abs] = true
 	display := filepath.ToSlash(filepath.Clean(name))
-	if _, skip := engine.ScanPublishFile(display, ""); skip {
+	if engine.PublishSkip(display, nil) {
 		return
 	}
 	s.checked = true
-	s.scanWholeFile(display, abs)
+	// gh reads the file a symlink points to, so the link is followed.
+	data, truncated, res := s.readFile(abs, true)
+	switch res {
+	case readOK:
+		s.scanLines(display, splitLines(data), truncated, data)
+	case readMissing:
+		// The command fails on a missing file.
+	case readNotRegular:
+		s.incomplete("a file the command names is not a regular file")
+	default:
+		s.incomplete("a file the command names could not be read")
+	}
 }
 
-// scanWholeFile scans the regular, non-binary file abs in full.
+// scanWholeFile scans the file abs that git add would add, in full. A
+// symlink is not followed: git adds the link, not the file it points to.
 func (s *publishScanner) scanWholeFile(display, abs string) {
-	data, truncated, ok := readFileCapped(abs)
-	if !ok {
-		return
+	data, truncated, res := s.readFile(abs, false)
+	switch res {
+	case readOK:
+		s.scanLines(display, splitLines(data), truncated, data)
+	case readFailed, readChanged:
+		s.incomplete("a file could not be read")
 	}
-	probe := data
-	if len(probe) > publishScanBinaryProbe {
-		probe = probe[:publishScanBinaryProbe]
-	}
-	if bytes.IndexByte(probe, 0) >= 0 {
-		return
-	}
-	s.scanLines(display, splitLines(data), truncated)
 }
 
 // scanDiff scans the added lines of git diff or git log -p output, file by
-// file, so a finding names its file and the path allowlist applies.
-func (s *publishScanner) scanDiff(out []byte) {
-	files, order := parseAddedDiffLines(out)
+// file, so a finding names its file and the path allowlist applies. A file
+// git printed as binary is read from its blob and scanned in full.
+func (s *publishScanner) scanDiff(dir string, out []byte) {
+	files, order, binaries, bad := parseAddedDiffLines(out)
+	if bad {
+		s.incomplete("git printed a binary file line the scan cannot read")
+	}
 	for _, name := range order {
 		if s.ctx.Err() != nil {
 			return
 		}
-		if _, skip := engine.ScanPublishFile(name, ""); skip {
+		if engine.PublishSkip(name, nil) {
 			continue
 		}
-		s.scanLines(name, files[name], false)
+		s.scanLines(name, files[name], false, linesHead(files[name]))
+	}
+	seen := map[string]bool{}
+	for _, b := range binaries {
+		if s.ctx.Err() != nil {
+			return
+		}
+		if seen[b.blob] || engine.PublishSkip(b.name, nil) {
+			continue
+		}
+		seen[b.blob] = true
+		data, truncated, err := s.readBlob(dir, b.blob)
+		if err != nil {
+			s.gitFailed(err)
+			continue
+		}
+		s.scanLines(b.name, splitLines(data), truncated, data)
 	}
 }
 
-// scanLines scans the lines of one file within the caps.
-func (s *publishScanner) scanLines(display string, lines []string, truncated bool) {
-	if len(lines) == 0 {
+// linesHead returns the first engine.PublishBinaryProbe bytes of lines
+// joined by newlines.
+func linesHead(lines []string) []byte {
+	var head []byte
+	for _, l := range lines {
+		if len(head) >= engine.PublishBinaryProbe {
+			break
+		}
+		head = append(append(head, l...), '\n')
+	}
+	return head
+}
+
+// scanLines scans the lines of one file within the caps. head is the start
+// of the file's content: a binary file with an image, font or program name
+// is skipped (engine.PublishSkip).
+func (s *publishScanner) scanLines(display string, lines []string, truncated bool, head []byte) {
+	if len(lines) == 0 || engine.PublishSkip(display, head) {
 		return
 	}
 	if s.files >= publishScanMaxFiles {
@@ -630,16 +696,59 @@ func (s *publishScanner) gitFailed(err error) {
 	}
 }
 
+// readResult is the outcome of reading a file of the scan.
+type readResult int
+
+const (
+	readOK readResult = iota
+	readMissing
+	readNotRegular // a directory, symlink (when not followed), FIFO or device
+	readChanged    // the file changed while it was read
+	readFailed
+)
+
+// openRegular opens abs for reading when it is a regular file. follow
+// follows a symlink. The file is opened without blocking (a FIFO swapped in
+// after the first check does not hang the hook) and checked again after it
+// is open, so what is read is the file that was checked.
+func openRegular(abs string, follow bool) (*os.File, os.FileInfo, readResult) {
+	stat := os.Lstat
+	if follow {
+		stat = os.Stat
+	}
+	fi, err := stat(abs)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil, nil, readMissing
+	case err != nil:
+		return nil, nil, readFailed
+	case !fi.Mode().IsRegular():
+		return nil, nil, readNotRegular
+	}
+	f, err := os.OpenFile(abs, os.O_RDONLY|publishOpenFlags, 0)
+	if err != nil {
+		return nil, nil, readFailed
+	}
+	open, err := f.Stat()
+	if err != nil || !open.Mode().IsRegular() || !os.SameFile(fi, open) {
+		f.Close()
+		return nil, nil, readChanged
+	}
+	return f, open, readOK
+}
+
 // hashFile returns the first bytes of the regular file abs and its git blob
 // hash in the object format of the repository. ok is false for a missing
-// file or one that is not regular.
+// file or one that is not regular; a file that changes while it is read is
+// noted as incomplete.
 func (s *publishScanner) hashFile(abs, format string) (head []byte, sum string, ok bool) {
-	fi, err := os.Lstat(abs)
-	if err != nil || !fi.Mode().IsRegular() {
+	f, fi, res := openRegular(abs, false)
+	switch res {
+	case readOK:
+	case readChanged, readFailed:
+		s.incomplete("a file could not be read")
 		return nil, "", false
-	}
-	f, err := os.Open(abs)
-	if err != nil {
+	default:
 		return nil, "", false
 	}
 	defer f.Close()
@@ -658,8 +767,8 @@ func (s *publishScanner) hashFile(abs, format string) (head []byte, sum string, 
 		}
 		k, rerr := f.Read(buf)
 		if k > 0 {
-			if len(head) < publishScanBinaryProbe {
-				head = append(head, buf[:min(k, publishScanBinaryProbe-len(head))]...)
+			if len(head) < engine.PublishBinaryProbe {
+				head = append(head, buf[:min(k, engine.PublishBinaryProbe-len(head))]...)
 			}
 			h.Write(buf[:k])
 			n += int64(k)
@@ -668,35 +777,33 @@ func (s *publishScanner) hashFile(abs, format string) (head []byte, sum string, 
 			break
 		}
 		if rerr != nil {
+			s.incomplete("a file could not be read")
 			return nil, "", false
 		}
 	}
 	if n != fi.Size() {
-		return nil, "", false // the file changed while it was read
+		s.incomplete("a file changed while the scan read it")
+		return nil, "", false
 	}
 	return head, hex.EncodeToString(h.Sum(nil)), true
 }
 
-// readFileCapped reads at most publishScanFileCap bytes of the regular file
-// abs. truncated is true when the file is longer.
-func readFileCapped(abs string) (data []byte, truncated, ok bool) {
-	fi, err := os.Lstat(abs)
-	if err != nil || !fi.Mode().IsRegular() {
-		return nil, false, false
-	}
-	f, err := os.Open(abs)
-	if err != nil {
-		return nil, false, false
+// readFile reads at most publishScanFileCap bytes of the regular file abs.
+// truncated is true when the file is longer.
+func (s *publishScanner) readFile(abs string, follow bool) (data []byte, truncated bool, res readResult) {
+	f, _, res := openRegular(abs, follow)
+	if res != readOK {
+		return nil, false, res
 	}
 	defer f.Close()
-	data, err = io.ReadAll(io.LimitReader(f, publishScanFileCap+1))
+	data, err := io.ReadAll(io.LimitReader(f, publishScanFileCap+1))
 	if err != nil {
-		return nil, false, false
+		return nil, false, readFailed
 	}
 	if len(data) > publishScanFileCap {
-		return data[:publishScanFileCap], true, true
+		return data[:publishScanFileCap], true, readOK
 	}
-	return data, false, true
+	return data, false, readOK
 }
 
 // addedLines returns the lines of now that old does not have, counting
@@ -740,10 +847,15 @@ func splitNUL(b []byte) []string {
 // names in the order they first appear. The hunk headers give the number of
 // lines in each hunk, so a content line that starts with "+++" or "diff"
 // is read as content.
-func parseAddedDiffLines(out []byte) (map[string][]string, []string) {
-	files := map[string][]string{}
-	var order []string
-	cur := ""
+//
+// git prints "Binary files A and B differ" instead of the lines of a file it
+// takes as binary, which a gitattributes "-diff" or "binary" also causes
+// for a text file. binaries lists those files with the blob id of the new
+// content, from the "index" line of output run with --full-index; bad is
+// true when such a line could not be read.
+func parseAddedDiffLines(out []byte) (files map[string][]string, order []string, binaries []diffBinary, bad bool) {
+	files = map[string][]string{}
+	cur, blob := "", ""
 	oldLeft, newLeft := 0, 0
 	for _, line := range strings.Split(string(out), "\n") {
 		if oldLeft > 0 || newLeft > 0 {
@@ -768,7 +880,21 @@ func parseAddedDiffLines(out []byte) (map[string][]string, []string) {
 		}
 		switch {
 		case strings.HasPrefix(line, "diff --git "):
-			cur = ""
+			cur, blob = "", ""
+		case strings.HasPrefix(line, "index "):
+			if f := strings.Fields(line); len(f) > 1 {
+				if _, ids, ok := strings.Cut(f[1], ".."); ok {
+					blob = ids
+				}
+			}
+		case strings.HasPrefix(line, "Binary files ") && strings.HasSuffix(line, " differ"):
+			name, deleted, ok := binaryDiffName(line)
+			switch {
+			case !ok || (!deleted && !isHexID(blob)):
+				bad = true
+			case !deleted:
+				binaries = append(binaries, diffBinary{name: name, blob: blob})
+			}
 		case strings.HasPrefix(line, "+++ "):
 			cur = diffFileName(line[4:])
 			if cur != "" {
@@ -782,7 +908,55 @@ func parseAddedDiffLines(out []byte) (map[string][]string, []string) {
 		case strings.HasPrefix(line, `\`):
 		}
 	}
-	return files, order
+	return files, order, binaries, bad
+}
+
+// diffBinary is a file git printed as "Binary files ... differ", and the
+// blob id of its new content.
+type diffBinary struct {
+	name, blob string
+}
+
+// binaryDiffName reads the new file name of "Binary files A and B differ",
+// where A is a/NAME or /dev/null and B is b/NAME or /dev/null (a deleted
+// file). With renames off, a changed file has the same NAME on both sides,
+// so a NAME that holds " and " is still read. A C-quoted name is unquoted.
+func binaryDiffName(line string) (name string, deleted, ok bool) {
+	body := strings.TrimSuffix(strings.TrimPrefix(line, "Binary files "), " differ")
+	if strings.HasSuffix(body, " and /dev/null") {
+		return "", true, true
+	}
+	if rest, found := strings.CutPrefix(body, "/dev/null and "); found {
+		n := diffFileName(rest)
+		return n, false, n != ""
+	}
+	// "a/N and b/N", either side possibly quoted: the halves are equal in
+	// length when unquoted, and the second starts with b/ or "b/.
+	for i := strings.Index(body, " and "); i >= 0; {
+		if n := diffFileName(body[i+5:]); n != "" {
+			if old := body[:i]; old == "a/"+n || old == strconv.Quote("a/"+n) {
+				return n, false, true
+			}
+		}
+		j := strings.Index(body[i+1:], " and ")
+		if j < 0 {
+			break
+		}
+		i += 1 + j
+	}
+	return "", false, false
+}
+
+func isHexID(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if !strings.ContainsRune("0123456789abcdef", c) {
+			return false
+		}
+	}
+	return true
 }
 
 // diffFileName reads the name of a "+++ " line: "b/NAME", a C-quoted
@@ -872,6 +1046,11 @@ func publishGitEnv() []string {
 // (publishScanProcessGroup). Output past publishScanOutCap ends the command
 // with errPublishOutputCapped.
 func (s *publishScanner) git(dir string, args ...string) ([]byte, error) {
+	return s.gitOut(dir, publishScanOutCap, args...)
+}
+
+// gitOut is git with an output cap of limit bytes.
+func (s *publishScanner) gitOut(dir string, limit int, args ...string) ([]byte, error) {
 	if s.ctx.Err() != nil {
 		return nil, s.ctx.Err()
 	}
@@ -886,7 +1065,7 @@ func (s *publishScanner) git(dir string, args ...string) ([]byte, error) {
 	full := append(append(append([]string{}, publishGitArgs...), "-C", dir), args...)
 	cmd := exec.CommandContext(s.ctx, s.gitPath, full...)
 	cmd.Env = publishGitEnv()
-	stdout := &cappedWriter{max: publishScanOutCap}
+	stdout := &cappedWriter{max: limit}
 	stderr := &cappedWriter{max: 16 << 10}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.WaitDelay = 50 * time.Millisecond

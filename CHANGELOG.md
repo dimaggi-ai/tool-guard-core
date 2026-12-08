@@ -36,6 +36,9 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   hit a cap (500 ms, 256 KiB per file, 1 MiB, 200 files) or a git error.
   Git runs with no system or user configuration, no hooks, no fsmonitor, no
   external diff or textconv, and no command that runs a clean filter.
+  A gitattributes `-diff` or `binary`, an image file name, a NUL byte,
+  `git add -f` and a symlink swapped for a file do not hide a key; a
+  remote-tracking ref the agent writes does (limit 8).
   `-publish-scan=false` turns the scan off. So `git add -A && git commit
   && git push` of a file that holds a key is denied. See limit 8.
 

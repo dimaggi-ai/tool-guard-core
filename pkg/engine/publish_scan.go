@@ -30,33 +30,75 @@ var publishExcludedRules = []string{
 	"curl-auth-user", "curl-auth-header", "sourcegraph-access-token",
 }
 
-// publishGlobalPaths compiles the paths of the gitleaks global allowlist
-// (third_party/gitleaks/gitleaks.toml [allowlist] paths): lock files, go.sum,
-// vendored code, images, fonts and other files gitleaks does not scan.
-var publishGlobalPaths = sync.OnceValue(func() []*regexp.Regexp {
-	var out []*regexp.Regexp
+// publishPaths holds the paths of the gitleaks global allowlist
+// (third_party/gitleaks/gitleaks.toml [allowlist] paths) in two groups.
+// thirdParty are lock files, go.sum, vendored and installed code: content an
+// agent does not write. binary are the file name extensions of images,
+// fonts, office documents, archives and programs (the patterns that are an
+// extension alone). A file name is the agent's choice, so a binary name
+// alone does not skip a file: the content must be binary too.
+type publishPaths struct {
+	thirdParty, binary []*regexp.Regexp
+}
+
+var publishGlobalPaths = sync.OnceValue(func() publishPaths {
+	var out publishPaths
 	for _, a := range secretGlobalAllowlists {
 		for _, p := range a.Paths {
-			out = append(out, regexp.MustCompile(p))
+			re := regexp.MustCompile(p)
+			if strings.HasPrefix(p, `(?i)\.`) || strings.HasPrefix(p, `\.`) {
+				out.binary = append(out.binary, re)
+			} else {
+				out.thirdParty = append(out.thirdParty, re)
+			}
 		}
 	}
 	return out
 })
 
+// PublishBinaryProbe is the number of leading bytes in which a NUL byte
+// marks content as binary, as git reads it.
+const PublishBinaryProbe = 8000
+
+// PublishSkip reports whether the publish scan skips the file at path whose
+// content starts with head. It skips a file on the third-party part of the
+// gitleaks global path allowlist (lock files, vendored code) whatever its
+// content, and a file with an image, font, document or program extension
+// only when head has a NUL byte in its first PublishBinaryProbe bytes. A
+// text file with an image name is scanned. PublishSkip(path, nil) answers
+// for the path alone, before the file is read.
+func PublishSkip(path string, head []byte) bool {
+	slash := filepath.ToSlash(path)
+	paths := publishGlobalPaths()
+	for _, re := range paths.thirdParty {
+		if re.MatchString(slash) {
+			return true
+		}
+	}
+	if len(head) > PublishBinaryProbe {
+		head = head[:PublishBinaryProbe]
+	}
+	if !slices.Contains(head, 0) {
+		return false
+	}
+	for _, re := range paths.binary {
+		if re.MatchString(slash) {
+			return true
+		}
+	}
+	return false
+}
+
 // ScanPublishFile returns the keys in a known provider format in text, the
 // content of the file at path that a command would publish. It runs the
 // pinned gitleaks rules of class provider, without the rules in
-// publishExcludedRules, and reads at most 1 MiB of text. skipped is true, and
-// there are no findings, when path matches the gitleaks global path
-// allowlist; ScanPublishFile(path, "") tells a caller that before it reads
-// the file. path is the file's path as the findings name it, relative to the
-// repository for a file in one.
+// publishExcludedRules, and reads at most 1 MiB of text. Binary content is
+// scanned too. skipped is true, and there are no findings, when
+// PublishSkip(path, text) is true. path is the file's path as the findings
+// name it, relative to the repository for a file in one.
 func ScanPublishFile(path, text string) (findings []PublishFinding, skipped bool) {
-	slash := filepath.ToSlash(path)
-	for _, re := range publishGlobalPaths() {
-		if re.MatchString(slash) {
-			return nil, true
-		}
+	if PublishSkip(path, []byte(text[:min(len(text), PublishBinaryProbe)])) {
+		return nil, true
 	}
 	if text == "" {
 		return nil, false
@@ -97,6 +139,8 @@ type PublishStep struct {
 	All bool
 	// Update is git add -u or --update: tracked files only.
 	Update bool
+	// Force is git add -f or --force: ignored files too.
+	Force bool
 	// Revs are what git push sends besides HEAD: the source of each refspec.
 	Revs []string
 	// DirUnknown is true when the directory of the step cannot be read
@@ -360,6 +404,8 @@ func readGitPublish(words []shellToken) (PublishStep, bool) {
 				step.All = true
 			case "-u", "--update":
 				step.Update = true
+			case "-f", "--force":
+				step.Force = true
 			case "--pathspec-from-file":
 				step.Unread = append(step.Unread, "pathspecs from a file")
 			}
@@ -388,12 +434,16 @@ func readGitPublish(words []shellToken) (PublishStep, bool) {
 	case "push":
 		step.Kind = "git-push"
 		opts, operands := parsePubArgs(args, pubArgSpec{
-			short: "o", long: []string{"repo", "push-option", "receive-pack", "exec"},
+			short: "o", long: []string{"repo", "push-option", "receive-pack", "exec", "recurse-submodules"},
 		})
 		for _, o := range opts {
 			switch o.name {
 			case "--all", "--mirror", "--branches", "--tags":
 				step.Unread = append(step.Unread, "git push "+o.name+" (only HEAD and the named refs are scanned)")
+			case "--recurse-submodules":
+				if v := o.value.value; o.value.unresolved || (v != "check" && v != "no") {
+					step.Unread = append(step.Unread, "the submodule commits of git push --recurse-submodules")
+				}
 			}
 		}
 		if len(operands) > 1 {

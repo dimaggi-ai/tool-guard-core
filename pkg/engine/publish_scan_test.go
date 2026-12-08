@@ -38,7 +38,7 @@ func TestScanPublishFileCleanText(t *testing.T) {
 
 func TestScanPublishFileSkipsGlobalAllowlistPaths(t *testing.T) {
 	text := "token = " + secretTestPAT() + "\n"
-	for _, p := range []string{"package-lock.json", "web/package-lock.json", "yarn.lock", "go.sum", "node_modules/x/index.js", "assets/logo.png"} {
+	for _, p := range []string{"package-lock.json", "web/package-lock.json", "yarn.lock", "go.sum", "node_modules/x/index.js"} {
 		got, skipped := ScanPublishFile(p, text)
 		if !skipped || len(got) != 0 {
 			t.Errorf("%s: skipped=%v findings=%+v, want skipped with no findings", p, skipped, got)
@@ -49,6 +49,22 @@ func TestScanPublishFileSkipsGlobalAllowlistPaths(t *testing.T) {
 	}
 	if _, skipped := ScanPublishFile("src/package-lock.json.go", text); skipped {
 		t.Error("src/package-lock.json.go is skipped, but only the exact lock file name is on the allowlist")
+	}
+	// An image, font or program name skips binary content only: a text file
+	// with such a name is scanned, and so is binary content with another name.
+	for _, p := range []string{"assets/logo.png", "fonts/a.woff2", "bin/tool.exe", "x.gem"} {
+		if got, skipped := ScanPublishFile(p, text); skipped || len(got) != 1 {
+			t.Errorf("%s with text content: skipped=%v findings=%+v, want one finding", p, skipped, got)
+		}
+		if _, skipped := ScanPublishFile(p, "\x00"+text); !skipped {
+			t.Errorf("%s with binary content is not skipped", p)
+		}
+		if PublishSkip(p, nil) {
+			t.Errorf("%s: the path alone skips it", p)
+		}
+	}
+	if got, skipped := ScanPublishFile("data/blob.txt", "\x00"+text); skipped || len(got) != 1 {
+		t.Errorf("binary content with a text name: skipped=%v findings=%+v, want one finding", skipped, got)
 	}
 }
 
