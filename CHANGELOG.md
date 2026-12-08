@@ -8,6 +8,21 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `coding_agent_secret_egress.yaml` denies two ways an agent publishes a
+  key to GitHub. `rule-key-file-to-github`: `git add` or `git stage`,
+  `gh gist create` or `edit`, `gh release create`, `upload` or `edit`, or
+  `gh api` with `-f`, `-F` or `--input`, naming a key file (`.env`, `.env.local`, `.env.production`, an SSH
+  private key such as `id_ed25519`, `*.key`, `*.p12`, `*.pfx`, `*.jks`,
+  `key.pem`, `.aws/credentials`, `.git-credentials`, `.netrc` and others in
+  limit 7), or such a file piped into those `gh` commands. `.env.example`,
+  `.env.development` and `id_*.pub` stay allowed.
+  `rule-key-in-github-command`: a known key format in the same command as
+  a `gh` write (`gist create`, `issue comment`, `pr create`, `release
+  upload`, `api` and others in limit 7), or `git commit`, `tag` or `notes`. Before, `gh` was not a network client for
+  `rule-secret-in-egress`, so `gh issue create --body` with a key was
+  allowed, and nothing read `git add` of a key file. Neither rule sees
+  `git add .` or `git add -A`.
+
 - Every `llm_classify` judge call is recorded in the audit record under
   `judge_evaluations`, including the safe verdicts that do not fire a rule:
   status (`ok`, `unavailable`, `timeout`, `refused`, `malformed`), verdict,
