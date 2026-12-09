@@ -201,13 +201,28 @@ func ReadPublishCommand(cmd string) PublishCommand {
 	dirUnknown := false
 	for _, seg := range publishSegments(tokenizeShellZsh(cmd)) {
 		words := commandWords(seg.toks)
+		// A reserved word or "{" before the command: `then git push`,
+		// `{ git add -A`, `! git push`. keyword is true for a word that
+		// makes the command conditional or repeated.
+		keyword := false
+		for len(words) > 0 && words[0].value == words[0].raw {
+			w := words[0].value
+			if !slices.Contains(publishReservedWords, w) {
+				break
+			}
+			keyword = keyword || w != "{"
+			words = words[1:]
+			if w == "coproc" && len(words) > 1 && words[1].value == "{" {
+				words = words[1:] // coproc NAME { ...
+			}
+		}
 		lead := 0
-		for lead < len(words) && isAssignmentWord(words[lead]) {
+		for lead < len(words) && isPublishAssignment(words[lead]) {
 			lead++
 		}
 		gitEnv := false
 		for _, w := range words[:lead] {
-			gitEnv = gitEnv || strings.HasPrefix(w.value, "GIT_")
+			gitEnv = gitEnv || strings.HasPrefix(w.raw, "GIT_")
 		}
 		words = words[lead:]
 		if len(words) == 0 {
@@ -217,10 +232,18 @@ func ReadPublishCommand(cmd string) PublishCommand {
 		inner, _ := unwrapShellWrappers(vals)
 		peeled := words[:len(words)-len(inner)]
 		words = words[len(words)-len(inner):]
-		viaXargs := false
+		viaXargs, chdir := false, false
 		for _, w := range peeled {
 			viaXargs = viaXargs || filepath.Base(w.value) == "xargs"
 			gitEnv = gitEnv || strings.HasPrefix(w.value, "GIT_") && strings.Contains(w.value, "=")
+			// env -C DIR, env --chdir=DIR, sudo -D DIR, sudo --chdir DIR
+			// and chroot run the command in another directory.
+			switch v := w.value; {
+			case v == "-C" || v == "-D" || v == "-R" || v == "--chdir" || v == "--chroot",
+				strings.HasPrefix(v, "--chdir="), strings.HasPrefix(v, "--chroot="),
+				filepath.Base(v) == "chroot":
+				chdir = true
+			}
 		}
 		if len(words) == 0 || words[0].unresolved {
 			continue
@@ -228,7 +251,7 @@ func ReadPublishCommand(cmd string) PublishCommand {
 		switch filepath.Base(words[0].value) {
 		case "cd":
 			d, ok := publishCdTarget(words[1:])
-			if !ok || seg.next != "&&" || seg.depth > 0 || len(peeled) > 0 {
+			if !ok || seg.next != "&&" || seg.depth > 0 || len(peeled) > 0 || keyword {
 				dirUnknown = true
 				continue
 			}
@@ -240,7 +263,7 @@ func ReadPublishCommand(cmd string) PublishCommand {
 		case "git":
 			if step, ok := readGitPublish(words); ok {
 				step.Dirs = append(slices.Clone(dirs), step.Dirs...)
-				step.DirUnknown = step.DirUnknown || dirUnknown || gitEnv
+				step.DirUnknown = step.DirUnknown || dirUnknown || gitEnv || chdir
 				if viaXargs {
 					step.Unread = append(step.Unread, "operands from xargs")
 				}
@@ -249,7 +272,7 @@ func ReadPublishCommand(cmd string) PublishCommand {
 		case "gh":
 			if step, ok := readGhPublish(words); ok {
 				step.Dirs = slices.Clone(dirs)
-				step.DirUnknown = dirUnknown
+				step.DirUnknown = dirUnknown || chdir
 				if viaXargs {
 					step.Unread = append(step.Unread, "operands from xargs")
 				}
@@ -258,6 +281,32 @@ func ReadPublishCommand(cmd string) PublishCommand {
 		}
 	}
 	return out
+}
+
+// publishReservedWords are the shell words that may stand before a command
+// in its segment.
+var publishReservedWords = []string{"{", "!", "if", "then", "else", "elif", "do", "while", "until", "coproc"}
+
+// isPublishAssignment reports whether w is NAME=VALUE before a command. The
+// value may be quoted or hold a variable: FOO="1", GIT_DIR=$D.
+func isPublishAssignment(w shellToken) bool {
+	name, _, ok := strings.Cut(w.raw, "=")
+	if !ok || name == "" {
+		return false
+	}
+	for j := 0; j < len(name); j++ {
+		c := name[j]
+		if c != '_' && (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (j == 0 || c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// publishQuotedTilde reports whether w starts with a "~" that was quoted or
+// escaped: the shell does not expand it, so it names a directory called "~".
+func publishQuotedTilde(w shellToken) bool {
+	return strings.HasPrefix(w.value, "~") && !strings.HasPrefix(w.raw, "~")
 }
 
 // publishCdTarget returns the directory of cd ARGS when it is one literal
@@ -276,7 +325,7 @@ func publishCdTarget(args []shellToken) (string, bool) {
 		return "", false
 	}
 	d := args[0]
-	if d.unresolved || d.value == "" || d.value == "-" {
+	if d.unresolved || d.value == "" || d.value == "-" || publishQuotedTilde(d) {
 		return "", false
 	}
 	if strings.HasPrefix(d.value, "~") && d.value != "~" && !strings.HasPrefix(d.value, "~/") {
@@ -367,7 +416,7 @@ func readGitPublish(words []shellToken) (PublishStep, bool) {
 				return step, false
 			}
 			d := words[i+1]
-			if d.unresolved || (strings.HasPrefix(d.value, "~") && d.value != "~" && !strings.HasPrefix(d.value, "~/")) {
+			if d.unresolved || publishQuotedTilde(d) || (strings.HasPrefix(d.value, "~") && d.value != "~" && !strings.HasPrefix(d.value, "~/")) {
 				step.DirUnknown = true
 			} else if d.value != "" {
 				step.Dirs = append(step.Dirs, d.value)
@@ -497,6 +546,22 @@ func readGhPublish(words []shellToken) (PublishStep, bool) {
 	if len(words) < 2 || words[1].unresolved {
 		return step, false
 	}
+	// gh takes the inherited -R/--repo option before the verb too:
+	// gh release -R OWNER/REPO upload TAG FILE.
+	for len(words) > 2 {
+		v := words[2].value
+		n := 0
+		switch {
+		case v == "-R" || v == "--repo":
+			n = 2
+		case strings.HasPrefix(v, "--repo=") || (strings.HasPrefix(v, "-R") && len(v) > 2):
+			n = 1
+		}
+		if n == 0 || len(words) < 2+n {
+			break
+		}
+		words = append(slices.Clone(words[:2]), words[2+n:]...)
+	}
 	verb := ""
 	if len(words) > 2 {
 		verb = words[2].value
@@ -514,10 +579,17 @@ func readGhPublish(words []shellToken) (PublishStep, bool) {
 				addPubFile(&step, w)
 			}
 		case "edit":
-			opts, _ := parsePubArgs(words[3:], pubArgSpec{short: "adfr", long: []string{"add", "desc", "filename", "remove"}})
+			opts, operands := parsePubArgs(words[3:], pubArgSpec{short: "adfr", long: []string{"add", "desc", "filename", "remove"}})
 			for _, o := range opts {
 				if (o.name == "-a" || o.name == "--add") && o.has {
 					addPubFile(&step, o.value)
+				}
+			}
+			// gh gist edit ID FILE replaces a gist file with the content
+			// of the local FILE.
+			if len(operands) > 1 {
+				for _, w := range operands[1:] {
+					addPubFile(&step, w)
 				}
 			}
 		default:

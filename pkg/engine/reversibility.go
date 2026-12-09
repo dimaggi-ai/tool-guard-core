@@ -1519,7 +1519,7 @@ var shellWrapperProgs = map[string]bool{
 // the `rm -rf /`. argvReversibility additionally danger-scans the whole wrapped
 // region, so a missed option here still cannot auto-allow a catastrophe.
 var wrapperValueOpts = map[string]map[string]bool{
-	"sudo":    {"-u": true, "-g": true, "-U": true, "-p": true, "-C": true, "-h": true, "-r": true, "-t": true, "-T": true},
+	"sudo":    {"-u": true, "-g": true, "-U": true, "-p": true, "-C": true, "-h": true, "-r": true, "-t": true, "-T": true, "-D": true, "-R": true, "--chdir": true, "--chroot": true},
 	"env":     {"-u": true, "-C": true, "-S": true, "--unset": true, "--chdir": true, "--split-string": true},
 	"doas":    {"-u": true, "-C": true},
 	"timeout": {"-s": true, "-k": true, "--signal": true, "--kill-after": true},

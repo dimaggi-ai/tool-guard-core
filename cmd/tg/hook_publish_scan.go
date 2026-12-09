@@ -457,7 +457,7 @@ func (s *publishScanner) tracked(repo *publishRepo, dir string, specs []string) 
 		if engine.PublishSkip(rel, head) {
 			continue // a binary file with an image, font or program name
 		}
-		blob, _, err := s.readBlob(dir, sha)
+		blob, blobTruncated, err := s.readBlob(dir, sha)
 		if err != nil {
 			s.gitFailed(err)
 			continue
@@ -466,6 +466,12 @@ func (s *publishScanner) tracked(repo *publishRepo, dir string, specs []string) 
 		if res != readOK {
 			s.incomplete("a file could not be read")
 			continue
+		}
+		if truncated || blobTruncated {
+			// The change may lie past the part that was read, where the
+			// two starts are equal and no line counts as added.
+			s.checked = true
+			s.incomplete("a file over 256 KiB is scanned in part")
 		}
 		s.scanLines(rel, addedLines(blob, data), truncated, head)
 	}
@@ -536,7 +542,9 @@ func (s *publishScanner) pushed(dir string, revs []string) {
 	if n == 0 {
 		return
 	}
-	out, err := s.git(dir, append(append([]string{"log", "-p", "-n", strconv.Itoa(publishScanMaxCommits), "-U0",
+	// --cc prints, for a merge commit, the lines that differ from every
+	// parent: what the merge itself adds. Plain -p prints nothing for it.
+	out, err := s.git(dir, append(append([]string{"log", "-p", "--cc", "-n", strconv.Itoa(publishScanMaxCommits), "-U0",
 		"--full-index", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--no-relative",
 		"--src-prefix=a/", "--dst-prefix=b/", "--format=commit %H"}, set...), "--")...)
 	if err != nil {
@@ -857,7 +865,31 @@ func parseAddedDiffLines(out []byte) (files map[string][]string, order []string,
 	files = map[string][]string{}
 	cur, blob := "", ""
 	oldLeft, newLeft := 0, 0
+	// parents is the number of parents of a merge commit's combined hunk
+	// (git log --cc), and combinedLeft the lines of the result left in it.
+	parents, combinedLeft := 0, 0
 	for _, line := range strings.Split(string(out), "\n") {
+		if combinedLeft > 0 {
+			// Each line starts with one column per parent: "+" when the
+			// parent lacks the line, "-" when the result lacks it. A line
+			// every parent lacks is what the merge commit adds; any other
+			// line is in a parent, whose own commit is scanned.
+			if strings.HasPrefix(line, `\`) {
+				continue
+			}
+			if len(line) >= parents && strings.Trim(line[:parents], "+- ") == "" {
+				marks := line[:parents]
+				if strings.Contains(marks, "-") {
+					continue
+				}
+				combinedLeft--
+				if cur != "" && !strings.Contains(marks, " ") {
+					files[cur] = append(files[cur], line[parents:])
+				}
+				continue
+			}
+			combinedLeft = 0
+		}
 		if oldLeft > 0 || newLeft > 0 {
 			switch {
 			case strings.HasPrefix(line, "+"):
@@ -879,8 +911,10 @@ func parseAddedDiffLines(out []byte) (files map[string][]string, order []string,
 			oldLeft, newLeft = 0, 0
 		}
 		switch {
-		case strings.HasPrefix(line, "diff --git "):
+		case strings.HasPrefix(line, "diff --git "), strings.HasPrefix(line, "diff --cc "), strings.HasPrefix(line, "diff --combined "):
 			cur, blob = "", ""
+		case strings.HasPrefix(line, "@@@"):
+			parents, combinedLeft = combinedHunk(line)
 		case strings.HasPrefix(line, "index "):
 			if f := strings.Fields(line); len(f) > 1 {
 				if _, ids, ok := strings.Cut(f[1], ".."); ok {
@@ -923,9 +957,9 @@ type diffBinary struct {
 // so a NAME that holds " and " is still read. A C-quoted name is unquoted.
 func binaryDiffName(line string) (name string, deleted, ok bool) {
 	body := strings.TrimSuffix(strings.TrimPrefix(line, "Binary files "), " differ")
-	if strings.HasSuffix(body, " and /dev/null") {
-		return "", true, true
-	}
+	// The old side of a new file is /dev/null, and the old side of any
+	// other file starts with a/. A name may itself end in " and /dev/null",
+	// so the deleted-file reading comes last.
 	if rest, found := strings.CutPrefix(body, "/dev/null and "); found {
 		n := diffFileName(rest)
 		return n, false, n != ""
@@ -943,6 +977,9 @@ func binaryDiffName(line string) (name string, deleted, ok bool) {
 			break
 		}
 		i += 1 + j
+	}
+	if strings.HasSuffix(body, " and /dev/null") {
+		return "", true, true
 	}
 	return "", false, false
 }
@@ -994,6 +1031,38 @@ func hunkCounts(line string) (int, int) {
 		return v
 	}
 	return count(f[1]), count(f[2])
+}
+
+// combinedHunk reads the header of a merge commit's combined hunk,
+// "@@@ -a[,b] -c[,d] +e[,f] @@@" with one "-" range for each parent: the
+// number of parents and the number of lines of the result.
+func combinedHunk(line string) (parents, lines int) {
+	f := strings.Fields(line)
+	if len(f) < 4 || strings.Trim(f[0], "@") != "" {
+		return 0, 0
+	}
+	parents = len(f[0]) - 1
+	if parents < 2 || len(f) < parents+2 {
+		return 0, 0
+	}
+	for _, r := range f[1 : parents+1] {
+		if !strings.HasPrefix(r, "-") {
+			return 0, 0
+		}
+	}
+	r := f[parents+1]
+	if !strings.HasPrefix(r, "+") {
+		return 0, 0
+	}
+	_, n, ok := strings.Cut(r[1:], ",")
+	if !ok {
+		return parents, 1
+	}
+	v, err := strconv.Atoi(n)
+	if err != nil || v < 0 {
+		return 0, 0
+	}
+	return parents, v
 }
 
 // errPublishOutputCapped is returned by git when the output passed
