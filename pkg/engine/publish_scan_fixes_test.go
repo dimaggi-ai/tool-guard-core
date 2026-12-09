@@ -54,6 +54,22 @@ func TestPubXReviewFixes(t *testing.T) {
 		{"gh gist edit 123 $F", []pubXStep{{K: "gh", Un: s(pubXVarFile)}}, ""},
 		{"gh gist edit 123 -", []pubXStep{{K: "gh", Un: s(pubXStdin)}}, ""},
 		{"gh gist edit 123", []pubXStep{{K: "gh"}}, ""},
+		// Branches a condition-coverage run showed untested.
+		{"!", nil, ""},
+		{"{ }", nil, ""},
+		{"coproc git", nil, ""},
+		{"GIT_A=1 GIT_B=2 git add -A", []pubXStep{allDU}, ""},
+		{"GIT_DIR=x env FOO=1 GIT_Z=2 git add -A", []pubXStep{allDU}, ""},
+		{"env -u GIT_DIR git add -A", []pubXStep{all}, ""},
+		{"sudo --chroot /j git add -A", []pubXStep{allDU}, ""},
+		{"sudo --chroot=/j git add -A", []pubXStep{allDU}, ""},
+		{"chroot /j git add -A", nil, ""},
+		// -C is a directory for env only: sudo -C takes a descriptor number.
+		{"sudo -C 3 git add -A", []pubXStep{{K: "git-add", All: true}}, ""},
+		{"sudo -C 3 env -C sub git add -A", []pubXStep{allDU}, ""},
+		{`cd "" && git add -A`, []pubXStep{allDU}, ""},
+		{"gh api gists --input", nil, ""},
+		{"gh api gists -F", nil, ""},
 	})
 }
 
@@ -61,6 +77,7 @@ func TestIsPublishAssignment(t *testing.T) {
 	for raw, want := range map[string]bool{
 		"A=1": true, "_a9=": true, `A="x y"`: true, "A=$B": true,
 		"=1": false, "9A=1": false, "A-B=1": false, "A": false, `"A=1"`: false, "": false,
+		"A{=1": false, "A:=1": false, "{=1": false, "A~=1": false, "Az09_=1": true,
 	} {
 		if got := isPublishAssignment(shellToken{kind: tokWord, raw: raw}); got != want {
 			t.Errorf("isPublishAssignment(%q) = %v, want %v", raw, got, want)

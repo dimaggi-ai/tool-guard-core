@@ -863,7 +863,7 @@ func splitNUL(b []byte) []string {
 // true when such a line could not be read.
 func parseAddedDiffLines(out []byte) (files map[string][]string, order []string, binaries []diffBinary, bad bool) {
 	files = map[string][]string{}
-	cur, blob := "", ""
+	cur, blob, merged := "", "", ""
 	oldLeft, newLeft := 0, 0
 	// parents is the number of parents of a merge commit's combined hunk
 	// (git log --cc), and combinedLeft the lines of the result left in it.
@@ -912,7 +912,30 @@ func parseAddedDiffLines(out []byte) (files map[string][]string, order []string,
 		}
 		switch {
 		case strings.HasPrefix(line, "diff --git "), strings.HasPrefix(line, "diff --cc "), strings.HasPrefix(line, "diff --combined "):
-			cur, blob = "", ""
+			cur, blob, merged = "", "", ""
+			// A merge commit's header is "diff --cc NAME", and the only
+			// place git names a binary file the merge changes.
+			n, ok := strings.CutPrefix(line, "diff --cc ")
+			if !ok {
+				n, ok = strings.CutPrefix(line, "diff --combined ")
+			}
+			if ok {
+				if strings.HasPrefix(n, `"`) {
+					merged = diffFileName(`"b/` + n[1:])
+				} else {
+					merged = diffFileName("b/" + n)
+				}
+			}
+		case line == "Binary files differ":
+			// The binary file of a merge commit: the name is in the header
+			// and the new blob id in the index line, all zeros when the
+			// merge deletes the file.
+			switch {
+			case merged == "" || !isHexID(blob):
+				bad = true
+			case strings.Trim(blob, "0") != "":
+				binaries = append(binaries, diffBinary{name: merged, blob: blob})
+			}
 		case strings.HasPrefix(line, "@@@"):
 			parents, combinedLeft = combinedHunk(line)
 		case strings.HasPrefix(line, "index "):
@@ -1137,8 +1160,21 @@ func (s *publishScanner) gitOut(dir string, limit int, args ...string) ([]byte, 
 	stdout := &cappedWriter{max: limit}
 	stderr := &cappedWriter{max: 16 << 10}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
+	// After git exits, its output is read for as long as the budget
+	// allows. A fixed short wait failed a git that had succeeded when the
+	// machine was busy (exec.ErrWaitDelay).
 	cmd.WaitDelay = 50 * time.Millisecond
+	if deadline, ok := s.ctx.Deadline(); ok {
+		cmd.WaitDelay = max(time.Until(deadline), cmd.WaitDelay)
+	}
 	publishScanProcessGroup(cmd)
+	// Past the cap nothing more is read, so git is ended at once: a program
+	// that keeps running would hold the scan until the budget ends.
+	stdout.onCap = func() {
+		if cmd.Process != nil && cmd.Cancel != nil {
+			_ = cmd.Cancel()
+		}
+	}
 	err := cmd.Run()
 	if stdout.capped {
 		return stdout.buf.Bytes(), errPublishOutputCapped
@@ -1155,11 +1191,15 @@ type cappedWriter struct {
 	buf    bytes.Buffer
 	max    int
 	capped bool
+	onCap  func() // called once, when the cap is passed
 }
 
 func (w *cappedWriter) Write(p []byte) (int, error) {
 	if room := w.max - w.buf.Len(); len(p) > room {
 		w.buf.Write(p[:max(room, 0)])
+		if !w.capped && w.onCap != nil {
+			w.onCap()
+		}
 		w.capped = true
 		return 0, errPublishOutputCapped
 	}

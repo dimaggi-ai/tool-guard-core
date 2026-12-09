@@ -232,14 +232,17 @@ func ReadPublishCommand(cmd string) PublishCommand {
 		inner, _ := unwrapShellWrappers(vals)
 		peeled := words[:len(words)-len(inner)]
 		words = words[len(words)-len(inner):]
-		viaXargs, chdir := false, false
+		viaXargs, chdir, viaEnv := false, false, false
 		for _, w := range peeled {
 			viaXargs = viaXargs || filepath.Base(w.value) == "xargs"
+			viaEnv = viaEnv || filepath.Base(w.value) == "env"
 			gitEnv = gitEnv || strings.HasPrefix(w.value, "GIT_") && strings.Contains(w.value, "=")
 			// env -C DIR, env --chdir=DIR, sudo -D DIR, sudo --chdir DIR
-			// and chroot run the command in another directory.
+			// and chroot run the command in another directory. -C is a
+			// directory only for env: sudo -C takes a file descriptor
+			// number and doas -C a configuration file.
 			switch v := w.value; {
-			case v == "-C" || v == "-D" || v == "-R" || v == "--chdir" || v == "--chroot",
+			case v == "-C" && viaEnv, v == "-D" || v == "-R" || v == "--chdir" || v == "--chroot",
 				strings.HasPrefix(v, "--chdir="), strings.HasPrefix(v, "--chroot="),
 				filepath.Base(v) == "chroot":
 				chdir = true
@@ -554,7 +557,7 @@ func readGhPublish(words []shellToken) (PublishStep, bool) {
 		switch {
 		case v == "-R" || v == "--repo":
 			n = 2
-		case strings.HasPrefix(v, "--repo=") || (strings.HasPrefix(v, "-R") && len(v) > 2):
+		case strings.HasPrefix(v, "--repo="), strings.HasPrefix(v, "-R"):
 			n = 1
 		}
 		if n == 0 || len(words) < 2+n {
