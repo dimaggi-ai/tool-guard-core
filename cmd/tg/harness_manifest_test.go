@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -63,6 +64,8 @@ type harnessManifest struct {
 	Dirty       *bool                  `json:"working_tree_dirty"`
 	Trimpath    *bool                  `json:"tg_build_trimpath"`
 	Binary      string                 `json:"tg_sha256"`
+	VCSRevision string                 `json:"tg_vcs_revision"`
+	Verifier    string                 `json:"verifier_sha256"`
 	Wiring      string                 `json:"wiring_sha256"`
 	Shipped     bool                   `json:"policy_dir_is_shipped"`
 	Filter      string                 `json:"harness_filter"`
@@ -239,14 +242,123 @@ func renderHarnessEvidence(m harnessManifest) string {
 	return b.String()
 }
 
-// This exact legacy run predates binary VCS and verifier metadata. Pin its
-// recorded hashes so ordinary tests can validate the historical artifact in
-// shallow checkouts without pretending that current source was measured.
-// New measurements use the current wiring; only release-binding can establish
-// that their binary and verifier also match the release source.
+// legacyHarnessCommit is the commit of the earlier run kept as
+// docs/evidence/harness-manifest-24eafd6.json. It is not exempt from any check
+// of the current manifest.
 const legacyHarnessCommit = "24eafd647ce3fabebe0837df540340ed31b30829"
-const legacyHarnessWiring = "0222a7e55e5a685827c9f2d5701e0eb683740279282d94f27b57df1eb71122fa"
-const legacyHarnessBinary = "fa2308b9f1fb1e67367a4371633dfc09fa36d5586e4d8c0d45154dfbf1956e45"
+
+const harnessVerifier = "examples/coding-agent-guard/verify_harnesses.py"
+
+// checkManifestCommitHistory fails when the measured commit is not an
+// ancestor of HEAD, or when a measured file (the verifier, hooks, harness
+// configs, or shipped policies) changed in a commit after it. The hashes
+// above compare the manifest with the files on disk; this ties the claim to
+// the history, so a manifest cannot name a commit that did not have these
+// files. It needs the full history (CI checks out with fetch-depth 0).
+func checkManifestCommitHistory(t *testing.T, commit string) {
+	t.Helper()
+	problems, missing := manifestHistoryProblems(filepath.Join("..", ".."), commit)
+	if missing != nil {
+		if os.Getenv("CI") != "" {
+			t.Errorf("measured commit %s is not in this checkout: %v", commit, missing)
+		} else {
+			t.Logf("measured commit %s is not in this checkout (%v); the history check needs a full clone and runs in CI", commit, missing)
+		}
+	}
+	for _, p := range problems {
+		t.Error(p)
+	}
+}
+
+// manifestHistoryProblems does the work of checkManifestCommitHistory in the
+// repository at root. missing is set when the commit is not in the checkout.
+func manifestHistoryProblems(root, commit string) (problems []string, missing error) {
+	git := func(args ...string) (string, error) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		out, err := cmd.Output()
+		return string(out), err
+	}
+	if _, err := git("cat-file", "-e", commit+"^{commit}"); err != nil {
+		return nil, err
+	}
+	if _, err := git("merge-base", "--is-ancestor", commit, "HEAD"); err != nil {
+		return []string{fmt.Sprintf("measured commit %s is not an ancestor of HEAD", commit)}, nil
+	}
+	ex := "examples/coding-agent-guard/"
+	paths := []string{harnessVerifier, ex + "policies"}
+	for _, f := range []string{
+		"hooks/guard-hook.sh", "hooks/claude-code-hook.sh", "hooks/codex-hook.sh",
+		"hooks/antigravity-cli-hook.sh", "config/claude-code.settings.json",
+		"config/codex.hooks.json", "config/antigravity.hooks.json",
+	} {
+		paths = append(paths, ex+f)
+	}
+	out, err := git(append([]string{"diff", "--no-renames", "--name-only", commit, "HEAD", "--"}, paths...)...)
+	if err != nil {
+		return []string{fmt.Sprintf("git diff %s HEAD: %v", commit, err)}, nil
+	}
+	if changed := strings.Fields(out); len(changed) > 0 {
+		return []string{fmt.Sprintf("measured files changed after commit %s: %s; run make verify-harnesses", commit, strings.Join(changed, ", "))}, nil
+	}
+	return nil, nil
+}
+
+func TestManifestHistoryCheckCatchesStaleOrForeignCommits(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	write := func(rel, body string) {
+		t.Helper()
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q", "-b", "main")
+	write(harnessVerifier, "v1")
+	write("examples/coding-agent-guard/policies/a.yaml", "p1")
+	write("README.md", "r1")
+	git("add", "-A")
+	git("commit", "-q", "-m", "measured")
+	measured := git("rev-parse", "HEAD")
+
+	write("README.md", "r2")
+	git("commit", "-q", "-am", "docs only")
+	if p, missing := manifestHistoryProblems(dir, measured); missing != nil || len(p) != 0 {
+		t.Errorf("a docs-only change after the measured commit: problems %v, missing %v; want none", p, missing)
+	}
+	write("examples/coding-agent-guard/policies/a.yaml", "p2")
+	git("commit", "-q", "-am", "policy change")
+	if p, _ := manifestHistoryProblems(dir, measured); len(p) != 1 || !strings.Contains(p[0], "policies/a.yaml") {
+		t.Errorf("a shipped policy changed after the measured commit: problems %v; want one naming the policy", p)
+	}
+
+	git("checkout", "-q", "--orphan", "other")
+	git("commit", "-q", "-m", "unrelated")
+	foreign := git("rev-parse", "HEAD")
+	git("checkout", "-q", "main")
+	if p, _ := manifestHistoryProblems(dir, foreign); len(p) != 1 || !strings.Contains(p[0], "not an ancestor") {
+		t.Errorf("a commit that is not an ancestor of HEAD: problems %v; want not an ancestor", p)
+	}
+	if _, missing := manifestHistoryProblems(dir, strings.Repeat("0", 40)); missing == nil {
+		t.Errorf("a commit missing from the checkout was not reported as missing")
+	}
+}
 
 func TestHarnessManifestIsHistoricalEvidence(t *testing.T) {
 	m := loadHarnessManifest(t)
@@ -271,20 +383,22 @@ func TestHarnessManifestIsHistoricalEvidence(t *testing.T) {
 	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(m.Binary) {
 		t.Errorf("tg_sha256 %q is not a SHA-256 digest", m.Binary)
 	}
-	wantWiring := legacyHarnessWiring
-	if m.Commit == legacyHarnessCommit {
-		if m.Schema != 4 {
-			t.Errorf("historical schema changed: got %d, want 4", m.Schema)
-		}
-		if m.Binary != legacyHarnessBinary {
-			t.Errorf("historical binary hash changed: got %s, want %s", m.Binary, legacyHarnessBinary)
-		}
-	} else {
-		wantWiring = exampleWiringSHA256(t)
+	// No commit is exempt: an old run (legacyHarnessCommit included) measured
+	// other wiring, so it cannot stand for the current one.
+	if want := exampleWiringSHA256(t); m.Wiring != want {
+		t.Errorf("wiring_sha256 is %s, want measured wiring %s", m.Wiring, want)
 	}
-	if m.Wiring != wantWiring {
-		t.Errorf("wiring_sha256 is %s, want measured wiring %s", m.Wiring, wantWiring)
+	if m.VCSRevision != m.Commit {
+		t.Errorf("tg_vcs_revision %q is not the measured commit %q", m.VCSRevision, m.Commit)
 	}
+	verifier, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(harnessVerifier)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum := sha256.Sum256(verifier); m.Verifier != hex.EncodeToString(sum[:]) {
+		t.Errorf("verifier_sha256 is %s, want the current %s %x", m.Verifier, harnessVerifier, sum)
+	}
+	checkManifestCommitHistory(t, m.Commit)
 	for _, h := range m.Harnesses {
 		if manifestMatrixName[h.ID] == "" {
 			t.Errorf("manifest harness id %q has no name in manifestMatrixName", h.ID)

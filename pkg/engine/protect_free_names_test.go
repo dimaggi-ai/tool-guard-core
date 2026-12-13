@@ -24,7 +24,10 @@ func TestProtectedPathsFreeNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
-	t.Setenv("TG_FREE_SAFE", filepath.Join(root, "scratch"))
+	// KNOWN (Windows): freeNameSafeValue does not accept a backslash in an
+	// environment value, so a native Windows value fails closed (a false
+	// positive, not a gap). The case below tests the forward-slash form.
+	t.Setenv("TG_FREE_SAFE", filepath.ToSlash(filepath.Join(root, "scratch")))
 	t.Setenv("TG_FREE_GUARD", guarded)
 	t.Setenv("TG_FREE_ODD", "a b")
 	// The names the cases use are free: unset them for this test.
@@ -62,7 +65,10 @@ func TestProtectedPathsFreeNames(t *testing.T) {
 		{"assigned after a command", "true; D=/tmp; rm -rf $D/x", "", true},
 		{"assigned from a substitution", "D=$(pwd); rm -rf \"$D/x\"", "", true},
 		{"read into the name", "read D; rm -rf \"$D/x\"", "", true},
-		{"loop variable", "for D in a b; do rm -rf \"$D/x\"; done", "", true},
+		// A loop name is not free: forLoopReadings reads it as each word
+		// of the list (F38), so a list that holds the protected path denies.
+		{"loop variable", "for D in a " + guarded + "; do rm -rf \"$D/x\"; done", "", true},
+		{"loop variable from a substitution", "for D in $(ls); do rm -rf \"$D/x\"; done", "", true},
 		{"unset first", "unset D; rm -rf \"$D/x\"", "", true},
 		{"default value", `rm -rf "${D:-/tmp}/x"`, "", true},
 		{"positional parameter", `rm -rf "$1/x"`, "", true},

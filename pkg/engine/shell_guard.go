@@ -1,10 +1,13 @@
 package engine
 
 import (
+	"errors"
+	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -25,9 +28,12 @@ import (
 // set of actions a person should see first. Everything else is allowed.
 //
 // Limits, stated so nobody reads this as a sandbox: a command the shell builds
-// at run time (a variable that holds the program name, a script file written
-// earlier and run later, an alias) is not visible here. An unresolved program
-// name asks; the rest is out of reach of any reader of command text.
+// at run time (a variable that holds the program name, a script file an
+// earlier call wrote, an alias or a hash entry an earlier call set) is not
+// visible here. Within one command text, the files a part writes and the
+// names it gives programs are followed to the parts that run them
+// (shell_guard_names.go). An unresolved program name asks; the rest is out of
+// reach of any reader of command text.
 
 type guardVerdict int
 
@@ -110,9 +116,9 @@ var guardSystemRoots = map[string]bool{
 	"/Users": true, "/Applications": true, "/private": true,
 }
 
-var guardHomeRaw = regexp.MustCompile(`^\$(HOME|\{HOME\})(/\*?)?$`)
-var guardHomeChildRaw = regexp.MustCompile(`^\$(HOME|\{HOME\})/([^$` + "`" + `]+)$`)
-var guardUserHome = regexp.MustCompile(`^/(home|Users)/[^/]+$`)
+var guardHomeRaw = lazyRegexp(`^\$(HOME|\{HOME\})(/\*?)?$`)
+var guardHomeChildRaw = lazyRegexp(`^\$(HOME|\{HOME\})/([^$` + "`" + `]+)$`)
+var guardUserHome = lazyRegexp(`^/(home|Users)/[^/]+$`)
 
 type guardPathClass int
 
@@ -202,63 +208,47 @@ func guardHasSafeName(rel string) bool {
 	return false
 }
 
-// guardSegment is one simple command with the operator that came before it.
+// guardSegment is one simple command of the flat token stream. The checks
+// that look for a command anywhere in a text (guardTextFetches, guardNetFds,
+// guardPushBranch) read these; what flows between commands is followed by
+// guardFlow.
 type guardSegment struct {
-	toks  []shellToken
-	piped bool // the previous operator was | or |&
-	// procSubst: the segment is the body of a <( … ) written after a shell,
-	// eval or source command.
-	procSubst bool
+	toks []shellToken
 }
 
 func guardSplit(toks []shellToken) []guardSegment {
 	var segs []guardSegment
 	var cur []shellToken
-	piped, nextPiped := false, false
-	afterRead := false // the last non-separator token was an input redirection
-	procSubst, nextProcSubst := false, false
-	lastWasShell := false
-	flush := func() {
-		if len(cur) > 0 {
-			segs = append(segs, guardSegment{toks: cur, piped: piped, procSubst: procSubst})
-			lastWasShell = guardRunsText(cur)
-		}
-		cur = nil
-		piped, procSubst = nextPiped, nextProcSubst
-		nextPiped, nextProcSubst = false, false
-	}
 	for _, t := range toks {
 		if t.kind == tokSep {
-			nextPiped = t.value == "|" || t.value == "|&"
-			runsText := lastWasShell
 			if len(cur) > 0 {
-				runsText = guardRunsText(cur)
+				segs = append(segs, guardSegment{toks: cur})
 			}
-			nextProcSubst = t.value == "(" && afterRead && runsText
-			flush()
-			afterRead = false
+			cur = nil
 			continue
 		}
-		afterRead = t.kind == tokRedirRead
 		cur = append(cur, t)
 	}
-	flush()
+	if len(cur) > 0 {
+		segs = append(segs, guardSegment{toks: cur})
+	}
 	return segs
 }
 
 // guardRunsText reports whether the segment's program runs text it is given:
-// a shell, eval, or source.
+// a shell, eval, source, or an interpreter (python3 <(curl …) runs the
+// download as its script).
 func guardRunsText(seg []shellToken) bool {
-	words := stripLeadingAssignments(commandWords(seg))
-	vals, _ := unwrapShellWrappers(wordValues(words))
-	if len(vals) == 0 {
+	words := stripCommandPrefix(commandWords(seg))
+	if len(words) == 0 {
 		return false
 	}
-	prog := filepath.Base(vals[0])
-	return guardShells[prog] || prog == "eval" || prog == "source" || prog == "."
+	prog := filepath.Base(words[0].value)
+	return guardShells[prog] || prog == "eval" || prog == "source" || prog == "." ||
+		guardInterpreters[prog] || strings.HasPrefix(prog, "python3.")
 }
 
-var guardDiskDeviceRe = regexp.MustCompile(`^/dev/(r?disk[0-9]|sd[a-z]|hd[a-z]|vd[a-z]|xvd[a-z]|nvme[0-9]|mmcblk[0-9]|dm-[0-9]|md[0-9]|loop[0-9]|mapper/|k?mem$|port$)`)
+var guardDiskDeviceRe = lazyRegexp(`^/dev/(r?disk[0-9]|sd[a-z]|hd[a-z]|vd[a-z]|xvd[a-z]|nvme[0-9]|mmcblk[0-9]|dm-[0-9]|md[0-9]|loop[0-9]|mapper/|k?mem$|port$)`)
 
 // guardDiskDevice reports a disk, partition or kernel-memory device. It is
 // narrower than isRawDevicePath on purpose: /dev/null, /dev/fd/2, /dev/tty
@@ -276,66 +266,17 @@ func guardArgsNameDisk(args []string) bool {
 	return false
 }
 
+// guardCommand checks a command text that reads nothing on standard input
+// (guardText).
 func guardCommand(cmd, cwd string, depth int) guardResult {
-	var res guardResult
-	if depth > guardMaxDepth {
-		res.raise(guardAsk, "the command nests more shells than the guard reads")
-		return res
-	}
-	toks := tokenizeShell(cmd)
-	for _, t := range redirectTargets(toks) {
-		if !t.unresolved && guardDiskDevice(t.value) {
-			res.raise(guardDeny, "the command redirects output to the disk or memory device "+t.value)
-		}
-	}
-	branch := ""
-	if depth == 0 {
-		branch = guardPushBranch(toks, cwd)
-	}
-	fetched := false // an earlier command of this pipeline downloads or decodes
-	// literal is the text a pipeline carries when it is exactly one echo or
-	// printf of words the guard can read: `echo 'make test' | sh`.
-	literal, hasLiteral := "", false
-	for _, seg := range guardSplit(toks) {
-		if !seg.piped {
-			fetched, hasLiteral = false, false
-		}
-		words := stripLeadingAssignments(commandWords(seg.toks))
-		if len(words) == 0 {
-			continue
-		}
-		in := guardPipeIn{piped: seg.piped, fetched: fetched, literal: literal, hasLiteral: hasLiteral && seg.piped, branch: branch}
-		guardWords(words, cwd, depth, in, &res)
-		literal, hasLiteral = guardEchoText(words, seg.piped)
-		if seg.procSubst && guardFetchesOrDecodes(words) {
-			res.raise(guardDeny, "the command runs text that a download or a decoder produces")
-		}
-		if guardFetchesOrDecodes(words) {
-			fetched = true
-		}
-	}
-	for _, sub := range extractCommandSubsts(cmd) {
-		if strings.TrimSpace(sub) == "" {
-			continue
-		}
-		r := guardCommand(sub, cwd, depth+1)
-		res.raise(r.verdict, r.reason)
-	}
-	return res
+	return guardText(cmd, cwd, depth, guardStream{}, nil)
 }
 
-// guardUnwrap removes command wrappers and reports whether xargs was one of
-// them: the arguments of a command under xargs come from standard input.
+// guardUnwrap removes assignments, reserved words and command wrappers
+// (stripCommandPrefixXargs) and reports whether xargs or parallel was one of
+// them: the arguments of a command under them come from standard input.
 func guardUnwrap(words []shellToken) (rest []shellToken, viaXargs bool) {
-	vals := wordValues(words)
-	stripped, _ := unwrapShellWrappers(vals)
-	cut := len(vals) - len(stripped)
-	for _, v := range vals[:cut] {
-		if filepath.Base(v) == "xargs" {
-			viaXargs = true
-		}
-	}
-	return words[cut:], viaXargs
+	return stripCommandPrefixXargs(words)
 }
 
 func guardFetchesOrDecodes(words []shellToken) bool {
@@ -370,6 +311,81 @@ func guardFetchesOrDecodes(words []shellToken) bool {
 	case "uudecode":
 		return true
 	}
+	return guardDecompresses(prog, args) || guardPythonDecodes(prog, args)
+}
+
+// guardDecompressors are the programs that print or write decompressed
+// data whatever their options; guardCompressors decompress with -d,
+// --decompress or --uncompress. Decompressed text is text the command line
+// does not show, as base64 -d output is: zcat f.gz | sh runs it.
+var guardDecompressors = map[string]bool{
+	"zcat": true, "gzcat": true, "gunzip": true, "unpigz": true,
+	"bzcat": true, "bunzip2": true, "xzcat": true, "unxz": true,
+	"lzcat": true, "unlzma": true, "zstdcat": true, "unzstd": true,
+	"lz4cat": true, "unlz4": true, "uncompress": true, "brcat": true,
+}
+
+var guardCompressors = map[string]bool{
+	"gzip": true, "pigz": true, "bzip2": true, "pbzip2": true, "lbzip2": true,
+	"xz": true, "lzma": true, "zstd": true, "pzstd": true, "lz4": true,
+	"brotli": true, "compress": true, "lzip": true, "plzip": true, "lzop": true,
+}
+
+// guardDecompresses reports whether the program decompresses.
+func guardDecompresses(prog string, args []string) bool {
+	if guardDecompressors[prog] {
+		return true
+	}
+	if !guardCompressors[prog] {
+		return false
+	}
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "--decompress" || a == "--uncompress" ||
+			(strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a, 'd')) {
+			return true
+		}
+	}
+	return false
+}
+
+// guardPythonCodecs are the standard-library modules whose command line
+// decodes, with the options that select decoding.
+var guardPythonCodecs = map[string][]string{
+	"base64": {"-d", "-u", "--decode"},
+	"gzip":   {"-d", "--decompress"},
+}
+
+// guardPythonDecodes reports python -m base64 -d and python -m gzip -d.
+func guardPythonDecodes(prog string, args []string) bool {
+	if !guardInterpreters[prog] && !strings.HasPrefix(prog, "python3.") || !strings.HasPrefix(prog, "python") {
+		return false
+	}
+	for i, a := range args {
+		mod := ""
+		switch {
+		case a == "-m" && i+1 < len(args):
+			mod = args[i+1]
+		case strings.HasPrefix(a, "-m") && len(a) > 2:
+			mod = a[2:]
+		default:
+			continue
+		}
+		opts, ok := guardPythonCodecs[mod]
+		if !ok {
+			return false
+		}
+		for _, b := range args[i+1:] {
+			for _, o := range opts {
+				if b == o {
+					return true
+				}
+			}
+		}
+		return false
+	}
 	return false
 }
 
@@ -380,7 +396,7 @@ func guardTextFetches(text string, depth int) bool {
 		return true
 	}
 	for _, seg := range guardSplit(tokenizeShell(text)) {
-		if guardFetchesOrDecodes(stripLeadingAssignments(commandWords(seg.toks))) {
+		if guardFetchesOrDecodes(commandWords(seg.toks)) {
 			return true
 		}
 	}
@@ -392,10 +408,162 @@ func guardTextFetches(text string, depth int) bool {
 	return false
 }
 
-func guardArgsFetch(args []shellToken) bool {
-	for _, a := range args {
-		for _, sub := range extractCommandSubsts(a.raw) {
-			if guardTextFetches(sub, 0) {
+// guardSubstsFetch reports whether one of the command substitution texts
+// downloads or decodes.
+func guardSubstsFetch(subs []string) bool {
+	for _, sub := range subs {
+		if guardTextFetches(sub, 0) {
+			return true
+		}
+	}
+	return false
+}
+
+// guardRedirIn adds to in what a here-string or a here-document on
+// standard input gives the command. The shell feeds it the same way a
+// pipe does, so a shell, source or an interpreter that reads its program
+// from standard input runs it:
+//
+//   - text with the output of a download or a decoder (sh <<<"$(base64 -d
+//     f)", bash with $(curl -s URL) in an expanding here-document body) is
+//     fetched text;
+//   - a here-string the guard can read is a literal (sh <<<'make test');
+//   - any other here-string is text the guard cannot read.
+//
+// A here-document body with neither is read as commands by guardCommand.
+func guardRedirIn(toks []shellToken, docs []hereDoc, in *guardPipeIn) {
+	doc := 0
+	for i, t := range toks {
+		// Standard input copied from another descriptor (sh <&3, sh
+		// <&$REPLY, zsh <&p) or opened read-write on a socket (sh
+		// <>/dev/tcp/HOST/PORT).
+		if (t.kind == tokRedirDup && t.value == "<&" || t.kind == tokRedirWrite && t.value == "<>") &&
+			(t.fd == "" || t.fd == "0") && i+1 < len(toks) && toks[i+1].kind == tokWord {
+			w := toks[i+1]
+			if t.value == "<>" {
+				guardFdIn(w, in)
+			} else if w.unresolved || (w.value != "0" && w.value != "-") {
+				guardDupIn(in)
+			}
+			continue
+		}
+		if t.kind != tokRedirRead {
+			continue
+		}
+		heredoc := t.value == "<<" || t.value == "<<-"
+		var body *hereDoc
+		if heredoc {
+			if doc < len(docs) {
+				body = &docs[doc]
+			}
+			doc++
+		}
+		if t.fd != "" && t.fd != "0" {
+			continue
+		}
+		var operand *shellToken
+		if i+1 < len(toks) && toks[i+1].kind == tokWord {
+			operand = &toks[i+1]
+		}
+		switch {
+		case !heredoc && t.value == "<" && operand != nil:
+			guardFdIn(*operand, in)
+		case heredoc:
+			switch {
+			case body == nil:
+			case body.fetched(in.vars):
+				in.piped, in.fetched = true, true
+			case !body.outer():
+				// A body with nothing the shell expands is a literal.
+				in.piped, in.literal, in.hasLiteral = true, body.text(), true
+			}
+		case t.value == "<<<" && i+1 < len(toks) && toks[i+1].kind == tokWord:
+			w := toks[i+1]
+			switch {
+			case in.wordFetched(w):
+				in.piped, in.fetched = true, true
+			case !w.unresolved:
+				// A here-string ends with a newline.
+				in.piped, in.literal, in.hasLiteral = true, w.value+"\n", true
+			default:
+				in.piped = true
+			}
+		}
+	}
+}
+
+// guardFdIn adds to in what standard input opened on the file w gives the
+// command: a socket (/dev/tcp/HOST/PORT, which bash opens itself) is
+// fetched text, another descriptor (/dev/fd/3) is a copy of it.
+func guardFdIn(w shellToken, in *guardPipeIn) {
+	switch {
+	case guardSocketPath(w.value):
+		in.piped, in.fetched = true, true
+	case guardOtherFdPath(w.value):
+		guardDupIn(in)
+	}
+}
+
+// guardDupIn marks standard input as a copy of another descriptor. The
+// guard does not follow descriptors, so the text is fetched when the
+// command opens a socket or runs a downloader anywhere, and unknown text
+// otherwise.
+func guardDupIn(in *guardPipeIn) {
+	in.piped = true
+	if in.netFds {
+		in.fetched = true
+	}
+}
+
+// guardSocketPath reports a path that bash opens as a network socket in a
+// redirection.
+func guardSocketPath(p string) bool {
+	return strings.HasPrefix(p, "/dev/tcp/") || strings.HasPrefix(p, "/dev/udp/")
+}
+
+// guardOtherFdPath reports a path that names a descriptor of the process
+// other than standard input: /dev/fd/3, /proc/self/fd/3.
+func guardOtherFdPath(p string) bool {
+	p = path.Clean(p)
+	for _, dir := range []string{"/dev/fd/", "/proc/self/fd/", "/proc/thread-self/fd/"} {
+		if n := strings.TrimPrefix(p, dir); n != p && isAllDigits(n) && n != "0" {
+			return true
+		}
+	}
+	return false
+}
+
+// guardNetFds reports whether the command can leave fetched text on a
+// file descriptor: it opens /dev/tcp or /dev/udp in a redirection, runs
+// zsh's ztcp or zsocket (which leave the socket's descriptor in $REPLY), or
+// runs a downloader or a decoder anywhere (coproc curl URL, exec 3<
+// <(curl URL)).
+func guardNetFds(toks []shellToken) bool {
+	for i, t := range toks {
+		if isRedirKind(t.kind) && i+1 < len(toks) && toks[i+1].kind == tokWord && guardSocketPath(toks[i+1].value) {
+			return true
+		}
+	}
+	for _, seg := range guardSplit(toks) {
+		words := stripShellGrammar(commandWords(seg.toks))
+		// coproc CMD and bash's coproc NAME { CMD; } run CMD with its
+		// output on a descriptor (zsh <&p, bash <&${NAME[0]}).
+		if len(words) > 0 && words[0].value == "coproc" {
+			words = words[1:]
+			if len(words) > 1 && words[1].value == "{" {
+				words = words[1:]
+			}
+			words = stripShellGrammar(words)
+		}
+		if len(words) == 0 {
+			continue
+		}
+		if guardFetchesOrDecodes(words) {
+			return true
+		}
+		if rest, _ := guardUnwrap(words); len(rest) > 0 {
+			switch filepath.Base(rest[0].value) {
+			case "ztcp", "zsocket":
 				return true
 			}
 		}
@@ -406,57 +574,165 @@ func guardArgsFetch(args []shellToken) bool {
 // guardPipeIn describes what a command's standard input carries.
 type guardPipeIn struct {
 	piped, fetched bool
-	literal        string
-	hasLiteral     bool
+	// netFds: the command opens a socket (/dev/tcp, ztcp, zsocket) or runs
+	// a downloader or a decoder, whose output another file descriptor can
+	// carry (guardNetFds). Standard input copied from such a descriptor
+	// is fetched text.
+	netFds     bool
+	literal    string
+	hasLiteral bool
 	// branch is the checked-out branch a push without a branch name sends,
 	// when the guard could read it (guardPushBranch). Empty otherwise.
 	branch string
+	// vars are the variables that hold fetched text (guardFlow.vars): a
+	// word that expands one is fetched (wordFetched), and a shell or eval
+	// that runs it runs fetched text.
+	vars map[string]bool
+	// carried: a <(LIST) the command reads holds fetched text.
+	carried bool
+	// funcs are the functions the text defines; a call is read through
+	// the body (guardFlow.simple).
+	funcs map[string]*flowCmd
+	// assigns are the assignments before the command (GIT_PAGER=… git
+	// log), which the caller removed from its words.
+	assigns []shellToken
+	// text is the command text the words come from, and top reports that
+	// it is the text the agent runs, not one a shell or eval runs inside
+	// it, which may inherit variables the outer text sets
+	// (guardProgUnread).
+	text string
+	top  bool
+	// names are the files and program names the command text wrote or
+	// set before this command (shell_guard_names.go).
+	names *guardNames
 }
 
-// guardEchoText returns the words of an echo or printf that starts a
-// pipeline, when every word is readable.
-func guardEchoText(words []shellToken, piped bool) (string, bool) {
-	if piped || len(words) == 0 {
-		return "", false
+// guardProgUnread reports that the guard cannot read the program a word
+// names: its file name holds an expansion the guard cannot read
+// ($(echo r)m, "${p}m"), or an unquoted expansion in it may split into
+// words (mkfs.ext4${x}/dev/sda1 with x=" " runs mkfs.ext4 /dev/sda1). An
+// unquoted $NAME/ that starts a directory ($HOME/bin/tool) reads the
+// environment: it is accepted in the text the agent runs when that text
+// does not set NAME.
+func guardProgUnread(p shellToken, in guardPipeIn) bool {
+	if shellAssignRe.MatchString(p.raw) {
+		// a[$((i+1))]=x assigns an array element; it runs no program.
+		return false
 	}
-	prog := words[0].value
-	if prog != "echo" && prog != "printf" {
-		return "", false
+	base := p.marked
+	if k := strings.LastIndexByte(base, '/'); k >= 0 {
+		base = base[k+1:]
 	}
-	var parts []string
-	for _, w := range words[1:] {
-		if w.unresolved {
-			return "", false
-		}
-		if prog == "echo" && (w.value == "-n" || w.value == "-e" || w.value == "-E") {
-			continue
-		}
-		parts = append(parts, w.value)
+	if strings.IndexByte(base, shellUnresolvedMark) >= 0 {
+		return true
 	}
-	return strings.Join(parts, " "), true
+	if p.bare == 0 {
+		return false
+	}
+	return p.bare > 1 || p.bareLead == "" || !in.top || !nameOnlyExpanded(in.text, p.bareLead)
 }
 
 func guardWords(words []shellToken, cwd string, depth int, in guardPipeIn, res *guardResult) {
 	piped, fetched := in.piped, in.fetched
 	rest, viaXargs := guardUnwrap(words)
+	// streamTainted: the command reads fetched text, on standard input, in
+	// a word or in a <(LIST) (shell_guard_consume.go). usesFetched: a word
+	// names a file a download or a decoder in the text wrote
+	// (shell_guard_fetched.go). tainted: either.
+	streamTainted := piped && fetched || in.carried || in.anyFetched(words)
+	usesFetched := len(rest) > 0 && in.names.namesFetched(rest[1:], cwd)
+	tainted := streamTainted || usesFetched
+	if viaXargs && len(rest) > 0 && !rest[0].unresolved && in.names.namesFetched(words[:len(words)-len(rest)], cwd) {
+		// xargs -a FILE reads the arguments of the command it runs from a
+		// fetched file, as from a fetched standard input.
+		if p := filepath.Base(rest[0].value); !guardConsumes(p, rest[1:], in) && !guardFetchedFileUsers[p] {
+			res.raise(guardAsk, "xargs runs "+p+" with arguments read from a file that a download or a decoder in the same command wrote")
+		}
+	}
+	// What the wrappers run: su -c TEXT, sudo -s reading standard input.
+	runs, unsure := wrapperRuns(words)
+	guardRuns(runs, cwd, depth, in, res)
+	// The assignments the command runs with: before it, in the words of
+	// a wrapper (env GIT_SSH_COMMAND=… git fetch) and of a declaration
+	// (export GIT_PAGER=…). The values git runs are read here for any
+	// command (a script may run git); git reads them with its arguments.
+	env := append(slices.Clip(in.assigns), words[:len(words)-len(rest)]...)
+	gitArgs, isGit := gitArgv(rest)
+	if len(rest) > 0 && !rest[0].unresolved && flowDeclarations[filepath.Base(rest[0].value)] {
+		env = append(env, rest[1:]...)
+	}
+	// The assignments the text exported before the command, which the
+	// program inherits (export BASH_ENV=…; bash run.sh).
+	ownEnv := env
+	exported, done := in.names.exportedEnv(ownEnv)
+	env = append(env, exported...)
+	// The files a program loads as code before it runs (BASH_ENV,
+	// NODE_OPTIONS=--require FILE, LD_PRELOAD, node -r FILE).
+	guardLoads(env, rest, cwd, depth, in, res)
+	if !isGit {
+		// The program that reads the values: a value the guard cannot
+		// read counts when the program runs it (PAGER=$x man ls).
+		envProg := ""
+		if len(rest) > 0 && !rest[0].unresolved {
+			envProg = filepath.Base(rest[0].value)
+		}
+		guardGitFindings(readCommandEnv(env, envProg), "", cwd, depth, in, res)
+	}
+	done()
+	if in.names != nil && in.names.exportUnread && len(rest) > 0 && !rest[0].unresolved && !guardConsumes(filepath.Base(rest[0].value), rest[1:], in) {
+		res.raise(guardAsk, "an earlier part of the command exports a variable whose name the guard cannot read, so the guard does not know the environment "+filepath.Base(rest[0].value)+" runs with")
+	}
+	for _, w := range words {
+		if w.ifsUnknown {
+			res.raise(guardAsk, "the command splits its words at an IFS value the guard cannot read")
+			break
+		}
+	}
+	if tainted && unsure {
+		res.raise(guardAsk, "the command reads downloaded or decoded text under a wrapper whose options the guard cannot read")
+	}
 	if len(rest) == 0 {
 		return
 	}
+	if tainted && rest[0].unresolved {
+		// A program name the guard cannot read (s${x}h, $(echo s)h) is
+		// not known to read the text as data. A value that names a
+		// shell is still denied below.
+		res.raise(guardAsk, "the program name comes from an expansion the guard cannot read, and it reads downloaded or decoded text")
+	}
 	if rest[0].value == "" {
-		if rest[0].unresolved {
+		if in.wordFetched(rest[0]) {
+			res.raise(guardDeny, "the command runs text that a download or a decoder produces")
+		} else if in.names.knows(rest[0], cwd) {
+			// "$t" names a file an earlier part of the text wrote: it
+			// runs what that file holds.
+			guardRunNamed(rest, cwd, depth, in, res)
+		} else if rest[0].unresolved {
 			res.raise(guardAsk, "the program name comes from an expansion the guard cannot read")
 		}
+		return
+	}
+	if guardProgUnread(rest[0], in) {
+		res.raise(guardAsk, "the program name holds an expansion the guard cannot read, so the guard does not know which program runs")
+	}
+	// A name an earlier part of the text wrote or set: a script file, a
+	// renamed program, an alias (shell_guard_names.go).
+	if guardRunNamed(rest, cwd, depth, in, res) {
 		return
 	}
 	prog := filepath.Base(rest[0].value)
 	args := rest[1:]
 	vals := wordValues(args)
+	if fam := interpCodeFamily(prog); fam != "" {
+		guardInlineCode(fam, rest, cwd, depth, in, res)
+	}
+	guardStdinCode(prog, args, cwd, depth, in, res)
 
 	switch {
 	case guardShells[prog]:
-		guardShell(args, cwd, depth, in, res)
+		guardShell(prog, args, cwd, depth, in, res)
 	case prog == "eval":
-		if guardArgsFetch(args) {
+		if in.anyFetched(args) {
 			res.raise(guardDeny, "the command evaluates text that a download or a decoder produces")
 			return
 		}
@@ -467,20 +743,47 @@ func guardWords(words []shellToken, cwd string, depth int, in guardPipeIn, res *
 			}
 			return
 		}
-		r := guardCommand(text, cwd, depth+1)
+		// eval runs the text in the same shell, on the same standard input.
+		r := guardTextIn(text, cwd, depth+1, in.stream(), in.vars, in.names)
 		res.raise(r.verdict, r.reason)
 	case prog == "source" || prog == ".":
-		if guardArgsFetch(args) {
+		if in.anyFetched(args) {
 			res.raise(guardDeny, "the command sources text that a download or a decoder produces")
+			return
+		}
+		// fish source with no file, source -, and source /dev/stdin read
+		// the commands from standard input (curl … | source).
+		if len(vals) == 0 || vals[0] == "-" || guardStdinPath(vals[0]) {
+			guardStdinText(in, cwd, depth, res)
+		} else if guardOtherFdPath(vals[0]) {
+			// source /dev/fd/3 reads the descriptor as its script.
+			fd := in
+			guardFdIn(args[0], &fd)
+			guardStdinText(fd, cwd, depth, res)
+		} else {
+			guardRunScript(args, 0, guardSinkScript, cwd, depth, in, res, func(a []shellToken) {
+				guardWords(append([]shellToken{rest[0]}, a...), cwd, depth+1, in, res)
+			})
 		}
 	case guardInterpreters[prog] || strings.HasPrefix(prog, "python3."):
-		if piped && fetched && guardReadsStdin(vals) {
+		if guardInterpCodeFetches(prog, args, in) {
+			res.raise(guardDeny, "the command runs text that a download or a decoder produces")
+			return
+		}
+		if piped && fetched && guardReadsStdin(prog, vals) {
 			res.raise(guardDeny, "the command pipes downloaded or decoded text into "+prog)
+		}
+		// The commands the inline code starts (python -c 'os.system(…)').
+		guardRuns(commandRuns(rest), cwd, depth, in, res)
+		if k := guardInterpScript(prog, vals); k >= 0 {
+			guardRunScript(args, k, guardSinkInterp, cwd, depth, in, res, func(a []shellToken) {
+				guardWords(append([]shellToken{rest[0]}, a...), cwd, depth+1, in, res)
+			})
 		}
 	case prog == "rm":
 		guardRm(args, cwd, viaXargs, res)
 	case prog == "find":
-		guardFind(args, cwd, depth, res)
+		guardFind(args, cwd, depth, in, res)
 	case prog == "dd":
 		for _, a := range vals {
 			if strings.HasPrefix(a, "of=") && guardDiskDevice(a[3:]) {
@@ -509,53 +812,198 @@ func guardWords(words []shellToken, cwd string, depth int, in guardPipeIn, res *
 		}
 	case prog == "shutdown" || prog == "reboot" || prog == "halt" || prog == "poweroff":
 		res.raise(guardAsk, prog+" stops the machine")
-	case prog == "git":
-		guardGit(vals, in.branch, res)
+	case isGit:
+		_, done := in.names.exportedEnv(ownEnv)
+		c := readGitCall(env, gitArgs)
+		guardGitFindings(c, in.branch, cwd, depth, in, res)
+		done()
 	default:
 		if isMutatingProg(prog, wordValues(rest)) && guardArgsNameDisk(vals) {
 			res.raise(guardDeny, prog+" writes to a disk or memory device")
 		}
+		// trap TEXT, watch TEXT.
+		cr := commandRuns(rest)
+		guardRuns(cr, cwd, depth, in, res)
+		// The commands inline interpreter code starts (bun -e, deno eval)
+		// do not make the interpreter read its standard input as data.
+		if !tainted || len(runs) > 0 || len(cr) > 0 && interpCodeFamily(prog) == "" || rest[0].unresolved {
+			return
+		}
+		if _, ok := in.funcs[prog]; ok && rest[0].raw == rest[0].value {
+			return // a function call: its body is read with the input
+		}
+		if guardConsumes(prog, args, in) || !streamTainted && guardFetchedFileUsers[prog] {
+			return
+		}
+		if streamTainted {
+			res.raise(guardAsk, prog+" reads downloaded or decoded text, and the guard does not know that it only reads it as data")
+		} else {
+			res.raise(guardAsk, prog+" is given a file that a download or a decoder in the same command wrote, and the guard does not know that it only reads it as data")
+		}
 	}
 }
 
-// guardReadsStdin: an interpreter with no script argument, or with "-", reads
-// its program from standard input.
-func guardReadsStdin(args []string) bool {
-	for _, a := range args {
-		if a == "-" {
+// guardInterpArgOpts are the interpreter options whose value may be the next
+// word (python3 -W ignore, node -r dotenv/config, perl -I lib): that word is
+// not a script file.
+var guardInterpArgOpts = map[string]map[string]bool{
+	"python": {"-W": true, "-X": true, "--check-hash-based-pycs": true},
+	"node": {"-r": true, "--require": true, "--import": true, "--loader": true,
+		"--experimental-loader": true, "-C": true, "--conditions": true,
+		"--input-type": true, "--title": true, "--env-file": true},
+	"perl": {"-I": true, "-M": true, "-m": true},
+	"ruby": {"-I": true, "-r": true, "-C": true, "-E": true},
+	"php":  {"-c": true, "-d": true, "-z": true},
+}
+
+// guardInterpCodeOpts are the interpreter options whose value is the
+// program text: python3 -c CODE, perl -e CODE, node --eval CODE.
+var guardInterpCodeOpts = map[string]map[string]bool{
+	"python": {"-c": true},
+	"perl":   {"-e": true, "-E": true},
+	"ruby":   {"-e": true},
+	"node":   {"-e": true, "--eval": true, "-p": true, "--print": true},
+	"php":    {"-r": true},
+}
+
+// guardInterpCodeFetches reports whether an interpreter runs program text
+// that a download or a decoder produces: the value of a program-text
+// option (python3 -c "$(base64 -d f)", node -e "$(curl -s URL)"), or any
+// option word before the script, that holds such a substitution.
+func guardInterpCodeFetches(prog string, args []shellToken, in guardPipeIn) bool {
+	family := strings.TrimRight(prog, "0123456789.")
+	code, argOpts := guardInterpCodeOpts[family], guardInterpArgOpts[family]
+	for i := 0; i < len(args); i++ {
+		if in.wordFetched(args[i]) {
+			return true
+		}
+		v := args[i].value
+		if v == "-" || !strings.HasPrefix(v, "-") {
+			return false // the script, or standard input
+		}
+		if code[v] || argOpts[v] {
+			i++
+			if i < len(args) && in.wordFetched(args[i]) {
+				return true
+			}
+			if code[v] {
+				return false // the words after the program are its arguments
+			}
+		}
+	}
+	return false
+}
+
+// guardStdinPath reports a path that names the process's own standard
+// input: `bash /dev/stdin` reads the pipe as its script.
+func guardStdinPath(p string) bool {
+	switch path.Clean(p) {
+	case "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0":
+		return true
+	}
+	return false
+}
+
+// guardInterpScript returns the index of the script file an interpreter
+// runs among its arguments, or -1 when it runs a program text (-c, -e) or
+// standard input.
+func guardInterpScript(prog string, args []string) int {
+	family := strings.TrimRight(prog, "0123456789.")
+	code, argOpts := guardInterpCodeOpts[family], guardInterpArgOpts[family]
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-" || a == "--" && i+1 >= len(args):
+			return -1
+		case a == "--":
+			return i + 1
+		case !strings.HasPrefix(a, "-"):
+			return i
+		case code[a] || a == "-m":
+			return -1
+		case argOpts[a]:
+			i++
+		}
+	}
+	return -1
+}
+
+// guardReadsStdin: an interpreter with no script argument, with "-", or with
+// a script path that is standard input, reads its program from standard input.
+func guardReadsStdin(prog string, args []string) bool {
+	family := strings.TrimRight(prog, "0123456789.")
+	argOpts := guardInterpArgOpts[family]
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "-" || guardStdinPath(a) {
 			return true
 		}
 		if !strings.HasPrefix(a, "-") {
 			return false
 		}
-		if a == "-c" || a == "-e" {
+		if (a == "-c" && family != "php") || a == "-e" {
 			return false
+		}
+		if argOpts[a] {
+			i++
 		}
 	}
 	return true
 }
 
-func guardShell(args []shellToken, cwd string, depth int, in guardPipeIn, res *guardResult) {
-	piped, fetched := in.piped, in.fetched
-	for i, a := range args {
-		v := a.value
-		if v == "--" {
+// guardShellLongArg are the long shell options whose value is the next word.
+var guardShellLongArg = map[string]bool{"--rcfile": true, "--init-file": true, "--emulate": true}
+
+func guardShell(prog string, args []shellToken, cwd string, depth int, in guardPipeIn, res *guardResult) {
+	if prog == "fish" {
+		guardFish(args, cwd, depth, in, res)
+		return
+	}
+	for i := 0; i < len(args); i++ {
+		v := args[i].value
+		if v == "--" || v == "-" {
 			break
 		}
-		if !strings.HasPrefix(v, "-") || strings.HasPrefix(v, "--") {
-			if strings.HasPrefix(v, "--") {
-				continue
+		if strings.HasPrefix(v, "--") {
+			if guardShellLongArg[v] {
+				i++
 			}
-			return // a script file: nothing to read here
+			continue
 		}
-		if !strings.ContainsRune(v, 'c') {
+		if len(v) < 2 || (v[0] != '-' && v[0] != '+') {
+			if guardStdinPath(v) {
+				break
+			}
+			// A script read from another descriptor (sh /dev/fd/3) is
+			// standard input copied from it.
+			if guardOtherFdPath(v) || guardSocketPath(v) {
+				fd := in
+				guardFdIn(args[i], &fd)
+				guardStdinText(fd, cwd, depth, res)
+			}
+			// A script file an earlier part of the text wrote
+			// (shell_guard_names.go).
+			guardRunScript(args, i, guardSinkScript, cwd, depth, in, res, func(a []shellToken) {
+				guardShell(prog, a, cwd, depth+1, in, res)
+			})
+			return
+		}
+		if v[0] == '+' || !strings.ContainsRune(v, 'c') {
+			if strings.ContainsRune(v, 's') {
+				// -s: the commands come from standard input and the
+				// words after it are arguments (curl … | sh -s stable).
+				break
+			}
+			if strings.ContainsAny(v[1:], "oO") {
+				i++ // -o NAME, -O NAME, +o NAME
+			}
 			continue
 		}
 		if i+1 >= len(args) {
 			return
 		}
 		script := args[i+1]
-		if guardArgsFetch([]shellToken{script}) {
+		if in.wordFetched(script) {
 			res.raise(guardDeny, "the command runs text that a download or a decoder produces")
 			return
 		}
@@ -563,18 +1011,53 @@ func guardShell(args []shellToken, cwd string, depth int, in guardPipeIn, res *g
 			res.raise(guardAsk, "the shell runs text the guard cannot read")
 			return
 		}
-		r := guardCommand(script.value, cwd, depth+1)
+		// The text reads the shell's standard input (curl … | bash -c 'sh').
+		r := guardTextIn(script.value, cwd, depth+1, in.stream(), in.vars, in.names)
 		res.raise(r.verdict, r.reason)
 		return
 	}
 	// No -c and no script file: the shell reads standard input.
-	if piped && fetched {
+	guardStdinText(in, cwd, depth, res)
+}
+
+// guardStdinText checks a shell that runs the commands on its standard
+// input.
+func guardStdinText(in guardPipeIn, cwd string, depth int, res *guardResult) {
+	if in.piped && in.fetched {
 		res.raise(guardDeny, "the command pipes downloaded or decoded text into a shell")
-	} else if piped && in.hasLiteral {
-		r := guardCommand(in.literal, cwd, depth+1)
+	} else if in.piped && in.hasLiteral {
+		r := guardTextIn(in.literal, cwd, depth+1, guardStream{}, nil, in.names)
 		res.raise(r.verdict, r.reason)
-	} else if piped {
+	} else if in.piped {
 		res.raise(guardAsk, "the command pipes text into a shell")
+	}
+}
+
+// guardFish checks a fish call. fish has options of its own: every -c,
+// --command, -C and --init-command text runs, also after an option that
+// takes a value (fish -d 3 -c TEXT) and glued to its letter (-ic'TEXT').
+// parseShellCall reads them and rewrites each text in POSIX syntax.
+func guardFish(args []shellToken, cwd string, depth int, in guardPipeIn, res *guardResult) {
+	c := parseShellCall("fish", args)
+	for _, t := range c.commands {
+		if in.wordFetched(t) {
+			res.raise(guardDeny, "the command runs text that a download or a decoder produces")
+			continue
+		}
+		if strings.TrimSpace(t.value) == "" {
+			if t.unresolved {
+				res.raise(guardAsk, "the shell runs text the guard cannot read")
+			}
+			continue
+		}
+		r := guardTextIn(t.value, cwd, depth+1, in.stream(), in.vars, in.names)
+		res.raise(r.verdict, r.reason)
+	}
+	if !c.known {
+		res.raise(guardAsk, "the shell takes options the guard cannot read")
+	}
+	if c.stdin || c.runsInput {
+		guardStdinText(in, cwd, depth, res)
 	}
 }
 
@@ -609,16 +1092,20 @@ func guardRm(args []shellToken, cwd string, viaXargs bool, res *guardResult) {
 		unresolved = false
 	}
 	worst := guardPathSafe
-	catastrophic := ""
+	// hit records a catastrophic target apart from its text: the text of
+	// a word can be empty (rm -rf / ""), and the first one is named.
+	hit, catastrophic := false, ""
 	for _, t := range targets {
 		switch guardClassifyPath(t, cwd) {
 		case guardPathCatastrophic:
-			catastrophic = t.raw
+			if !hit {
+				hit, catastrophic = true, t.raw
+			}
 		case guardPathOther:
 			worst = guardPathOther
 		}
 	}
-	if catastrophic != "" && (recursive || unresolved) {
+	if hit && (recursive || unresolved) {
 		res.raise(guardDeny, "recursive delete of "+catastrophic+", a system or home directory")
 		return
 	}
@@ -637,7 +1124,7 @@ func guardRm(args []shellToken, cwd string, viaXargs bool, res *guardResult) {
 		res.raise(guardAsk, "rm takes flags or targets from an expansion the guard cannot read")
 		return
 	}
-	if len(targets) == 0 || worst != guardPathSafe || catastrophic != "" {
+	if len(targets) == 0 || worst != guardPathSafe || hit {
 		res.raise(guardAsk, "recursive delete outside the build and temporary directories")
 	}
 }
@@ -665,7 +1152,7 @@ func guardLongPrefix(args []string, long string) bool {
 	return false
 }
 
-func guardFind(args []shellToken, cwd string, depth int, res *guardResult) {
+func guardFind(args []shellToken, cwd string, depth int, in guardPipeIn, res *guardResult) {
 	vals := wordValues(args)
 	var roots []shellToken
 	for _, a := range args {
@@ -695,7 +1182,19 @@ func guardFind(args []shellToken, cwd string, depth int, res *guardResult) {
 			}
 			if end > i+1 && depth < guardMaxDepth {
 				var inner guardResult
-				guardWords(args[i+1:end], cwd, depth+1, guardPipeIn{}, &inner)
+				exec := guardPipeIn{vars: in.vars, text: in.text, top: in.top, names: in.names}
+				guardWords(args[i+1:end], cwd, depth+1, exec, &inner)
+				// {} can be a file an earlier part of the text wrote:
+				// find . -name x.sh -exec sh {} \;.
+				for _, f := range in.names.found() {
+					words := slices.Clone(args[i+1 : end])
+					for k, w := range words {
+						if strings.Contains(w.value, "{}") {
+							words[k] = guardNamedWord(strings.ReplaceAll(w.value, "{}", f))
+						}
+					}
+					guardWords(words, cwd, depth+1, exec, &inner)
+				}
 				if inner.verdict == guardAllow {
 					continue
 				}
@@ -714,15 +1213,45 @@ func guardFind(args []shellToken, cwd string, depth int, res *guardResult) {
 var gitValueOpts = map[string]bool{
 	"-C": true, "-c": true, "--git-dir": true, "--work-tree": true,
 	"--namespace": true, "--super-prefix": true, "--config-env": true,
-	"--exec-path": true,
+	"--attr-source": true,
 }
 
+// gitPushValueOpts are the options of the git push programs that take the
+// next word as their value (send-pack --remote NAME).
 var gitPushValueOpts = map[string]bool{
 	"--repo": true, "-o": true, "--push-option": true, "--receive-pack": true,
-	"--exec": true,
+	"--exec": true, "--remote": true,
 }
 
-var guardProtectedBranch = regexp.MustCompile(`^(main|master|trunk|production|release|release/.+)$`)
+// gitPushProgs are the git subcommands that update the refs of another
+// repository: push, and send-pack and http-push, the plumbing push runs.
+// guardGitPush and isGitForcePush read each the same way.
+var gitPushProgs = map[string]bool{"push": true, "send-pack": true, "http-push": true}
+
+var guardProtectedBranch = lazyRegexp(`^(main|master|trunk|production|release|release/.+)$`)
+
+// guardGitFindings checks what a git call runs (readGitCall): the command
+// texts, as any command text is checked, and each git command line, the
+// first one (as written) with the branch a push without one sends.
+func guardGitFindings(c gitCall, branch, cwd string, depth int, in guardPipeIn, res *guardResult) {
+	guardRuns(c.runs, cwd, depth, in, res)
+	guardRuns(c.aliasRuns, cwd, depth, in, res)
+	for _, d := range c.dirs {
+		res.raise(guardAsk, "git runs hooks or programs from a directory the command names ("+d+")")
+	}
+	if c.keyUnread {
+		res.raise(guardAsk, "git is given a setting whose name the guard cannot read")
+	}
+	if c.aliasUnread {
+		res.raise(guardAsk, "git runs an alias whose value or name the guard cannot read")
+	}
+	for k, argv := range c.readings {
+		if k > 0 {
+			branch = ""
+		}
+		guardGit(wordValues(argv), branch, res)
+	}
+}
 
 func guardGit(args []string, branch string, res *guardResult) {
 	i := 0
@@ -759,11 +1288,11 @@ func guardGit(args []string, branch string, res *guardResult) {
 		return false
 	}
 	switch sub {
-	case "push":
-		if i > 0 {
+	case "push", "send-pack", "http-push":
+		if i > 0 || sub != "push" {
 			branch = "" // -C, --git-dir, -c: another repository or configuration
 		}
-		guardGitPush(rest, branch, res)
+		guardGitPush(sub, rest, branch, res)
 	case "reset":
 		if has("--hard") {
 			res.raise(guardAsk, "git reset --hard discards uncommitted work")
@@ -785,16 +1314,31 @@ func guardGit(args []string, branch string, res *guardResult) {
 	}
 }
 
-func guardGitPush(rest []string, branch string, res *guardResult) {
-	force := isGitForcePush(append([]string{"push"}, rest...))
-	wide := false
+// guardGitPush judges a call of a git push program (gitPushProgs): sub is
+// the program, rest the words after it. The rules are the same for each:
+// force (--force, -f, --force-with-lease, a +refspec) to a protected branch
+// is denied and to any other asks; a delete (:dst, --delete, -d, -D), a
+// mirror, --all and --prune ask; a ref the guard cannot read asks, as it
+// may force or delete. git push alone also asks for a push to a protected
+// branch and for one that names no branch: send-pack and http-push are the
+// plumbing push runs, given the refs to update, and without a ref they
+// update only the branches both sides have, fast-forward only.
+func guardGitPush(sub string, rest []string, branch string, res *guardResult) {
+	plumbing := sub != "push"
+	force := isGitForcePush(append([]string{sub}, rest...))
+	wide, unread := false, false
 	var pos []string
 	for i := 0; i < len(rest); i++ {
 		a := rest[i]
 		switch {
-		case a == "--all" || a == "--mirror" || a == "--delete" || a == "-d" || a == "--prune":
+		case a == "--all" || a == "--mirror" || a == "--delete" || a == "--prune" || a == "-D" || shortClusterHas(a, "d", "o"):
+			// -D: http-push deletes the ref without its checks.
 			wide = true
-		case gitPushValueOpts[a]:
+		case a == "--stdin":
+			// send-pack --stdin: more refs, from standard input.
+			unread = true
+		case gitPushValueOpts[a] || len(a) > 2 && a[0] == '-' && a[1] != '-' && strings.IndexByte(a, 'o') == len(a)-1:
+			// -o VALUE, also last in a cluster (-fo VALUE).
 			i++
 		case strings.HasPrefix(a, "-"):
 		default:
@@ -810,8 +1354,11 @@ func guardGitPush(rest []string, branch string, res *guardResult) {
 	if branch != "" && len(pos) <= 1 {
 		refspecs = []string{branch}
 	}
-	protected, unknown := false, len(refspecs) == 0
+	protected, unknown := false, len(refspecs) == 0 && !plumbing
 	for _, r := range refspecs {
+		if plumbing && (r == "" || strings.Contains(r, "$")) {
+			unread = true // a +ref or :ref may hide in it; git push asks below
+		}
 		if branch != "" && (r == "HEAD" || r == "+HEAD") {
 			r = strings.TrimSuffix(r, "HEAD") + branch
 		}
@@ -837,6 +1384,9 @@ func guardGitPush(rest []string, branch string, res *guardResult) {
 		res.raise(guardAsk, "force-push rewrites the remote branch")
 	case wide:
 		res.raise(guardAsk, "the push deletes remote refs or pushes every ref")
+	case unread:
+		res.raise(guardAsk, "the push names a ref the guard cannot read, which may force or delete it")
+	case plumbing:
 	case protected:
 		res.raise(guardAsk, "push to a protected branch")
 	case unknown:
@@ -895,7 +1445,7 @@ func guardPushBranch(toks []shellToken, cwd string) string {
 		if fi, err := os.Stat(dot); err == nil {
 			if fi.IsDir() {
 				gitDir = dot
-			} else if b, err := os.ReadFile(dot); err == nil {
+			} else if b, err := guardReadGitFile(dot); err == nil {
 				line := strings.TrimSpace(string(b))
 				if !strings.HasPrefix(line, "gitdir:") || strings.Contains(line, "\n") {
 					return ""
@@ -911,7 +1461,10 @@ func guardPushBranch(toks []shellToken, cwd string) string {
 			return ""
 		}
 	}
-	head, err := os.ReadFile(filepath.Join(gitDir, "HEAD"))
+	if gitDir == "" {
+		return ""
+	}
+	head, err := guardReadGitFile(filepath.Join(gitDir, "HEAD"))
 	if err != nil {
 		return ""
 	}
@@ -925,12 +1478,14 @@ func guardPushBranch(toks []shellToken, cwd string) string {
 	}
 	// A linked worktree keeps its configuration in the main repository.
 	common := gitDir
-	if b, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
+	if b, err := guardReadGitFile(filepath.Join(gitDir, "commondir")); err == nil {
 		c := strings.TrimSpace(string(b))
 		if !filepath.IsAbs(c) {
 			c = filepath.Join(gitDir, c)
 		}
 		common = c
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return ""
 	}
 	configs := []string{filepath.Join(common, "config"), filepath.Join(gitDir, "config.worktree")}
 	if home, err := os.UserHomeDir(); err == nil {
@@ -940,11 +1495,11 @@ func guardPushBranch(toks []shellToken, cwd string) string {
 		configs = append(configs, filepath.Join(x, "git", "config"))
 	}
 	for _, c := range configs {
-		b, err := os.ReadFile(c)
-		if err != nil {
+		b, err := guardReadGitFile(c)
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		if !guardPushConfigPlain(string(b), name, sawOther) {
+		if err != nil || !guardPushConfigPlain(string(b), name, sawOther) {
 			return ""
 		}
 	}
@@ -961,7 +1516,48 @@ func guardPushBranch(toks []shellToken, cwd string) string {
 	return name
 }
 
-var guardConfigSection = regexp.MustCompile(`^\[\s*([A-Za-z0-9-]+)(?:\s+"((?:[^"\\]|\\.)*)")?\s*\]`)
+// guardGitFileCap is the most bytes guardReadGitFile reads of one file of a
+// repository: HEAD, a .git file and commondir hold one line, and a
+// configuration file is short.
+const guardGitFileCap = 1 << 20
+
+// errGuardGitFile is the error of guardReadGitFile for a file it does not
+// read: not a regular file, changed while opened, or longer than the cap.
+var errGuardGitFile = errors.New("not a small regular file")
+
+// guardReadGitFile reads a file of the repository the command runs in. The
+// repository is the agent's, so the file can be a FIFO, which blocks an open
+// for reading until a writer comes, or a link to /dev/zero or a huge file,
+// which os.ReadFile reads until memory runs out. Only a regular file of at
+// most guardGitFileCap bytes is read; it is opened without blocking.
+func guardReadGitFile(p string) ([]byte, error) {
+	fi, err := os.Stat(p)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > guardGitFileCap {
+		return nil, errGuardGitFile
+	}
+	f, err := os.OpenFile(p, os.O_RDONLY|guardOpenFlags, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	open, err := f.Stat()
+	if err != nil || !open.Mode().IsRegular() || !os.SameFile(fi, open) {
+		return nil, errGuardGitFile
+	}
+	b, err := io.ReadAll(io.LimitReader(f, guardGitFileCap+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > guardGitFileCap {
+		return nil, errGuardGitFile
+	}
+	return b, nil
+}
+
+var guardConfigSection = lazyRegexp(`^\[\s*([A-Za-z0-9-]+)(?:\s+"((?:[^"\\]|\\.)*)")?\s*\]`)
 
 // guardPushConfigPlain reports whether a git configuration text leaves a
 // push of branch to its default: no include, no push.default other than

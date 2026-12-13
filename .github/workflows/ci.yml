@@ -87,7 +87,12 @@ jobs:
 
       - name: Coverage on critical packages
         run: |
+          set -euo pipefail
           go test -cover -count=1 ./pkg/audit ./pkg/engine ./pkg/sqlguard/mssql | tee coverage.txt
+          # Each bar must be checked: a package with no coverage line fails.
+          for pkg in pkg/audit pkg/engine pkg/sqlguard/mssql; do
+            grep -E "^ok[[:space:]].*/${pkg}[[:space:]].*coverage: [0-9.]+% of statements" coverage.txt >/dev/null || { echo "no coverage line for ${pkg}"; exit 1; }
+          done
           # Fail the build if a published bar drops. Engine bar is 85% —
           # it's a larger surface than audit (classifiers + validators);
           # local runs sit at 88%, the 85% floor gives churn headroom
@@ -203,31 +208,40 @@ jobs:
           go build -o bin/ollama-agent ./examples/ollama-agent
       - name: Lint all shipped policy bundles
         run: |
-          # examples/coding-agent-guard/policy.yaml is deliberately not
-          # gated here: it relies on flag-level self-protection
-          # (-protect-self / -protect-paths, per its docs), which lint
-          # cannot see, so it always carries a warn-severity finding and
-          # this gate fails on any finding. Gating it needs a
-          # warn-tolerant mode first.
+          set -euo pipefail
+          # tg lint exits 0 whatever it finds, so the gate compares the
+          # findings with this list. A file not listed must lint clean.
+          # refund_cap.yaml is a demo with two known warnings. The coding
+          # agent policies rely on flag-level self-protection
+          # (-protect-self / -protect-paths, per their docs), which lint
+          # cannot see.
+          expected() {
+            case "$1" in
+              policies/refund_cap.yaml) echo "amount-without-semantic-check:warn scope-no-tool-group:warn" ;;
+              examples/coding-agent-guard/policy.yaml) echo "writable-scope-no-self-protection:warn" ;;
+              examples/coding-agent-guard/policies/coding_agent_shell.yaml) echo "writable-scope-no-self-protection:warn" ;;
+              *) echo "" ;;
+            esac
+          }
           for p in policies/*.yaml \
+                   examples/coding-agent-guard/policy.yaml \
+                   examples/coding-agent-guard/policies/*.yaml \
                    examples/finance-cfo/policies/*.yaml \
                    examples/business-ops/policies/*.yaml \
                    examples/postgres-attack/policies/*.yaml \
                    examples/sample-app/policies/*.yaml \
                    examples/content-gen/policies/*.yaml \
                    examples/content-gen/policies-docker/*.yaml; do
+            # A file that cannot be read or parsed makes tg lint exit 1,
+            # and set -e ends the step.
             out=$(./bin/tg lint -policy "$p" 2>&1)
-            # refund_cap.yaml intentionally lints with 2 warnings;
-            # accept that file specifically.
-            case "$p" in
-              policies/refund_cap.yaml) continue ;;
-            esac
-            if [ "$out" != "[]" ]; then
-              echo "FAIL: $p produced lint findings:"
+            got=$(printf '%s' "$out" | python3 -c 'import json, sys; print(" ".join(sorted(f["rule"] + ":" + f["severity"] for f in json.load(sys.stdin))))')
+            if [ "$got" != "$(expected "$p")" ]; then
+              echo "FAIL: $p lint findings [$got], want [$(expected "$p")]:"
               echo "$out"
               exit 1
             fi
-            echo "OK: $p"
+            echo "OK: $p [$got]"
           done
       - name: Generated secret formats match third_party/gitleaks
         run: python3 scripts/gen-secret-formats.py --check

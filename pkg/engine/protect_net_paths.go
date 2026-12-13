@@ -23,6 +23,20 @@ func upperDrive(c byte) byte {
 	return c
 }
 
+// windowsVolumeWord reports whether a shell word starts with a Windows drive
+// or UNC volume (C:\x, C:/x, \\server\share) on Windows, where such a word
+// names its own place and is never read under a working directory. On other
+// systems it is false: there C:/x is a relative path.
+func windowsVolumeWord(v string) bool {
+	return netWindows && volumeNameOf(v) != ""
+}
+
+// rootedWord reports whether a shell word in "/" spelling names a place
+// without the working directory: /x, or on Windows C:/x and //server/share.
+func rootedWord(v string) bool {
+	return strings.HasPrefix(v, "/") || windowsVolumeWord(v)
+}
+
 // netInternal returns the net form of a path of the system. On a system
 // other than Windows it returns the path unchanged.
 func netInternal(p string) string {

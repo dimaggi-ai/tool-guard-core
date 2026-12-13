@@ -199,7 +199,8 @@ rules:
 		t.Fatalf("the Grep tool outside the roots must ask, got %q (%s)", d, reason)
 	}
 
-	cmd, _ := json.Marshal("grep -rn MARKER " + elsewhere)
+	// Forward slashes: bash reads an unquoted backslash as an escape.
+	cmd, _ := json.Marshal("grep -rn MARKER " + filepath.ToSlash(elsewhere))
 	out, _ = runHookStr(t,
 		fmt.Sprintf(`{"tool_name":"Bash","cwd":%q,"tool_input":{"command":%s}}`, repo, cmd),
 		"-policy", pol)

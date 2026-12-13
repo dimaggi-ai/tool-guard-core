@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -44,6 +45,12 @@ func validCheckpointHash(s string) bool {
 }
 
 // ParsePruneCheckpoint validates the checkpoint format and internal constraints.
+//
+// The line must be exactly what tg prune writes, apart from whitespace after
+// it: encoding/json keeps the last of two equal keys, matches key names
+// without regard to letter case and reads an explicit null as the zero value,
+// while other JSON readers can keep the first key or show the other spelling,
+// and the checksum covers only the decoded values.
 func ParsePruneCheckpoint(raw []byte) (*PruneCheckpoint, error) {
 	var c PruneCheckpoint
 	d := json.NewDecoder(bytes.NewReader(raw))
@@ -53,6 +60,18 @@ func ParsePruneCheckpoint(raw []byte) (*PruneCheckpoint, error) {
 	}
 	if err := d.Decode(new(any)); err != io.EOF {
 		return nil, fmt.Errorf("checkpoint has trailing data")
+	}
+	if err := checkDuplicateKeys(raw); err != nil {
+		return nil, fmt.Errorf("checkpoint: %w", err)
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return nil, err
+	}
+	for k := range top {
+		if !checkpointKeys[k] {
+			return nil, fmt.Errorf("checkpoint field %q is not a checkpoint field name", k)
+		}
 	}
 	if c.RecordType != "prune_checkpoint" || c.Version != 1 {
 		return nil, fmt.Errorf("unsupported checkpoint type or version")
@@ -72,8 +91,26 @@ func ParsePruneCheckpoint(raw []byte) (*PruneCheckpoint, error) {
 	if c.RetainedCount == 0 && c.RetainedTailHash != c.LastRemovedHash {
 		return nil, fmt.Errorf("empty checkpoint suffix has inconsistent tail")
 	}
+	written, err := json.Marshal(c)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(bytes.TrimRight(raw, " \t\r\n"), written) {
+		return nil, fmt.Errorf("checkpoint is not in the form tg prune writes (an explicit null, or other key order, number spelling, escapes, timestamp form or whitespace)")
+	}
 	return &c, nil
 }
+
+// checkpointKeys is every JSON key a PruneCheckpoint line has.
+var checkpointKeys = func() map[string]bool {
+	keys := make(map[string]bool)
+	typ := reflect.TypeOf(PruneCheckpoint{})
+	for i := 0; i < typ.NumField(); i++ {
+		name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+		keys[name] = true
+	}
+	return keys
+}()
 
 // IsPruneCheckpoint recognizes the reserved record type. Other extension fields
 // keep the same ignored-field behavior as historical decision traces.

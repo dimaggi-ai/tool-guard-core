@@ -19,6 +19,10 @@ func TestReadOnlyVocabularyIsReversible(t *testing.T) {
 		`rg -n "TODO" pkg`, `rg -m1 x /tmp/a.browser`, `grep -rn foo .`, `fgrep -c x a.txt`, `egrep 'a|b' f`,
 		`sed -n 100,112p internal/foo.go`, `sed -n '/start/,/end/p' f`, `sed 's/a/b/g' f`, `sed -E -e 's#x#y#' -e '1d' f`,
 		`sed -n '$p' f`, `sed '1~2d' f`, `sed -n '/x/{p;q}' f`,
+		// bracket expressions and \c in a regex (R9)
+		`sed -n '/[0-9]/p' f`, `sed 's/[[:space:]]*$//' f`, `sed -n '/^\[section\]/,/^\[/p' f`,
+		`sed -n '/[]/]/p' f`, `sed 's/[^/]*$//' f`, `sed -n '\;[;];p' f`, `sed 's/\cA/x/' f`,
+		`sed -n '/\c//c w out' f`, // c prints the text "w out"
 		`awk '{print $1}' f`, `awk -F: '$3 > 1000 {print $1}' /etc/passwd`, `awk 'NR==1' f`,
 		`jq .title x.json`, `jq -r '.items[] | .name' x.json`,
 		`cat a.txt`, `head -60 f`, `tail -n 3 f`, `wc -l f`, `sort -u f`, `uniq -c f`, `cut -d: -f1 f`,
@@ -71,6 +75,20 @@ func TestDestructiveShapesAreNotReversible(t *testing.T) {
 		{`sed 's/a/b/w out.txt' f`, Unknown},
 		{`sed 's/a/date/e' f`, Unknown},
 		{`sed -f script.sed f`, Unknown},
+		// R9 (in-house differential fuzz against GNU sed 4.10): a delimiter
+		// inside a bracket expression, or right after \c, does not end a
+		// regex, so the w or e after it is a command, not text.
+		{`sed -n '/[/c]/ e touch out' f`, Unknown},
+		{`sed -n '/[/a]/ w out' f`, Unknown},
+		{`sed -n '\;[;a]; w out' f`, Unknown},
+		{`sed -n '1,/[/i]/w out' f`, Unknown},
+		{`sed -n '/[[:alpha:]/a]/w out' f`, Unknown},
+		{`sed -n '/[]/a]/w out' f`, Unknown},
+		{`sed -n 's/[/a]/X/w out' f`, Unknown},
+		{`sed -n '/\c//w out' f`, Unknown},
+		{`sed -n 's/\c//X/w out' f`, Unknown},
+		{`sed -n '\c|a\cccW out' f`, Unknown},
+		{`sed -n '/[a/p' f`, Unknown},
 		{`some_tool > output.txt`, Unknown},
 		{`cat a > b`, Recoverable},
 		{`mv a.txt b.txt`, Recoverable},
@@ -82,6 +100,14 @@ func TestDestructiveShapesAreNotReversible(t *testing.T) {
 		{`git -c core.pager=x log`, Unknown},
 		{`git diff --output=/tmp/x`, Unknown},
 		{`git config user.name x`, Unknown},
+		// git remote add, set-url, rename and set-branches write the same
+		// remote.* keys as git config does.
+		{`git remote add upstream https://github.com/o/r.git`, Unknown},
+		{`git remote set-url origin https://github.com/o/r.git`, Unknown},
+		{`git remote set-url --push origin https://github.com/o/r.git`, Unknown},
+		{`git remote -v add upstream https://github.com/o/r.git`, Unknown},
+		{`git remote rename origin old`, Unknown},
+		{`git remote set-branches origin main`, Unknown},
 		{`git branch -D feature`, Unknown},
 		{`git tag v1`, Unknown},
 		{`npm publish`, Unknown},
@@ -94,6 +120,8 @@ func TestDestructiveShapesAreNotReversible(t *testing.T) {
 		{`awk '{print | "sh"}' f`, Unknown},
 		{`awk 'BEGIN{system("rm x")}'`, Unknown},
 		{`awk -f prog.awk f`, Unknown},
+		{`awk 'BEGIN{if(1)/do/;system("touch out");x=1/2}'`, Unknown},
+		{`awk 'BEGIN{getline /2;system("touch out");x/ 1}' f`, Unknown},
 		{`tree -o out.txt`, Recoverable},
 		{`rg --pre ./x foo`, Unknown},
 		{`fd -x rm`, Unknown},

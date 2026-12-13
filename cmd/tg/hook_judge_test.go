@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -230,7 +231,8 @@ func TestHookJudgeKeyStableAndPerPolicySet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Mode().Perm() != 0o600 {
+	// Windows has no POSIX mode bits: Go reports 0666 for any writable file.
+	if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
 		t.Fatalf("judge key mode %v, want 0600", st.Mode().Perm())
 	}
 	// An operator holding the secret can recompute a record's hash.

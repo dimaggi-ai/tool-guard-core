@@ -160,6 +160,8 @@ func TestMain(m *testing.M) {
 	killProcessTree(proxyCmd)
 	_, _ = proxyCmd.Process.Wait()
 
+	// os.Exit skips the deferred RemoveAll; remove the built proxy here.
+	os.RemoveAll(tmp)
 	os.Exit(code)
 }
 

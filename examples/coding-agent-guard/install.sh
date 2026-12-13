@@ -295,8 +295,8 @@ install_antigravity() {
   [ "$CHECK_ONLY" -eq 0 ] || return 0
   echo "✓ Antigravity: PreToolUse(all tools) -> $hook"
   echo "  $f"
-  echo "  Not measured: the release run used a workspace .agents/hooks.json. No run"
-  echo "  shows that Antigravity CLI reads the file above. See docs/support-matrix.md."
+  echo "  Antigravity CLI reads the file above, but the release run measured"
+  echo "  the hook in a workspace .agents/hooks.json. See docs/support-matrix.md."
 }
 
 # Without a backup the installer does not know the first version of the

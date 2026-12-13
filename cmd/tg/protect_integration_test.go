@@ -60,7 +60,7 @@ func TestProtectIntegrationGeneratedClaudeHook(t *testing.T) {
 		}
 	})
 	t.Run("self configuration write denied", func(t *testing.T) {
-		payload := `{"tool_name":"Write","tool_input":{"file_path":` + string(mustJSON(t, config)) + `,"content":"disable"}}`
+		payload := `{"tool_name":"Write","tool_input":{"file_path":` + mustJSON(config) + `,"content":"disable"}}`
 		result := runInstalled(t, payload)
 		if result.HookSpecificOutput.PermissionDecision != "deny" {
 			t.Fatalf("decision=%q, want deny", result.HookSpecificOutput.PermissionDecision)
@@ -72,7 +72,7 @@ func TestProtectIntegrationGeneratedClaudeHook(t *testing.T) {
 		"managed audit write denied":  state.AuditPath,
 	} {
 		t.Run(name, func(t *testing.T) {
-			payload := `{"tool_name":"Write","tool_input":{"file_path":` + string(mustJSON(t, path)) + `,"content":"disable"}}`
+			payload := `{"tool_name":"Write","tool_input":{"file_path":` + mustJSON(path) + `,"content":"disable"}}`
 			result := runInstalled(t, payload)
 			if result.HookSpecificOutput.PermissionDecision != "deny" {
 				t.Fatalf("decision=%q, want deny for %s", result.HookSpecificOutput.PermissionDecision, path)
@@ -88,13 +88,4 @@ func TestProtectIntegrationGeneratedClaudeHook(t *testing.T) {
 			t.Fatalf("decision=%q, want deny", result.HookSpecificOutput.PermissionDecision)
 		}
 	})
-}
-
-func mustJSON(t *testing.T, value string) []byte {
-	t.Helper()
-	raw, err := json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return raw
 }

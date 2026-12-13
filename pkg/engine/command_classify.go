@@ -2,13 +2,12 @@ package engine
 
 import (
 	"path"
-	"regexp"
 	"strings"
 
 	"github.com/dimaggi-ai/tool-guard-core/pkg/domain"
 )
 
-var ghMention = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])gh(?:\.exe)?($|[^a-z0-9_.-])`)
+var ghMention = lazyRegexp(`(?i)(^|[^a-z0-9_.-])gh(?:\.exe)?($|[^a-z0-9_.-])`)
 
 // commandSegmentResult is test-visible so learning examples can show every
 // segment, including those after the first violation. A match applies the rule effect.
@@ -61,6 +60,19 @@ func evalCommandClassify(c *domain.CommandClassify, fields map[string]interface{
 	}
 	raw, ok := resolveField(c.Field, fields)
 	cmd, isString := raw.(string)
+	if c.Profile == "credential_egress" || c.Profile == "credential_egress_hidden" {
+		if !ok || !isString {
+			return false, ""
+		}
+		level, why := credEgress(cmd)
+		switch {
+		case level == credHidden:
+			return true, "command_classify: credential sent encoded or through DNS: " + why
+		case level == credSent && c.Profile == "credential_egress":
+			return true, "command_classify: credential sent to a network program: " + why
+		}
+		return false, ""
+	}
 	if c.Profile == "env_egress" {
 		// A call with no command string runs no shell text.
 		if !ok || !isString {
@@ -78,7 +90,7 @@ func evalCommandClassify(c *domain.CommandClassify, fields map[string]interface{
 		if !ok || !isString {
 			return false, ""
 		}
-		verdict, reason := ClassifyGuardCommand(cmd, guardCwd(fields))
+		verdict, reason := classifyGuardFor(fields, cmd, guardCwd(fields))
 		if (c.Profile == "coding_agent_deny" && verdict == "deny") ||
 			(c.Profile == "coding_agent_ask" && verdict == "ask") {
 			return true, "command_classify: " + reason
@@ -97,7 +109,11 @@ func evalCommandClassify(c *domain.CommandClassify, fields map[string]interface{
 }
 
 func validCommandProfile(p string) bool {
-	return p == "gh_read" || p == "coding_agent_deny" || p == "coding_agent_ask" || p == "env_egress"
+	switch p {
+	case "gh_read", "coding_agent_deny", "coding_agent_ask", "env_egress", "credential_egress", "credential_egress_hidden":
+		return true
+	}
+	return false
 }
 
 // guardCwd is the working directory the caller reported, in either spelling

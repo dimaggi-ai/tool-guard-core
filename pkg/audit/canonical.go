@@ -27,8 +27,10 @@ package audit
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"sort"
 	"time"
@@ -260,13 +262,41 @@ type canonicalDeepEvalV2 struct {
 }
 
 // canonicalTraceV3 is canonicalTraceV2 with the llm_classify judge records
-// appended at the end. Every field before JudgeEvaluations has the same
-// name, order and encoding as in v2; v2 itself is left byte-for-byte
-// unchanged. judge_evaluations is always present ([] when no judge ran), so
-// an auditor can tell "no judge call" from "field missing".
+// and every remaining DecisionTrace field appended at the end. Every field
+// before JudgeEvaluations has the same name, order and encoding as in v2; v2
+// itself is left byte-for-byte unchanged. judge_evaluations is always
+// present ([] when no judge ran), so an auditor can tell "no judge call" from
+// "field missing".
+//
+// v1 and v2 leave nine DecisionTrace fields outside the hash. No writer sets
+// or updates them after a record is appended: an escalation outcome is its
+// own chained record, never an edit of the escalated one. v3 therefore hashes
+// all of them, so no field of a v3 record can change without breaking the
+// chain. TestCanonicalV3HashesEveryTraceField enforces this for fields
+// added to DecisionTrace later.
 type canonicalTraceV3 struct {
 	canonicalTraceV2
 	JudgeEvaluations []canonicalJudgeV3 `json:"judge_evaluations"`
+
+	// ParametersRedacted is the standard base64 of the bytes, the same text
+	// the JSONL record carries.
+	ParametersRedacted string `json:"parameters_redacted"`
+	// ContextSnapshot is the snapshot JSON decoded and re-encoded: object
+	// keys sorted, no insignificant whitespace, no HTML escaping, number
+	// literals kept as written. null when the record has no snapshot.
+	ContextSnapshot any     `json:"context_snapshot"`
+	EscalationID    *string `json:"escalation_id"`
+	// RFC3339Nano UTC, or null when unset.
+	EscalatedAt *string `json:"escalated_at"`
+	ResolvedAt  *string `json:"resolved_at"`
+	Resolution  string  `json:"resolution"`
+
+	AgentTokensIn  int `json:"agent_tokens_in"`
+	AgentTokensOut int `json:"agent_tokens_out"`
+	// Exact IEEE-754 bits, like amount_bits. Negative zero is committed as
+	// zero because the JSONL record omits a zero cost, so a verifier reads
+	// +0 back.
+	AgentLLMCostBits uint64 `json:"agent_llm_cost_usd_bits"`
 }
 
 // canonicalJudgeV3 mirrors canonicalDeepEvalV2 for one llm_classify judge
@@ -356,7 +386,7 @@ func canonicalTraceBytesV3(t *domain.DecisionTrace) ([]byte, error) {
 			Status:            r.Status,
 			Verdict:           r.Verdict,
 			Category:          r.Category,
-			ConfidenceBP:      int(math.Round(r.Confidence * 10000)),
+			ConfidenceBP:      judgeConfidenceBP(r.Confidence),
 			Model:             r.Model,
 			PromptTemplateVer: r.PromptTemplateVer,
 			PromptSHA256:      r.PromptSHA256,
@@ -367,7 +397,54 @@ func canonicalTraceBytesV3(t *domain.DecisionTrace) ([]byte, error) {
 			Fired:             r.Fired,
 		})
 	}
+	c.ParametersRedacted = base64.StdEncoding.EncodeToString(t.ParametersRedacted)
+	snapshot, err := canonicalJSONValue(t.ContextSnapshot)
+	if err != nil {
+		return nil, fmt.Errorf("context_snapshot: %w", err)
+	}
+	c.ContextSnapshot = snapshot
+	if t.EscalationID != nil {
+		id := *t.EscalationID
+		c.EscalationID = &id
+	}
+	c.EscalatedAt = canonicalTimePtr(t.EscalatedAt)
+	c.ResolvedAt = canonicalTimePtr(t.ResolvedAt)
+	c.Resolution = t.Resolution
+	c.AgentTokensIn = t.AgentTokensIn
+	c.AgentTokensOut = t.AgentTokensOut
+	if t.AgentLLMCostUSD != 0 {
+		c.AgentLLMCostBits = math.Float64bits(t.AgentLLMCostUSD)
+	}
 	return encodeCanonical(&c)
+}
+
+func canonicalTimePtr(t *time.Time) *string {
+	if t == nil {
+		return nil
+	}
+	s := t.UTC().Format(time.RFC3339Nano)
+	return &s
+}
+
+// canonicalJSONValue decodes raw JSON into a value whose encoding is
+// independent of the input's whitespace, key order and string escaping.
+// encoding/json sorts map keys on output and keeps json.Number literals.
+// An empty input or JSON null both yield nil (encoded as null): the JSONL
+// record cannot tell them apart.
+func canonicalJSONValue(raw []byte) (any, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, fmt.Errorf("trailing data after JSON value")
+	}
+	return v, nil
 }
 
 // amountCentsCanonical converts a float dollar amount to integer
@@ -561,7 +638,7 @@ func canonicalTraceV2Projection(t *domain.DecisionTrace) canonicalTraceV2 {
 		PreviousTraceHash: t.PreviousTraceHash,
 		SignedBy:          t.SignedBy,
 
-		EvaluationDurationMicros: int64(t.EvaluationDurationMs*1000 + 0.5),
+		EvaluationDurationMicros: durationMicros(t.EvaluationDurationMs),
 
 		EngineVersion: t.EngineVersion,
 		PolicySetHash: t.PolicySetHash,
@@ -619,8 +696,8 @@ func canonicalDeepEvalRecordV2(record *domain.DeepEvalRecord) *canonicalDeepEval
 		Model:                 record.Model,
 		PromptTemplateVer:     record.PromptTemplateVer,
 		PromptSHA256:          record.PromptSHA256,
-		ConfidenceThresholdBP: int(record.ConfidenceThreshold*10000 + 0.5),
-		ReportedConfidenceBP:  int(record.ReportedConfidence*10000 + 0.5),
+		ConfidenceThresholdBP: basisPoints(record.ConfidenceThreshold),
+		ReportedConfidenceBP:  basisPoints(record.ReportedConfidence),
 		Decision:              record.Decision,
 		Reasoning:             record.Reasoning,
 		TokensIn:              record.TokensIn,
@@ -630,7 +707,7 @@ func canonicalDeepEvalRecordV2(record *domain.DeepEvalRecord) *canonicalDeepEval
 		FailModeApplied:       record.FailModeApplied,
 		DowngradeApplied:      record.DowngradeApplied,
 		FailClosedTriggered:   record.FailClosedTriggered,
-		TemperatureMicros:     int64(math.Round(record.Temperature * 1_000_000)),
+		TemperatureMicros:     temperatureMicros(record.Temperature),
 	}
 }
 
@@ -650,4 +727,73 @@ func encodeCanonical(value any) ([]byte, error) {
 		out = out[:len(out)-1]
 	}
 	return out, nil
+}
+
+// The scaled integers that canonical v2 and v3 hash for rounded float
+// fields. v3WriterForm stores the float these integers stand for, so both
+// use these functions. Do not change them: the v2 and v3 encodings are fixed.
+func durationMicros(ms float64) int64   { return int64(ms*1000 + 0.5) }
+func basisPoints(f float64) int         { return int(f*10000 + 0.5) }
+func temperatureMicros(f float64) int64 { return int64(math.Round(f * 1_000_000)) }
+func judgeConfidenceBP(f float64) int   { return int(math.Round(f * 10000)) }
+func roundedFloat[N int | int64](f float64, scale float64, scaled func(float64) N) float64 {
+	// Beyond 2^53 the scaled value is not exact and the integer conversion
+	// can overflow; such a value is stored as it is.
+	if math.IsNaN(f) || math.Abs(f*scale) >= 1<<53 {
+		return f
+	}
+	n := scaled(f)
+	rounded := float64(n) / scale
+	if scaled(rounded) != n {
+		return f
+	}
+	return rounded
+}
+
+// v3WriterForm returns a copy of a v3 trace in the form a v3 writer stores:
+// every timestamp in UTC, and every float that v3 hashes after rounding
+// stored as its rounded value. Each change leaves the canonical bytes, and so
+// the trace hash, as they are; a float whose rounded value would hash
+// differently is kept. A verifier requires a v3 line to be exactly the
+// encoding of this form, so a stored value cannot differ from what the hash
+// commits to.
+func v3WriterForm(t *domain.DecisionTrace) *domain.DecisionTrace {
+	c := *t
+	c.Timestamp = t.Timestamp.UTC()
+	if t.EscalatedAt != nil {
+		at := t.EscalatedAt.UTC()
+		c.EscalatedAt = &at
+	}
+	if t.ResolvedAt != nil {
+		at := t.ResolvedAt.UTC()
+		c.ResolvedAt = &at
+	}
+	// v3 hashes the snapshot decoded and re-encoded with sorted keys, so it
+	// is stored that way; no snapshot or JSON null is stored as no field.
+	// Snapshot JSON that does not decode is kept: it cannot be hashed.
+	if snapshot, err := canonicalJSONValue(t.ContextSnapshot); err == nil {
+		c.ContextSnapshot = nil
+		if snapshot != nil {
+			if b, err := json.Marshal(snapshot); err == nil {
+				c.ContextSnapshot = b
+			} else {
+				c.ContextSnapshot = t.ContextSnapshot
+			}
+		}
+	}
+	c.EvaluationDurationMs = roundedFloat(t.EvaluationDurationMs, 1000, durationMicros)
+	if t.DeepEvalResult != nil {
+		d := *t.DeepEvalResult
+		d.ConfidenceThreshold = roundedFloat(d.ConfidenceThreshold, 10000, basisPoints)
+		d.ReportedConfidence = roundedFloat(d.ReportedConfidence, 10000, basisPoints)
+		d.Temperature = roundedFloat(d.Temperature, 1_000_000, temperatureMicros)
+		c.DeepEvalResult = &d
+	}
+	if t.JudgeEvaluations != nil {
+		c.JudgeEvaluations = append([]domain.JudgeRecord{}, t.JudgeEvaluations...)
+		for i := range c.JudgeEvaluations {
+			c.JudgeEvaluations[i].Confidence = roundedFloat(c.JudgeEvaluations[i].Confidence, 10000, judgeConfidenceBP)
+		}
+	}
+	return &c
 }

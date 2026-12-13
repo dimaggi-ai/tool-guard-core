@@ -110,7 +110,7 @@ func shellHitReason(cmd string, prefixes, work []string, detail string) string {
 			for _, w := range words {
 				forms := fragmentForms(w, bases, homeAlts)
 				for i, form := range forms {
-					relative := i > 0 || !(strings.HasPrefix(form, "/") || strings.HasPrefix(form, "~"))
+					relative := i > 0 || !(strings.HasPrefix(form, "/") || strings.HasPrefix(form, "~") || windowsVolumeWord(form))
 					if (pass == 0) == relative {
 						continue
 					}
@@ -172,5 +172,22 @@ func explainShellReason(reason, cmd string, prefixes, work []string) string {
 		return reason
 	}
 	detail := strings.TrimSuffix(strings.TrimPrefix(reason, shellTargetsPrefix), shellTargetsSuffix)
+	if _, tgCmd, ok := strings.Cut(detail, tgSelfDetailPrefix); ok {
+		return tgSelfReason(tgCmd, prefixes)
+	}
 	return shellHitReason(cmd, prefixes, work, detail)
+}
+
+// tgSelfReason is the reason of a hit of the tg rule (protect_tg_self.go):
+// the command runs a tg subcommand that writes the guard's install.
+func tgSelfReason(tgCmd string, prefixes []string) string {
+	shown := make([]string, 0, len(prefixes))
+	for _, p := range prefixes {
+		if p = strings.TrimSpace(p); p != "" {
+			shown = append(shown, filepath.Clean(p))
+		}
+	}
+	tgCmd = strings.ReplaceAll(tgCmd, string(rune(shellUnresolvedMark)), "$…")
+	return fmt.Sprintf("protected path: shell command runs %q, a tg command that changes the guard's own install (protected paths: %s); the user runs it from their own terminal; denied by -protect-paths",
+		shortRaw(tgCmd), strings.Join(shown, ", "))
 }

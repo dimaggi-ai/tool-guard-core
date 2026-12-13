@@ -496,7 +496,8 @@ class TestProxyShadowModeContract:
         assert result.decision == Decision.DENIED
         assert result.action_taken == "allowed_shadow"
         assert result.decision_receipt is not None
-        assert result.decision_receipt.canonical_trace_version == "v2"
+        # The proxy built from this checkout writes canonical v3 records.
+        assert result.decision_receipt.canonical_trace_version == "v3"
         assert result.decision_receipt.decision == Decision.DENIED
         assert result.decision_receipt.action_taken == "allowed_shadow"
         assert receipt_reference(result) == result.decision_receipt.receipt_uri

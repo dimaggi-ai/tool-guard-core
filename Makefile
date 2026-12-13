@@ -13,6 +13,11 @@ HARNESS_MANIFEST ?= docs/evidence/harness-manifest.json
 # is no knob to narrow the release run — the verifier refuses a filtered one in
 # release mode. When a login or quota is missing, use verify-harnesses-smoke:
 # it costs fewer model calls, proves the wiring, and is never release evidence.
+# The release gate rebuilds the measured tg from the measured commit with
+# scripts/rebuild-measured-tg.sh and compares its SHA-256 with tg_sha256, so
+# the measurement must build tg with exactly these settings and the go.mod
+# toolchain (Go downloads it when the local Go is another version).
+MEASURE_BUILD = CGO_ENABLED=0 GOFLAGS= GOEXPERIMENT= GOAMD64=v1 GOARM64=v8.0 GOTOOLCHAIN=$(shell awk '/^toolchain /{print $$2}' go.mod) $(GO) build -trimpath
 HARNESS_SMOKE_ONLY ?= claude,agy
 HARNESS_SMOKE_REPEAT ?= 1
 PKGS    := ./pkg/... ./cmd/... ./api/... ./examples/mcp-server
@@ -34,7 +39,7 @@ build: ## Build all binaries into ./bin (tg, tg-proxy, battle-test, example-chai
 .PHONY: verify-harnesses
 verify-harnesses: ## Maintainer check: measure every installed coding agent (paid model calls, release evidence)
 	@mkdir -p $(BIN)
-	CGO_ENABLED=0 $(GO) build -trimpath -o $(BIN)/tg ./cmd/tg
+	$(MEASURE_BUILD) -o $(BIN)/tg ./cmd/tg
 	TG=$(CURDIR)/$(BIN)/tg TG_ONLY=all TG_VERIFY_RELEASE=1 TG_VERIFY_REPEAT=3 TG_VERIFY_REQUIRE=claude,codex,agy ./examples/coding-agent-guard/verify-harnesses.sh
 
 .PHONY: verify-harnesses-smoke

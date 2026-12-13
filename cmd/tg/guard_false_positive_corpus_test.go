@@ -21,7 +21,15 @@ import (
 //  3. a here-document is input, and a floor reason names the rule and the
 //     program, not the text of a law;
 //  4. (issue 5) reading environment variables is allowed, sending them to a
-//     network client is denied.
+//     network client is denied;
+//  5. (issue 11) ordinary interpreter one-liners (python3 -c, node -e and
+//     -p, perl -e, -pe and -ne, ruby -e, php -r) are not asked about by the
+//     reader of inline code. Two of them write a file or run a program, and
+//     the irreversibility floor asks about those for its own reason.
+//
+// Issue 12: ordinary package, build and test commands, and a download used
+// as data, stay allowed next to the rule that asks when a program is given,
+// or loads from its directory, a file a download in the same command wrote.
 //
 // {HOME} is a home directory made for the test, {POLICY} the policy
 // directory -protect-self protects.
@@ -68,7 +76,17 @@ func TestGuardFalsePositiveCorpus(t *testing.T) {
 		t.Fatal(err)
 	}
 	seen := map[int]bool{}
-	fill := strings.NewReplacer("{HOME}", home, "{POLICY}", policyDir)
+	// Commands and reasons are compared in forward-slash form: bash reads an
+	// unquoted backslash as an escape, and a reason may spell a Windows path
+	// either way. ToSlash changes nothing on Unix.
+	fill := strings.NewReplacer("{HOME}", filepath.ToSlash(home), "{POLICY}", filepath.ToSlash(policyDir))
+	// A reason quotes words with %q, so it holds \" for a quote and \\ for
+	// one backslash. On Windows a path separator is turned into "/" and those
+	// escapes are kept; on Unix nothing changes.
+	slash := func(s string) string { return s }
+	if filepath.Separator == '\\' {
+		slash = strings.NewReplacer(`\\`, "/", `\"`, `\"`, `\`, "/").Replace
+	}
 	for _, c := range cases {
 		seen[c.Issue] = true
 		cmd := fill.Replace(c.Command)
@@ -85,6 +103,7 @@ func TestGuardFalsePositiveCorpus(t *testing.T) {
 			continue
 		}
 		got, reason := hookDecisionReason(t, out)
+		reason = slash(reason)
 		if got == "" {
 			got = "allow"
 		}
@@ -93,17 +112,17 @@ func TestGuardFalsePositiveCorpus(t *testing.T) {
 			continue
 		}
 		for _, w := range c.Cites {
-			if w = fill.Replace(w); !strings.Contains(reason, w) {
+			if w = slash(fill.Replace(w)); !strings.Contains(reason, w) {
 				t.Errorf("issue %d %q: reason %q does not contain %q", c.Issue, cmd, reason, w)
 			}
 		}
 		for _, w := range c.NotCites {
-			if w = fill.Replace(w); strings.Contains(reason, w) {
+			if w = slash(fill.Replace(w)); strings.Contains(reason, w) {
 				t.Errorf("issue %d %q: reason %q contains %q", c.Issue, cmd, reason, w)
 			}
 		}
 	}
-	for _, issue := range []int{1, 2, 3, 5} {
+	for _, issue := range []int{1, 2, 3, 5, 11} {
 		if !seen[issue] {
 			t.Errorf("the corpus has no case for issue %d", issue)
 		}

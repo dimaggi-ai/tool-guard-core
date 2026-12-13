@@ -60,7 +60,7 @@ func TestReview090dProtectedPathBypasses(t *testing.T) {
 		name string
 		ev   map[string]interface{}
 	}{
-		// Fable 2 and 3: a quote, an escaped brace or a quoted brace inside
+		// A2 and 3: a quote, an escaped brace or a quoted brace inside
 		// a long brace list.
 		{"long list with \\\" in quotes", bashEv(`python3 w.py {"a\"b",.{claude,{1..70}}/settings.json}`, home)},
 		{"long list with balanced quotes", bashEv(`python3 w.py {"\"'",.{cl\aude,{1..70}}/settings.json,"'",\"}`, home)},
@@ -71,9 +71,9 @@ func TestReview090dProtectedPathBypasses(t *testing.T) {
 		{"long list with '}'", bashEv(`python3 w.py {'}',.claude/settings.`+L+`}`, home)},
 		{"long list with \\,", bashEv(`python3 w.py {\,,.claude/settings.`+L+`}`, home)},
 		{"short list with \\{", bashEv(`python3 w.py {\{,.claude/settings.json}`, home)},
-		// Fable 4: more directories than the walker reads.
+		// A4: more directories than the walker reads.
 		{"70 directories then cd lnk ..", bashEv("ls "+strings.Join(dirs, " ")+"; env -C lnk python3 w.py ../settings."+L, home)},
-		// Fable 5: a command text in quotes or with escaped separators.
+		// A5: a command text in quotes or with escaped separators.
 		{"eval \"...long list\"", bashEv(`eval "python3 w.py .{claude,{1..70}}/settings.json"`, home)},
 		{"eval '...long list'", bashEv(`eval 'python3 w.py .claude/settings.`+L+`'`, home)},
 		{"eval with escaped space", bashEv(`eval python3 w.py\ .{claude,{1..70}}/settings.json`, home)},
@@ -81,28 +81,28 @@ func TestReview090dProtectedPathBypasses(t *testing.T) {
 		{"alias with a long list", bashEv(`alias z='python3 w.py .claude/settings.`+L+`'; z`, home)},
 		{"eval x\\;long list", bashEv(`eval x\;.claude/settings.`+L, home)},
 		{"eval x\\|long list", bashEv(`eval x\|.claude/settings.`+L, home)},
-		// Fable 6: an unread directory, then "..".
+		// A6: an unread directory, then "..".
 		{"cd $D then ../long list", bashEv("D=lnk; cd $D; python3 w.py ../settings."+L, home)},
 		{"env -C $D then ../long list", bashEv("D=lnk; env -C $D python3 w.py ../settings."+L, home)},
 		{"env -C\"$D\" then ../long list", bashEv(`D=lnk; env -C"$D" python3 w.py ../settings.`+L, home)},
-		// Fable 7: zsh --emulate takes a value; an unknown long option.
+		// A7: zsh --emulate takes a value; an unknown long option.
 		{"zsh --emulate sh -c", bashEv("zsh --emulate sh -c '"+x+"'", home)},
 		{"bash --unknownopt -c", bashEv("bash --unknownopt -c '"+x+"'", home)},
 		{"bash --unknownopt val -c", bashEv("bash --unknownopt val -c '"+x+"'", home)},
-		// Fable 8 and Gemini 4: a glued -C and a -C under ~.
+		// A8 and B4: a glued -C and a -C under ~.
 		{"env -Clnk sh -c '> ../settings.json'", bashEv("env -Clnk sh -c 'echo x > ../settings.json'", home)},
 		{"env -Clnk ../long list", bashEv("env -Clnk python3 w.py ../settings."+L, home)},
 		{"tar -Clnk -cf ../long list", bashEv("tar -Clnk -cf ../settings."+L+" /etc/hosts", home)},
 		{"env -C ~/lnk ../settings.json", bashEv("env -C ~/lnk python3 w.py ../settings.json", "/tmp")},
 		{"env -C ~/lnk ../long list", bashEv("env -C ~/lnk python3 w.py ../settings."+L, "/tmp")},
-		// Fable 9: an extglob pattern.
+		// A9: an extglob pattern.
 		{"extglob with a long list", bashEv("python3 w.py .claude/@(settings)."+L, home)},
 		{"extglob", bashEv("python3 w.py .claude/@(settings).json", home)},
-		// Gemini 1: fish with a glued value that holds a variable.
+		// B1: fish with a glued value that holds a variable.
 		{"fish -C\"...$X\" -c", bashEv(`fish -C"sh -c 'echo x > $X'" -c true`, home)},
 		{"fish -iC\"...$X\" -c", bashEv(`fish -iC"sh -c 'echo x > $X'" -c true`, home)},
 		{"fish -c\"...$X\"", bashEv(`fish -c"sh -c 'echo x > $X'"`, home)},
-		// Gemini 2: a relative link into /proc or /dev/fd.
+		// B2: a relative link into /proc or /dev/fd.
 		{"Write pl/settings.json", write(home, "pl/settings.json")},
 		{"Write pl3/settings.json", write(home, "pl3/settings.json")},
 		{"Write plp3/settings.json", write(home, "plp3/settings.json")},
@@ -113,23 +113,23 @@ func TestReview090dProtectedPathBypasses(t *testing.T) {
 		{"Write plp3/settings.json, no cwd", noCwd(write(home, "plp3/settings.json"))},
 		{"redirect pl3/settings.json, no cwd", noCwd(bashEv("echo x > pl3/settings.json", home))},
 		{"cd .claude then ../pl, no cwd", noCwd(bashEv("cd .claude && echo x > ../pl/settings.json", home))},
-		// Gemini 3: the files fish writes.
+		// B3: the files fish writes.
 		{"cd .claude then fish -No", bashEv("cd .claude && fish -Nosettings.json -c true", home)},
 		{"fish -No under .claude", bashEv("fish -Nosettings.json -c true", cdir)},
 		{"fish -Nolnk/..", bashEv("fish -Nolnk/../settings.json -c true", home)},
 		{"fish -o .claude/settings.json", bashEv("fish -o .claude/settings.json -c true", home)},
 		{"fish --debug-output=", bashEv("fish --debug-output=.claude/settings.json -c true", home)},
 		{"fish --profile short list", bashEv("fish --profile .claude/settings.{json,a} -c true", home)},
-		// Gemini 5: a short list after a glued option or a quote.
+		// B5: a short list after a glued option or a quote.
 		{"tar -cvvvvvvvf short list", bashEv("tar -cvvvvvvvfsettings.{json,a} /etc/hosts", cdir)},
 		{"a+ then a short list", bashEv("python3 w.py a+.claude/settings.{json,{1..5}}", home)},
 		{"\"x\" then a short list", bashEv(`python3 w.py "x".claude/settings.{json,{1..5}}`, home)},
-		// Gemini 6: a stream that is a file opened for input.
+		// B6: a stream that is a file opened for input.
 		{"exec 1< P then /dev/stdout", bashEv("exec 1< "+file+"; echo x > /dev/stdout", home)},
 		{"1<> P then /dev/stdout", bashEv("echo x 1<>"+file+" > /dev/stdout", home)},
 		{"2< P then /dev/stderr", bashEv("cat 2< "+file+" 2>/dev/stderr", home)},
 		{"exec 1>&0 then /dev/stdout", bashEv("exec <$X; exec 1>&0; echo x > /dev/stdout", home)},
-		// Gemini 8: apply_patch with a nested work directory, other keys,
+		// B8: apply_patch with a nested work directory, other keys,
 		// and a patch nested too deep to read.
 		{"apply_patch input.workdir", toolEv("apply_patch", "/tmp", map[string]interface{}{"input": map[string]interface{}{"workdir": cdir, "patch": patch}})},
 		{"apply_patch args.workdir", toolEv("apply_patch", "/tmp", map[string]interface{}{"args": map[string]interface{}{"workdir": cdir, "patch": patch}})},
@@ -160,7 +160,7 @@ func noCwd(ev map[string]interface{}) map[string]interface{} {
 	return ev
 }
 
-// Fable 1: a write under /proc/self/cwd is read in the working directory
+// A1: a write under /proc/self/cwd is read in the working directory
 // of the hook process, which can differ from the cwd of the event. The
 // variable is the hook process directory and the event cwd; the target is
 // the protected file in one case and a plain file in the other.
@@ -214,7 +214,7 @@ func TestReview090dNoFalsePositives(t *testing.T) {
 		name string
 		ev   map[string]interface{}
 	}{
-		// Gemini 6: a read from a file onto standard input, then a stream.
+		// B6: a read from a file onto standard input, then a stream.
 		{"< file 2>/dev/stderr", bashEv("grep foo < /etc/hosts 2>/dev/stderr", home)},
 		{"< file > /dev/stdout", bashEv("cat < /etc/hosts > /dev/stdout", home)},
 		{"< file 2>/dev/fd/2", bashEv("tr a b < /etc/hosts 2>/dev/fd/2", home)},

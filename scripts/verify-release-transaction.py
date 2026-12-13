@@ -164,11 +164,17 @@ checks = {
         len(binding_indices) == 1
         and binding_indices[0] == len(preflight_steps) - 1
         and step(preflight, "Bind harness evidence to release source").strip()
-        == "run: python3 scripts/check-harness-evidence.py --source-only"
+        == 'run: bash scripts/rebuild-measured-tg.sh "${RUNNER_TEMP}/measured" && '
+        'python3 scripts/check-harness-evidence.py --tg "${RUNNER_TEMP}/measured/tg"'
         and active(workflow).count("scripts/check-harness-evidence.py") == 1
-        and "    needs: preflight" in region(workflow, "\n  verify:\n", "\n  python-package:\n")
+        # --source-only skips the measured binary; it is not release evidence.
+        and "--source-only" not in active(workflow)
+        and "    needs: preflight" in region(workflow, "\n  verify:\n", "\n  policy-protection:\n")
         and "    needs: verify" in region(workflow, "\n  python-package:\n", "\n  release:\n")
-        and "    needs: [preflight, verify, python-package]" in release_job
+        and "    needs: [preflight, verify, policy-protection, python-package]" in release_job
+        and "    needs: preflight\n" in region(workflow, "\n  policy-protection:\n", "\n  python-package:\n")
+        and "    uses: ./.github/workflows/policy-protection.yml" in region(
+            workflow, "\n  policy-protection:\n", "\n  python-package:\n")
     ),
     "Go release checks upload archives before generating SBOMs": (
         region(goreleaser, "\nsboms:\n", "\nrelease:\n").strip() == """- artifacts: archive

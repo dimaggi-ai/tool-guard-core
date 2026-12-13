@@ -14,11 +14,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
@@ -41,7 +44,7 @@ Usage:
   tg coverage  (-policy-dir DIR | -policy POLICY.yaml) -calls CALLS.jsonl
   tg hook      (-policy-dir DIR | -policy POLICY.yaml) [-dialect ...] [-escalate-as ask|deny]
                [-protect-self] [-fail-closed-tools ...] [-fail-closed-groups ...]
-  tg protect   claude [-apply] [-config PATH] [-policy PATH] [-tg PATH]
+  tg protect   claude [-apply] [-config PATH] [-policy PATH | -refresh-policy] [-tg PATH]
   tg status    [claude] [-config PATH]
   tg unprotect claude [-apply] [-config PATH]
   tg prune     -older-than 720h -file CLOSED.jsonl -out PRUNED.jsonl -closed [-yes]
@@ -49,6 +52,7 @@ Usage:
   tg export    -file DECISIONS.jsonl [-format jsonl] [-since RFC3339] [-until RFC3339] [-policy ID] [-action ACTION]
   tg lint      -policy POLICY.yaml
   tg benchmark [-trials N]
+  tg upgrade   [-check] [-version vX.Y.Z] [-allow-downgrade] [-force]
   tg version
 
 Run "tg <verb> -h" for verb-specific flags.
@@ -131,6 +135,8 @@ func main() {
 		os.Exit(cmdLint(args))
 	case "benchmark":
 		os.Exit(cmdBenchmark(args))
+	case "upgrade":
+		os.Exit(cmdUpgrade(args))
 	case "version", "-version", "--version":
 		printVersion()
 	case "-h", "--help", "help":
@@ -159,6 +165,9 @@ func cmdEvaluate(args []string) int {
 	callPath := fs.String("call", "", "Path to tool-call JSON")
 	modeStr := fs.String("mode", "enforcement", "shadow | enforcement")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if extraArguments(fs, os.Stderr, "evaluate") {
 		return 2
 	}
 	if (*policyDir == "") == (*policyPath == "") {
@@ -211,6 +220,29 @@ func cmdEvaluate(args []string) int {
 	return 0
 }
 
+// flagParseExit is the exit code for a flag.ContinueOnError parse error: 0
+// for -h or -help, which printed the usage as asked (as the ExitOnError verbs
+// do), and 2 for a usage error.
+func flagParseExit(err error) int {
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	return 2
+}
+
+// extraArguments reports a positional argument left after flag parsing, for
+// a subcommand that takes none. Go's flag package stops at the first
+// argument that is not a flag, so in `-allow-pruned false -expect-hash X`
+// the word false ends the flags, -allow-pruned is true and -expect-hash is
+// never read.
+func extraArguments(fs *flag.FlagSet, stderr io.Writer, verb string) bool {
+	if fs.NArg() == 0 {
+		return false
+	}
+	fmt.Fprintf(stderr, "%s: unexpected argument %q: flags end there, and the flags after it are not read (give a boolean flag its value with =, as in -apply=false)\n", verb, fs.Arg(0))
+	return true
+}
+
 // ── tg verify ──────────────────────────────────────────────────────────────
 //
 // Replays a JSONL stream of decision traces and reports whether the audit
@@ -221,6 +253,9 @@ func cmdVerify(args []string) int {
 	filePath := fs.String("file", "", "Path to decisions.jsonl (rotated siblings <file>.1, <file>.2, ... are auto-included in reverse order so the oldest comes first)")
 	verification := addAuditVerificationFlags(fs)
 	if err := fs.Parse(args); err != nil {
+		return flagParseExit(err)
+	}
+	if extraArguments(fs, os.Stderr, "verify") {
 		return 2
 	}
 	if *filePath == "" {
@@ -264,6 +299,9 @@ func cmdLint(args []string) int {
 	fs := flag.NewFlagSet("lint", flag.ExitOnError)
 	policyPath := fs.String("policy", "", "Path to policy YAML")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if extraArguments(fs, os.Stderr, "lint") {
 		return 2
 	}
 	if *policyPath == "" {
@@ -781,6 +819,14 @@ func cmdBenchmark(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	if extraArguments(fs, os.Stderr, "benchmark") {
+		return 2
+	}
+	if *trials <= 0 {
+		// A negative count panicked in make; zero reported percentiles of 0.
+		fmt.Fprintf(os.Stderr, "benchmark: -trials must be positive, got %d\n", *trials)
+		return 2
+	}
 
 	policy := domain.Policy{
 		PolicyID: "bench-policy",
@@ -836,10 +882,10 @@ func percentileUS(s []time.Duration, p float64) int64 {
 	if len(s) == 0 {
 		return 0
 	}
-	// quick + dirty: copy, sort, index. Good enough for this CLI.
-	tmp := make([]time.Duration, len(s))
-	copy(tmp, s)
-	insertionSort(tmp)
+	// Copy, sort, index. An O(n log n) sort: the insertion sort used before
+	// took hours at -trials 1000000.
+	tmp := slices.Clone(s)
+	slices.Sort(tmp)
 	idx := int(float64(len(tmp)-1) * p)
 	return tmp[idx].Microseconds()
 }
@@ -852,18 +898,6 @@ func maxUS(s []time.Duration) int64 {
 		}
 	}
 	return m.Microseconds()
-}
-
-func insertionSort(a []time.Duration) {
-	for i := 1; i < len(a); i++ {
-		k := a[i]
-		j := i - 1
-		for j >= 0 && a[j] > k {
-			a[j+1] = a[j]
-			j--
-		}
-		a[j+1] = k
-	}
 }
 
 func loadEnvelopeJSON(path string) (*domain.ActionEnvelope, error) {

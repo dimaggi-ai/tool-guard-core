@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -87,6 +88,9 @@ func TestCrontabCarriesItsOwnRisk(t *testing.T) {
 // part of the list. Both directions are checked, so the claim is about TMPDIR
 // and not about the path.
 func TestScratchDirHonoursTmpEnv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("TMPDIR and these /var/folders paths are Unix; Windows names its scratch directory in TEMP")
+	}
 	const target = "/var/folders/zz/xyz/T/build.log"
 	cwd := "/Users/u/workspace/proj"
 

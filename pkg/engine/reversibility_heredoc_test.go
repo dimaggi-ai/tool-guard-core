@@ -95,7 +95,31 @@ func TestExplainReversibilityNamesTheCause(t *testing.T) {
 	env := domain.ActionEnvelope{ToolName: "Bash", Parameters: json.RawMessage(`{"command":"python3 x.py"}`)}
 	fields := FlattenEnvelope(&env)
 	matched, detail := EvalConditionWithDetail(domain.Condition{Field: "reversibility", Operator: "eq", Value: "unknown"}, fields)
-	if !matched || detail != `reversibility cannot be established: "python3 x.py": the classifier does not recognise the program "python3"` {
+	if !matched || detail != `reversibility cannot be established: "python3 x.py": no rule of the classifier shows this use of "python3" to be reversible` {
 		t.Errorf("reversibility leaf = %v, %q", matched, detail)
+	}
+}
+
+// The detail of an unknown or recoverable call the floor escalates names
+// the risk first, which is what the rule protects, and does not claim the
+// classifier ignores a program it has rules for.
+func TestReversibilityDetailLeadsWithRisk(t *testing.T) {
+	cases := []struct{ cmd, want string }{
+		{"git remote add up https://example.invalid/r.git",
+			`risk write: "git remote add up https://example.invalid/r.git" sets the URL a later git push or fetch uses; ` +
+				`reversibility cannot be established: "git remote add up https://example.invalid/r.git": no rule of the classifier shows this use of "git" to be reversible`},
+		{"git remote set-url origin https://example.invalid/r.git",
+			`risk write: "git remote set-url origin https://example.invalid/r.git" sets the URL a later git push or fetch uses; `},
+		{"git remote remove old", `risk git_history: "git remote remove old" removes a remote or its tracking branches; `},
+		{"zzunknownprog --flag", `"zzunknownprog --flag": the classifier does not recognise the program "zzunknownprog"`},
+	}
+	for _, c := range cases {
+		env := domain.ActionEnvelope{ToolName: "Bash", Cwd: "/home/dev/proj"}
+		env.Parameters, _ = json.Marshal(map[string]string{"command": c.cmd})
+		fields := FlattenEnvelope(&env)
+		matched, detail := EvalConditionWithDetail(domain.Condition{Field: "reversibility", Operator: "eq", Value: "unknown"}, fields)
+		if !matched || !strings.Contains(detail, c.want) || strings.Contains(detail, "does not judge git subcommands") {
+			t.Errorf("%q: reversibility leaf = %v, %q; want it to hold %q", c.cmd, matched, detail, c.want)
+		}
 	}
 }

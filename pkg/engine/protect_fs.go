@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 )
 
@@ -19,6 +20,12 @@ import (
 //
 // The sys* functions are the only places that call the system. Tests set
 // fsTrace to see every path that is looked up.
+//
+// A process that makes one decision and exits (tg hook) turns on
+// RememberFileLookups: each sys* answer is then kept and given again for the
+// same path, so the write floor, the read floor and every policy rule that
+// resolves the same protected prefixes and their parent directories ask the
+// system once. The answers live in this process only.
 
 // errRemoteMount is the error of a lookup that would reach a FUSE or
 // network mount.
@@ -28,46 +35,200 @@ var errRemoteMount = errors.New("on a network or FUSE file system")
 // about it. Only tests set it.
 var fsTrace func(op, p string)
 
-func sysLstat(p string) (os.FileInfo, error) {
-	if fsTrace != nil {
-		fsTrace("lstat", p)
+// fsLookups holds the remembered answers while RememberFileLookups is on.
+// The mutex guards the maps: a check that runs past its time budget goes on
+// in its own goroutine while the caller moves on.
+var fsLookups struct {
+	sync.Mutex
+	on      bool
+	answers map[fsQuestion]fsAnswer
+	// chains holds the results of fsChain. With the answers of the system
+	// kept, a walk of the same path gives the same result each time, and
+	// the checks walk the same protected prefixes and their parents many
+	// times.
+	chains map[fsChainWalk]fsChainEnd
+	// gen counts the times the kept answers were dropped. A lookup or walk
+	// that started before a drop does not keep its result after it.
+	gen uint64
+}
+
+// fsChainWalk is one walk of fsChain: the absolute path and whether a link
+// in its last part is followed.
+type fsChainWalk struct {
+	abs    string
+	follow bool
+}
+
+// fsChainEnd is the result of one walk, its error included.
+type fsChainEnd struct {
+	dest string
+	err  error
+}
+
+// fsQuestion is one system lookup: the operation and the path.
+type fsQuestion struct {
+	op, path string
+}
+
+// fsAnswer is the answer of one lookup, its error included.
+type fsAnswer struct {
+	info    os.FileInfo
+	name    string
+	entries []os.DirEntry
+	err     error
+}
+
+// RememberFileLookups makes the file lookups of the engine's checks give,
+// for the rest of the process, the first answer the system gave for each
+// path. It is for a process that makes one decision and exits: the checks of
+// the decision then read one view of the file system, and the system is not
+// asked again for the same path. A process that writes files it may later
+// check calls ForgetFileLookups after the write.
+func RememberFileLookups() {
+	fsLookups.Lock()
+	defer fsLookups.Unlock()
+	fsLookups.on = true
+	if fsLookups.answers == nil {
+		fsLookups.answers = map[fsQuestion]fsAnswer{}
+		fsLookups.chains = map[fsChainWalk]fsChainEnd{}
 	}
-	return os.Lstat(p)
+}
+
+// ForgetFileLookups drops the answers kept since RememberFileLookups, so
+// the next lookup of each path asks the system again. Lookups stay
+// remembered from then on. The forms of paths and the states of the network
+// check that an open call scope (BeginCallScope) kept were made from the
+// old answers, so they are dropped too.
+func ForgetFileLookups() {
+	fsLookups.Lock()
+	if fsLookups.on {
+		fsLookups.answers = map[fsQuestion]fsAnswer{}
+		fsLookups.chains = map[fsChainWalk]fsChainEnd{}
+		fsLookups.gen++
+	}
+	fsLookups.Unlock()
+	netScope.mu.Lock()
+	if netScope.m != nil {
+		netScope.m = map[string]*netTemplate{}
+		netScope.canon = map[string][]string{}
+	}
+	netScope.mu.Unlock()
+}
+
+// stopRememberingFileLookups turns RememberFileLookups off. Only tests call
+// it.
+func stopRememberingFileLookups() {
+	fsLookups.Lock()
+	defer fsLookups.Unlock()
+	fsLookups.on = false
+	fsLookups.answers = nil
+	fsLookups.chains = nil
+	fsLookups.gen++
+}
+
+// fsAsk gives the remembered answer to q, or asks the system with look and
+// remembers its answer when lookups are remembered.
+func fsAsk(q fsQuestion, look func() fsAnswer) fsAnswer {
+	fsLookups.Lock()
+	on, gen := fsLookups.on, fsLookups.gen
+	a, seen := fsLookups.answers[q]
+	fsLookups.Unlock()
+	if seen {
+		return a
+	}
+	if fsTrace != nil {
+		fsTrace(q.op, q.path)
+	}
+	a = look()
+	if on {
+		fsLookups.Lock()
+		if fsLookups.on && fsLookups.gen == gen && fsLookups.answers != nil {
+			if first, ok := fsLookups.answers[q]; ok {
+				// Another goroutine asked first: all give its answer.
+				a = first
+			} else {
+				fsLookups.answers[q] = a
+			}
+		}
+		fsLookups.Unlock()
+	}
+	return a
+}
+
+// fsEntries returns a copy of a remembered listing, so a caller that sorts
+// or changes its slice does not change the remembered one.
+func fsEntries(a fsAnswer) ([]os.DirEntry, error) {
+	if a.entries == nil {
+		return nil, a.err
+	}
+	return slices.Clone(a.entries), a.err
+}
+
+func sysLstat(p string) (os.FileInfo, error) {
+	a := fsAsk(fsQuestion{"lstat", p}, func() fsAnswer {
+		fi, err := os.Lstat(p)
+		return fsAnswer{info: fi, err: err}
+	})
+	return a.info, a.err
 }
 
 func sysStat(p string) (os.FileInfo, error) {
-	if fsTrace != nil {
-		fsTrace("stat", p)
-	}
-	return os.Stat(p)
+	a := fsAsk(fsQuestion{"stat", p}, func() fsAnswer {
+		fi, err := os.Stat(p)
+		return fsAnswer{info: fi, err: err}
+	})
+	return a.info, a.err
 }
 
 func sysReadlink(p string) (string, error) {
-	if fsTrace != nil {
-		fsTrace("readlink", p)
-	}
-	return os.Readlink(p)
+	a := fsAsk(fsQuestion{"readlink", p}, func() fsAnswer {
+		name, err := os.Readlink(p)
+		return fsAnswer{name: name, err: err}
+	})
+	return a.name, a.err
 }
 
+// sysReadDir is os.ReadDir: the listing sorted by name.
 func sysReadDir(p string) ([]os.DirEntry, error) {
-	if fsTrace != nil {
-		fsTrace("readdir", p)
-	}
-	return os.ReadDir(p)
+	return fsEntries(fsAsk(fsQuestion{"readdir", p}, func() fsAnswer {
+		entries, err := os.ReadDir(p)
+		return fsAnswer{entries: entries, err: err}
+	}))
 }
 
-func sysOpen(p string) (*os.File, error) {
-	if fsTrace != nil {
-		fsTrace("open", p)
-	}
-	return os.Open(p)
+// sysListDir is the whole listing of a directory in the order the system
+// gives it, as (*os.File).ReadDir(-1) returns it: with the entries read
+// before an error. The error of opening the directory is returned with no
+// entries.
+func sysListDir(p string) ([]os.DirEntry, error) {
+	return fsEntries(fsAsk(fsQuestion{"open", p}, func() fsAnswer {
+		fh, err := os.Open(p)
+		if err != nil {
+			return fsAnswer{err: err}
+		}
+		entries, err := fh.ReadDir(-1)
+		fh.Close()
+		return fsAnswer{entries: entries, err: err}
+	}))
 }
 
 func sysEvalSymlinks(p string) (string, error) {
-	if fsTrace != nil {
-		fsTrace("evalsymlinks", p)
+	a := fsAsk(fsQuestion{"evalsymlinks", p}, func() fsAnswer {
+		name, err := filepath.EvalSymlinks(p)
+		return fsAnswer{name: name, err: err}
+	})
+	return a.name, a.err
+}
+
+// onRemoteMount reports whether p, or a link in it, reaches a network or
+// FUSE mount. A check that would read a file there counts the file as one
+// it cannot read: the system is not asked about such a path.
+func onRemoteMount(p string) bool {
+	if !fsGuarded() {
+		return false
 	}
-	return filepath.EvalSymlinks(p)
+	_, err := fsChain(p, true)
+	return errors.Is(err, errRemoteMount)
 }
 
 // fsGuarded reports whether lookups must follow paths part by part: there
@@ -103,6 +264,29 @@ func fsChain(p string, follow bool) (string, error) {
 		}
 		abs = filepath.Join(wd, p)
 	}
+	w := fsChainWalk{abs: abs, follow: follow}
+	fsLookups.Lock()
+	end, seen := fsLookups.chains[w]
+	gen := fsLookups.gen
+	fsLookups.Unlock()
+	if seen {
+		return end.dest, end.err
+	}
+	end.dest, end.err = fsWalk(abs, follow)
+	fsLookups.Lock()
+	if fsLookups.on && fsLookups.gen == gen && fsLookups.chains != nil {
+		if first, ok := fsLookups.chains[w]; ok {
+			end = first
+		} else {
+			fsLookups.chains[w] = end
+		}
+	}
+	fsLookups.Unlock()
+	return end.dest, end.err
+}
+
+// fsWalk is fsChain for an absolute path.
+func fsWalk(abs string, follow bool) (string, error) {
 	sep := string(filepath.Separator)
 	vol := filepath.VolumeName(abs)
 	if fsRemote(vol + sep) {

@@ -228,8 +228,10 @@ func TestReadClassify_NoPathFailsClosed(t *testing.T) {
 	// searches there. Judging it keeps an ordinary in-root search from
 	// interrupting a human, and a search rooted above a denied subtree still
 	// fires (TestReadClassify_SearchScopeReachesDeniedPrefix).
-	fired, _ = evalReadTool(t, "grep", "filesystem", &domain.ReadClassify{Require: domain.ReadRequire{AllowedPathPrefixes: []string{"/srv/app"}}},
-		map[string]interface{}{"pattern": "TODO"}, "/srv/app/src")
+	// An absolute path on every system: "/srv/app" has no drive on Windows.
+	app := filepath.Join(t.TempDir(), "srv", "app")
+	fired, _ = evalReadTool(t, "grep", "filesystem", &domain.ReadClassify{Require: domain.ReadRequire{AllowedPathPrefixes: []string{app}}},
+		map[string]interface{}{"pattern": "TODO"}, filepath.Join(app, "src"))
 	if fired {
 		t.Fatal("a search of the agent's own working directory must be judged, not failed closed")
 	}
@@ -352,6 +354,10 @@ func TestReadClassify_ShellAllowedConfinesNamedPaths(t *testing.T) {
 			"parameters.command": cmd,
 		}
 	}
+	// Bash reads an unquoted backslash as an escape, so unquoted paths are
+	// written with forward slashes. The quoted operand keeps the native form:
+	// KNOWN (Windows) it is not confined there, a real gap, left visible.
+	sh := filepath.ToSlash
 	cases := []struct {
 		name string
 		cmd  string
@@ -360,9 +366,9 @@ func TestReadClassify_ShellAllowedConfinesNamedPaths(t *testing.T) {
 		{"names no path", "git status", false},
 		{"relative operand under the cwd", "cat main.go", false},
 		{"recursive pattern under the cwd", "go test ./...", false},
-		{"absolute operand inside the root", "cat " + filepath.Join(repo, "main.go"), false},
-		{"absolute operand outside the root", "grep -rn MARKER " + elsewhere, true},
-		{"one operand outside", "diff -u " + filepath.Join(elsewhere, "a") + " " + filepath.Join(repo, "b"), true},
+		{"absolute operand inside the root", "cat " + sh(filepath.Join(repo, "main.go")), false},
+		{"absolute operand outside the root", "grep -rn MARKER " + sh(elsewhere), true},
+		{"one operand outside", "diff -u " + sh(filepath.Join(elsewhere, "a")) + " " + sh(filepath.Join(repo, "b")), true},
 		{"traversal out of the root", "cat ../elsewhere/secret.txt", true},
 		{"quoted operand outside", "cat '" + filepath.Join(elsewhere, "secret.txt") + "'", true},
 	}
@@ -385,6 +391,17 @@ func TestReadClassify_ShellAllowedConfinesNamedPaths(t *testing.T) {
 	if fired, _ := evalReadClassifyWithDetail(leaf, readFields); fired {
 		t.Fatal("shell_allowed_path_prefixes must not judge a file-read tool")
 	}
+}
+
+// grepParams encodes a grep call; a Windows path needs its backslashes escaped
+// in JSON.
+func grepParams(t *testing.T, path string) json.RawMessage {
+	t.Helper()
+	raw, err := json.Marshal(map[string]string{"pattern": "TODO", "path": path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }
 
 // TestReadClassify_PolicyEndToEnd: the leaf must be reachable through the real
@@ -420,14 +437,14 @@ func TestReadClassify_PolicyEndToEnd(t *testing.T) {
 		AgentID:    "a",
 		OrgID:      "o",
 		Cwd:        repo,
-		Parameters: json.RawMessage(`{"pattern":"TODO","path":"` + filepath.Join(root, "elsewhere") + `"}`),
+		Parameters: grepParams(t, filepath.Join(root, "elsewhere")),
 	}
 	res := NewEvaluator().Evaluate(env, []domain.Policy{pol}, domain.PolicyModeEnforcement)
 	if res.ActionTaken != domain.ActionEscalated {
 		t.Fatalf("a search outside the checkout must escalate, got %s", res.ActionTaken)
 	}
 
-	env.Parameters = json.RawMessage(`{"pattern":"TODO","path":"` + repo + `"}`)
+	env.Parameters = grepParams(t, repo)
 	res = NewEvaluator().Evaluate(env, []domain.Policy{pol}, domain.PolicyModeEnforcement)
 	if res.ActionTaken == domain.ActionEscalated || res.ActionTaken == domain.ActionDenied {
 		t.Fatalf("a search inside the checkout must not fire, got %s", res.ActionTaken)

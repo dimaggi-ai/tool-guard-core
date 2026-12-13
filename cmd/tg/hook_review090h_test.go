@@ -368,24 +368,32 @@ func TestReview090hOneDecisionAtTheTimeLimit(t *testing.T) {
 	defer func() { hookCallBudget = old }()
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(8))
 
-	// The median time of a call.
-	var times []time.Duration
-	for i := 0; i < 51; i++ {
-		start := time.Now()
+	// The mean time of a call, over at least 200 ms: the clock of Windows
+	// can advance in steps of 15.6 ms, so one call can measure as 0 s.
+	start := time.Now()
+	made := 0
+	for made < 51 || time.Since(start) < 200*time.Millisecond {
 		runHookStr(t, ev, args...)
-		times = append(times, time.Since(start))
+		made++
 	}
-	sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
-	median := times[len(times)/2]
+	mean := time.Since(start) / time.Duration(made)
 
+	// The test needs many calls that end near the time limit, not a fixed
+	// wall time: on a slow runner (-race, macOS, Windows) it stops after
+	// 20 s once it has made 2000 calls.
 	n := 60000
 	if raceEnabled {
 		n = 10000
 	}
+	deadline := time.Now().Add(20 * time.Second)
 	counts := map[int]int{}
-	for i := 0; i < n; i++ {
-		// Budgets from 0.5 to 1.5 times the median time.
-		hookCallBudget = median/2 + median*time.Duration(i%21)/20
+	limited := 0
+	calls := 0
+	for i := 0; i < n && (i < 2000 || time.Now().Before(deadline)); i++ {
+		calls++
+		// Budgets from 0.1 to 1.5 times the mean time: the low ones end
+		// by the time limit even when the calls run faster than the mean.
+		hookCallBudget = mean/10 + mean*time.Duration(i%29)/20
 		var out strings.Builder
 		runHook(args, strings.NewReader(ev), &out)
 		dec := json.NewDecoder(strings.NewReader(out.String()))
@@ -400,9 +408,17 @@ func TestReview090hOneDecisionAtTheTimeLimit(t *testing.T) {
 			objects++
 		}
 		counts[objects]++
+		if strings.Contains(out.String(), "did not end in") {
+			limited++
+		}
 	}
-	t.Logf("median call %s; %d calls; decisions per call: %v", median, n, counts)
-	if len(counts) != 1 || counts[1] != n {
-		t.Errorf("decisions per call %v, want exactly one in each of %d calls", counts, n)
+	t.Logf("mean call %s; %d calls, %d ended by the time limit; decisions per call: %v", mean, calls, limited, counts)
+	if len(counts) != 1 || counts[1] != calls {
+		t.Errorf("decisions per call %v, want exactly one in each of %d calls", counts, calls)
+	}
+	// Both outcomes must occur, or no call ended near the time limit and
+	// the test proved nothing.
+	if limited == 0 || limited == calls {
+		t.Errorf("%d of %d calls ended by the time limit; want some, not all", limited, calls)
 	}
 }

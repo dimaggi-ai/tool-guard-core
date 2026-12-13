@@ -32,3 +32,8 @@ func unlockAuditFile(f *os.File) error {
 	overlapped := new(windows.Overlapped)
 	return windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, overlapped)
 }
+
+// auditOpenNoBlock is added to the open flags of the audit log, so that
+// opening a named pipe put at the log path returns at once instead of
+// waiting for a writer. The file is then checked to be a regular file.
+const auditOpenNoBlock = 0

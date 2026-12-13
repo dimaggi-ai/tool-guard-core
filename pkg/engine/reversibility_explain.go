@@ -3,7 +3,6 @@ package engine
 import (
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/dimaggi-ai/tool-guard-core/pkg/domain"
@@ -158,8 +157,10 @@ func shellReversibilityWhyDocs(cmd string, depth int, split bool) (Reversibility
 		words = stripLeadingAssignments(words)
 		switch {
 		case header || len(words) == 0 || runsBody:
+		case programEnvAssignment(all) != "":
+			note(Unknown, fmt.Sprintf("the assignment %s= names a program or configuration the command runs with", programEnvAssignment(all)))
 		case runsPython:
-			if pythonCodeReadsOnly(mine[0].body) {
+			if pythonCodeReadsOnly(mine[0].text()) {
 				note(Reversible, "")
 			} else {
 				note(Unknown, fmt.Sprintf("the here-document run by %s: the classifier cannot show that the program only reads", filepath.Base(prog[0].value)))
@@ -179,7 +180,7 @@ func shellReversibilityWhyDocs(cmd string, depth int, split bool) (Reversibility
 		saw = true
 		for _, d := range mine {
 			if d.expands && depth < maxShellSubstDepth {
-				for _, sub := range extractCommandSubsts(d.body) {
+				for _, sub := range d.substs() {
 					if strings.TrimSpace(sub) == "" {
 						continue
 					}
@@ -194,10 +195,18 @@ func shellReversibilityWhyDocs(cmd string, depth int, split bool) (Reversibility
 				note(Unknown, "a here-document nested deeper than the classifier reads")
 				continue
 			}
-			if strings.TrimSpace(d.body) == "" {
+			// The shell runs the text it receives (hereDoc.text). An
+			// expansion of the outer shell in it is a value the command line
+			// does not show, read again as commands: as with bash -c "$CMD",
+			// the class is at least Unknown.
+			if d.outer() {
+				note(Unknown, fmt.Sprintf("the here-document run by %s holds an expansion of the outer shell: the text it runs is not known", filepath.Base(prog[0].value)))
+			}
+			text := d.text()
+			if strings.TrimSpace(text) == "" {
 				continue
 			}
-			c, w := shellReversibilityWhy(d.body, depth+1)
+			c, w := shellReversibilityWhy(text, depth+1)
 			note(c, fmt.Sprintf("the here-document run by %s: %s", filepath.Base(prog[0].value), w))
 		}
 	}
@@ -274,8 +283,8 @@ func argvWhy(argv, shown []string, c ReversibilityClass) string {
 			return fmt.Sprintf("the classifier cannot see which program %q runs", text)
 		}
 		prog := filepath.Base(stripped[0])
-		if prog == "git" {
-			return fmt.Sprintf("%q: the classifier does not judge git subcommands from the command line", text)
+		if classifierKnowsProgram(prog) {
+			return fmt.Sprintf("%q: no rule of the classifier shows this use of %q to be reversible", text, prog)
 		}
 		return fmt.Sprintf("%q: the classifier does not recognise the program %q", text, prog)
 	case Irreversible:
@@ -284,6 +293,20 @@ func argvWhy(argv, shown []string, c ReversibilityClass) string {
 		return fmt.Sprintf("%q changes files", text)
 	}
 	return ""
+}
+
+// classifierKnowsProgram reports whether the classifier has rules for prog,
+// so an unknown class means only that this use of it matched none of them:
+// git, a program whose read-only forms it knows (readOnlyProgram), and a
+// program it classifies when run with no argument.
+func classifierKnowsProgram(prog string) bool {
+	if prog == "git" {
+		return true
+	}
+	if _, ok := readOnlyProgram(prog, nil); ok {
+		return true
+	}
+	return classifyArgv0([]string{prog}) != Unknown
 }
 
 // redirectWhy names a redirection that is not reversible.
@@ -324,22 +347,25 @@ func envPrintsOnly(argv []string) bool {
 }
 
 // envAssignRe matches an assignment argument of env.
-var envAssignRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+var envAssignRe = lazyRegexp(`^[A-Za-z_][A-Za-z0-9_]*=`)
 
 // hereDocShellArg matches an argument of a shell that runs a here-document
 // and nothing else: "-", "-s", "--" and the options -e, -u, -x, -v, -s in
 // any cluster.
-var hereDocShellArg = regexp.MustCompile(`^(-|--|-[euxvs]+)$`)
+var hereDocShellArg = lazyRegexp(`^(-|--|-[euxvs]+)$`)
 
-// hereDoc is one here-document body. expands is true when its delimiter is
-// not quoted, so the shell expands $(...) and backquotes in it.
+// hereDoc is one here-document body as written. expands is true when its
+// delimiter is not quoted, so the shell expands $(...) and backquotes in it;
+// stripTabs is true for <<-. A check reads it with text and substs
+// (heredoc_text.go), not as written.
 type hereDoc struct {
-	body    string
-	expands bool
+	body      string
+	expands   bool
+	stripTabs bool
 }
 
 // hereDocDelimRe matches a delimiter word this reader accepts.
-var hereDocDelimRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+var hereDocDelimRe = lazyRegexp(`^[A-Za-z0-9_.-]+$`)
 
 // splitHereDocs removes the here-document bodies from a command text. outer
 // is the text without the bodies and their closing lines; the operators and
@@ -465,9 +491,17 @@ func splitHereDocs(cmd string) (outer string, docs []hereDoc, ok bool) {
 			var body strings.Builder
 			found := false
 			for i < len(lines) {
+				// One line as the shell reads it: in an expanding body a
+				// backslash-newline joins the next line, and the closing
+				// line is matched on the joined line (hereDocContinues).
 				l := lines[i]
 				i++
 				cmp := strings.TrimSuffix(l, "\n")
+				for !p.quoted && hereDocContinues(cmp) && strings.HasSuffix(l, "\n") && i < len(lines) {
+					cmp = cmp[:len(cmp)-1] + strings.TrimSuffix(lines[i], "\n")
+					l += lines[i]
+					i++
+				}
 				if p.stripTabs {
 					cmp = strings.TrimLeft(cmp, "\t")
 				}
@@ -480,7 +514,7 @@ func splitHereDocs(cmd string) (outer string, docs []hereDoc, ok bool) {
 			if !found {
 				return cmd, nil, false
 			}
-			docs = append(docs, hereDoc{body: body.String(), expands: !p.quoted})
+			docs = append(docs, hereDoc{body: body.String(), expands: !p.quoted, stripTabs: p.stripTabs})
 		}
 	}
 	if single || double {

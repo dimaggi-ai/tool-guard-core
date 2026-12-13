@@ -1,0 +1,10 @@
+faa4ee3d712d400f7438ea78bcebf3db6eef7e0141ac287c4a4d2438417f2fbf  tool-guard-core_0.8.0_darwin_amd64.tar.gz
+663ca51c52ee0c24ca2f23bea93163f86ba9bab28c0e1158da7e7fa6c8fa21ba  tool-guard-core_0.8.0_darwin_amd64.tar.gz.sbom.json
+a9799f609223a68ee2c6e9c6b2612250e37ad2bd0f96d2958cb2b93438b0820c  tool-guard-core_0.8.0_darwin_arm64.tar.gz
+34e506dba532ef17eeaa9d7fb563f3ca98801cc7ae60cc06753cad4b9b9406a7  tool-guard-core_0.8.0_darwin_arm64.tar.gz.sbom.json
+76f1c9541fdf37f51c2018cea4ec68c7995aaf26ae7ff2d0aaa75ddba48a7952  tool-guard-core_0.8.0_linux_amd64.tar.gz
+b0135e1082ecfef07313400559e10b29b8f3449ebdbeeb9f6b25d9c90fab13fd  tool-guard-core_0.8.0_linux_amd64.tar.gz.sbom.json
+49817cb95a4a1f5f64077003ff6ae88b260a2e232a8d807006c6ad5b33d4143f  tool-guard-core_0.8.0_linux_arm64.tar.gz
+d4280d0b424bd22ca6e097808620f0d743788db8d47af559d49974cf11d86a01  tool-guard-core_0.8.0_linux_arm64.tar.gz.sbom.json
+14ed6b91b98ff894dc5dd993d5147247649308b4c97cecdfdf995938ae3fca2e  tool-guard-core_0.8.0_windows_amd64.zip
+9de3b72dc78e2ea283c45d7be86712a4da7d1e7ac40da0f00312471f5b9b29f4  tool-guard-core_0.8.0_windows_amd64.zip.sbom.json

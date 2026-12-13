@@ -48,6 +48,30 @@ func engineProgListAllowDigits(t *testing.T, source, name string) []string {
 	return keys
 }
 
+// peeledWrappers returns the wrappers of the wrapperSpecs table in
+// pkg/engine/shell_wrappers.go that the readers peel: every entry without
+// noCmd: true.
+func peeledWrappers(t *testing.T, source string) []string {
+	t.Helper()
+	m := regexp.MustCompile(`(?s)\nvar wrapperSpecs = map\[string\]wrapperSpec\{(.*?)\n\}`).FindStringSubmatch(source)
+	if m == nil {
+		t.Fatal("pkg/engine/shell_wrappers.go no longer declares wrapperSpecs as a map literal")
+	}
+	parts := regexp.MustCompile(`\n\t"([a-z0-9-]+)":\s*\{`).Split(m[1], -1)
+	names := regexp.MustCompile(`\n\t"([a-z0-9-]+)":\s*\{`).FindAllStringSubmatch(m[1], -1)
+	var keys []string
+	for i, n := range names {
+		if !strings.Contains(parts[i+1], "noCmd: true") {
+			keys = append(keys, n[1])
+		}
+	}
+	if len(keys) == 0 {
+		t.Fatal("wrapperSpecs has no peeled wrappers")
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 // readmeBullet returns the bullet of the Protected paths section that holds
 // marker, on one line.
 func readmeBullet(t *testing.T, readme, marker string) string {
@@ -106,7 +130,8 @@ func TestReadmeShellFormsMatchEngine(t *testing.T) {
 	}
 	check("runs with "+backtick+"-c"+backtick, engineProgList(t, source, "shellInterpreters"), "-c", "-lc", "-ce")
 	check("together make one of the paths", engineProgList(t, source, "intoDirectoryProgs"))
-	check("follows one of these wrappers", engineProgListAllowDigits(t, readRepoFile(t, "pkg", "engine", "reversibility.go"), "shellWrapperProgs"))
+	check("follows one of these wrappers", peeledWrappers(t, readRepoFile(t, "pkg", "engine", "shell_wrappers.go")),
+		"poetry run CMD", "direnv exec DIR CMD")
 	check("in the same command, when", []string{"cd DIR", "pushd DIR", "DIR", "DIR"}, "..", "cd ~/proj && echo x > ../.claude/settings.json")
 
 	// Rule 1: the read-only programs.

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,40 +19,62 @@ func TestProtectedPathShellReasonNamesPrefixAndWord(t *testing.T) {
 	}
 	other := filepath.Join(root, "other")
 	prefixes := []string{other, guarded}
+	// hit is the part of the reason that names the word and the protected
+	// path. The reason quotes the word with %q and shortens a word longer
+	// than 120 bytes (shortRaw), as the long temporary directory of macOS
+	// is. On Windows the word can be shown in "/" or "\" spelling.
+	type hit struct{ word, rel, prefix string }
 	cases := []struct {
 		name, cmd string
-		want      []string
+		want      []hit
+		wantText  []string
 		notWant   []string
 	}{
 		{"protected path after python code",
 			`python3 -c "import subprocess; subprocess.run([TG,'version'],capture_output=True,text=True)" && ls ` + guarded,
-			[]string{`word "` + guarded + `" is protected path ` + guarded}, []string{"capture_output", "python3"}},
+			[]hit{{guarded, "is", guarded}}, nil, []string{"capture_output", "python3"}},
 		{"protected path in a here-document",
 			"cd /tmp && python3 - <<'EOF'\nimport subprocess\nr=subprocess.run([TG,\"version\"],capture_output=True,text=True)\nprint(open(\"" + guarded + "/x.yaml\").read())\nEOF",
-			[]string{`word "` + guarded + `/x.yaml" is inside protected path ` + guarded}, []string{"targets cd", "too large"}},
+			[]hit{{guarded + "/x.yaml", "is inside", guarded}}, nil, []string{"targets cd", "too large"}},
 		{"protected path after a script",
 			"cat > /tmp/a.py <<'EOF'\nprint(1)\nEOF\npython3 /tmp/a.py " + guarded,
-			[]string{`is protected path ` + guarded}, []string{"targets cat"}},
+			nil, []string{`is protected path ` + guarded}, []string{"targets cat"}},
+		// A POSIX shell reads an unquoted backslash as an escape: the
+		// pattern is written in "/" spelling, which Git Bash also reads.
 		{"pattern in a loop",
-			"for f in " + guarded + "/*.yaml; do sed -i s/a/b/ $f; done",
-			[]string{`word "` + guarded + `/*.yaml" is a pattern that matches protected path ` + guarded}, []string{`"$f"`}},
+			"for f in " + filepath.ToSlash(guarded) + "/*.yaml; do sed -i s/a/b/ $f; done",
+			[]hit{{guarded + "/*.yaml", "is a pattern that matches", guarded}}, nil, []string{`"$f"`}},
 		{"directory above", "rm -rf " + root,
-			[]string{`word "` + root + `" is a directory above protected path `}, nil},
+			[]hit{{root, "is a directory above", ""}}, nil, nil},
 		{"write into the protected path", "echo x > " + guarded + "/p.yaml",
-			[]string{`word "` + guarded + `/p.yaml" is inside protected path ` + guarded}, nil},
+			[]hit{{guarded + "/p.yaml", "is inside", guarded}}, nil, nil},
 		{"word the check cannot read", `rm -rf "$(pwd)/x"`,
-			[]string{"cannot rule one out", `cannot read the word "$(pwd)/x"`, "protected paths: " + other + ", " + guarded}, nil},
+			nil, []string{"cannot rule one out", `cannot read the word "$(pwd)/x"`, "protected paths: " + other + ", " + guarded}, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			hit, reason := ViolatesProtectedPaths(envCmd("Bash", c.cmd), prefixes)
-			if !hit {
+			hitDeny, reason := ViolatesProtectedPaths(envCmd("Bash", c.cmd), prefixes)
+			if !hitDeny {
 				t.Fatalf("%q: not denied", c.cmd)
 			}
 			if !strings.Contains(reason, "-protect-paths") {
 				t.Errorf("reason %q does not name the flag", reason)
 			}
-			for _, w := range c.want {
+			for _, h := range c.want {
+				forms := []string{h.word, filepath.ToSlash(h.word), filepath.FromSlash(h.word)}
+				found := false
+				for _, f := range forms {
+					want := fmt.Sprintf("word %q %s protected path %s", shortRaw(f), h.rel, h.prefix)
+					if strings.Contains(reason, want) {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Errorf("reason %q, want it to name word %q %s protected path %s", reason, shortRaw(h.word), h.rel, h.prefix)
+				}
+			}
+			for _, w := range c.wantText {
 				if !strings.Contains(reason, w) {
 					t.Errorf("reason %q, want it to contain %q", reason, w)
 				}

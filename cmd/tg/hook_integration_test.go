@@ -147,17 +147,26 @@ func TestHookIntegration_FailClosedTools(t *testing.T) {
 	}
 }
 
-// TestHookIntegration_MalformedStdin_FailOpen verifies that garbage on
-// stdin produces allow (fail-open default), not a crash or exit non-0.
-func TestHookIntegration_MalformedStdin_FailOpen(t *testing.T) {
-	res, stdout, code := runHookBin(t, "not valid json at all")
-
-	if code != 0 {
-		t.Errorf("tg hook must always exit 0; got %d", code)
-	}
-	if res.HookSpecificOutput.PermissionDecision != "allow" {
-		t.Errorf("malformed stdin must fail OPEN (allow) by default, got %q; stdout=%s",
-			res.HookSpecificOutput.PermissionDecision, stdout)
+// TestHookIntegration_MalformedStdin verifies that garbage on stdin produces
+// a decision, not a crash or exit non-0. Since 0.9.0 the hook with no fail
+// flag engages the default fail-closed groups, so unattributable input is
+// denied; only -fail-open allows it.
+func TestHookIntegration_MalformedStdin(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{nil, "deny"},
+		{[]string{"-fail-open"}, "allow"},
+	} {
+		res, stdout, code := runHookBin(t, "not valid json at all", tc.args...)
+		if code != 0 {
+			t.Errorf("args %q: tg hook must always exit 0; got %d", tc.args, code)
+		}
+		if res.HookSpecificOutput.PermissionDecision != tc.want {
+			t.Errorf("args %q: malformed stdin decision %q, want %q; stdout=%s",
+				tc.args, res.HookSpecificOutput.PermissionDecision, tc.want, stdout)
+		}
 	}
 }
 

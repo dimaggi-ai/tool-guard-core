@@ -152,6 +152,8 @@ func runEscalationReviewer(path string, timeout time.Duration, maxScore float64,
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path)
+	// On timeout the reviewer and every program it started are killed.
+	hookChildProcessGroup(cmd)
 	cmd.Stdin = bytes.NewReader(req)
 	var out cappedBuffer
 	cmd.Stdout = &out

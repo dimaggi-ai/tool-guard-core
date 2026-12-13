@@ -102,6 +102,31 @@ class EvidenceTests(unittest.TestCase):
                     verifier.wipe(run.scratch)
         self.assertEqual(raised.exception.code, 2)
 
+    def test_agy_hook_file_in_home_refuses_to_start(self):
+        hooks = self.home / ".gemini" / "config" / "hooks.json"
+        hooks.parent.mkdir(parents=True)
+        hooks.write_text("{}")
+
+        def preflight(only):
+            with patch.dict(os.environ, {"TG": "/bin/sh", "TG_ONLY": only}, clear=True):
+                run = verifier.Run()
+            run.home, run.base, run.out = str(self.home), str(self.base), str(self.out)
+            run.preflight()
+
+        for only in ("all", "agy", "claude,agy"):
+            with self.assertRaises(SystemExit) as raised:
+                preflight(only)
+            self.assertEqual(raised.exception.code, 2, only)
+        # A run without agy does not read the file.
+        preflight("claude,codex")
+        # A dangling link still names a hook file agy would try to read.
+        hooks.unlink()
+        hooks.symlink_to(self.home / "missing.json")
+        with self.assertRaises(SystemExit):
+            preflight("all")
+        hooks.unlink()
+        preflight("all")
+
     def test_manifest_only_leak_sets_final_failure_count(self):
         value = "manifest" + "+/=" + "canary"
         run = self.prepare({"token": value, "kind": "sign"})

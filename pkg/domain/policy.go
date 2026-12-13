@@ -412,10 +412,15 @@ type ShellClassify struct {
 type CommandClassify struct {
 	// Field resolves to a free-text shell command string.
 	Field string `json:"field"`
-	// Profile is "gh_read", "coding_agent_deny", "coding_agent_ask" or
-	// "env_egress". The two coding_agent profiles read one shell command the
-	// same way and match when its guard decision is deny, or ask. env_egress
-	// matches a command that sends environment variables to a network client.
+	// Profile is "gh_read", "coding_agent_deny", "coding_agent_ask",
+	// "env_egress", "credential_egress" or "credential_egress_hidden". The
+	// two coding_agent profiles read one shell command the same way and match
+	// when its guard decision is deny, or ask. env_egress matches a command
+	// that sends environment variables to a network client.
+	// credential_egress matches a command that sends the value of a
+	// credential variable (GITHUB_TOKEN, AWS_SECRET_ACCESS_KEY) to a network
+	// program; credential_egress_hidden matches only when the value is
+	// encoded on the way or sent through DNS.
 	// Unknown profiles match at evaluation time.
 	Profile string `json:"profile"`
 }

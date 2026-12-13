@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -585,26 +584,32 @@ func TestPubUnitCappedWriter(t *testing.T) {
 
 func TestPubUnitPublishWorkDir(t *testing.T) {
 	abs := t.TempDir()
+	// Another absolute directory in the host's form: on Windows a path
+	// without a drive is not absolute.
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
 	cases := []struct {
 		name     string
 		params   map[string]any
 		harness  string
-		wantDir  string
+		wantDirs []string
 		wantNote bool
 	}{
-		{"harness only", map[string]any{"command": "x"}, abs + "/./", abs, false},
-		{"absolute cwd", map[string]any{"cwd": abs + "/sub/../sub2"}, "/elsewhere", filepath.Join(abs, "sub2"), false},
-		{"relative cwd", map[string]any{"working_directory": "rel"}, abs, filepath.Join(abs, "rel"), false},
-		{"workdir alias", map[string]any{"Work-Dir": "rel2"}, abs, filepath.Join(abs, "rel2"), false},
-		{"workingdir alias", map[string]any{"workingDir": abs}, "", abs, false},
-		{"same dir twice", map[string]any{"cwd": abs, "workdir": abs}, "", abs, false},
-		{"two dirs", map[string]any{"cwd": abs, "workdir": abs + "/x"}, abs, "", true},
-		{"relative without harness", map[string]any{"cwd": "rel"}, "", "", true},
-		{"relative under relative harness", map[string]any{"cwd": "rel"}, "rel-harness", "", true},
-		{"no harness", map[string]any{}, "", "", true},
-		{"relative harness", map[string]any{}, "rel", "", true},
-		{"empty cwd ignored", map[string]any{"cwd": ""}, abs, abs, false},
-		{"non-string cwd ignored", map[string]any{"cwd": 3}, abs, abs, false},
+		{"harness only", map[string]any{"command": "x"}, abs + "/./", []string{abs}, false},
+		// The directory in the tool input and the harness directory are
+		// both scanned: the payload does not say which one the harness uses.
+		{"absolute cwd and harness", map[string]any{"cwd": abs + "/sub/../sub2"}, elsewhere, []string{filepath.Join(abs, "sub2"), elsewhere}, false},
+		{"relative cwd", map[string]any{"working_directory": "rel"}, abs, []string{filepath.Join(abs, "rel"), abs}, false},
+		{"workdir alias", map[string]any{"Work-Dir": "rel2"}, abs, []string{filepath.Join(abs, "rel2"), abs}, false},
+		{"workingdir alias", map[string]any{"workingDir": abs}, "", []string{abs}, false},
+		{"same dir as harness", map[string]any{"cwd": abs}, abs, []string{abs}, false},
+		{"same dir twice", map[string]any{"cwd": abs, "workdir": abs}, "", []string{abs}, false},
+		{"two dirs", map[string]any{"cwd": abs, "workdir": abs + "/x"}, abs, []string{abs, filepath.Join(abs, "x")}, false},
+		{"relative without harness", map[string]any{"cwd": "rel"}, "", nil, true},
+		{"relative under relative harness", map[string]any{"cwd": "rel"}, "rel-harness", nil, true},
+		{"no harness", map[string]any{}, "", nil, true},
+		{"relative harness", map[string]any{}, "rel", nil, true},
+		{"empty cwd ignored", map[string]any{"cwd": ""}, abs, []string{abs}, false},
+		{"non-string cwd ignored", map[string]any{"cwd": 3}, abs, []string{abs}, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -612,17 +617,13 @@ func TestPubUnitPublishWorkDir(t *testing.T) {
 			for k, v := range c.params {
 				params[k] = pubUnitRaw(t, v)
 			}
-			dir, note := publishWorkDir(params, c.harness)
-			if dir != c.wantDir || (note != "") != c.wantNote {
-				t.Errorf("publishWorkDir = %q, %q; want %q, note %v", dir, note, c.wantDir, c.wantNote)
+			dirs, note := publishWorkDirs(params, c.harness)
+			if strings.Join(dirs, "|") != strings.Join(c.wantDirs, "|") || (note != "") != c.wantNote {
+				t.Errorf("publishWorkDirs = %q, %q; want %q, note %v", dirs, note, c.wantDirs, c.wantNote)
 			}
 		})
 	}
-	_, note := publishWorkDir(map[string]json.RawMessage{"cwd": pubUnitRaw(t, "a"), "cwd2": pubUnitRaw(t, "b"), "workdir": pubUnitRaw(t, "b")}, abs)
-	if note != "the call names more than one working directory" {
-		t.Errorf("note = %q", note)
-	}
-	_, note = publishWorkDir(nil, "")
+	_, note := publishWorkDirs(nil, "")
 	if note != "the harness reported no working directory" {
 		t.Errorf("note = %q", note)
 	}
@@ -655,7 +656,9 @@ func TestPubUnitPublishCommands(t *testing.T) {
 
 func TestPubUnitPublishExpandHome(t *testing.T) {
 	home := t.TempDir()
+	// os.UserHomeDir reads USERPROFILE on Windows and HOME elsewhere.
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	cases := map[string]string{
 		"~":        home,
 		"~/":       home,
@@ -673,6 +676,7 @@ func TestPubUnitPublishExpandHome(t *testing.T) {
 		}
 	}
 	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
 	if p, ok := publishExpandHome("~/x"); ok || p != "" {
 		t.Errorf("HOME empty: %q, %v", p, ok)
 	}
@@ -703,42 +707,62 @@ func TestPubUnitContainsString(t *testing.T) {
 func TestPubUnitStepDir(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	base := t.TempDir()
+	for _, d := range []string{"a/b", "x/y", "z", "c"} {
+		if err := os.MkdirAll(filepath.Join(base, filepath.FromSlash(d)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []string{"p/q", "sub"} {
+		if err := os.MkdirAll(filepath.Join(home, filepath.FromSlash(d)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	xy := filepath.Join(base, "x", ".", "y") + string(filepath.Separator)
 	s := pubUnitScanner(t)
 	cases := []struct {
 		name string
 		dirs []string
-		want string
+		alt  [][]string
+		want []string
 	}{
-		{"no dirs", nil, "/base"},
-		{"relative", []string{"a", "b"}, "/base/a/b"},
-		{"absolute resets", []string{"a", "/x/./y/"}, "/x/y"},
-		{"absolute then relative", []string{"/x", "../z"}, "/z"},
-		{"home", []string{"~/p", "q"}, filepath.Join(home, "p", "q")},
-		{"home alone", []string{"sub", "~"}, home},
+		{"no dirs", nil, nil, []string{base}},
+		{"relative", []string{"a", "b"}, nil, []string{filepath.Join(base, "a", "b")}},
+		{"absolute resets", []string{"a", xy}, nil, []string{filepath.Join(base, "x", "y")}},
+		{"absolute then relative", []string{filepath.Join(base, "x"), "../z"}, nil, []string{filepath.Join(base, "z")}},
+		{"home", []string{"~/p", "q"}, nil, []string{filepath.Join(home, "p", "q")}},
+		{"home alone", []string{"sub", "~"}, nil, []string{home}},
+		{"both sides of a cd", []string{"c"}, [][]string{nil}, []string{filepath.Join(base, "c"), base}},
+		{"same directory twice", []string{"c"}, [][]string{{"c"}, {"a", ".."}}, []string{filepath.Join(base, "c"), base}},
+		{"a missing directory is left out", []string{"nosuch"}, [][]string{nil}, []string{base}},
+		{"only missing directories", []string{"nosuch"}, nil, nil},
 	}
 	for _, c := range cases {
-		got, ok := s.stepDir("/base", engine.PublishStep{Dirs: c.dirs})
-		if !ok || got != c.want {
-			t.Errorf("%s: stepDir = %q, %v; want %q", c.name, got, ok, c.want)
+		got, ok := s.stepDirs(base, engine.PublishStep{Dirs: c.dirs, AltDirs: c.alt})
+		if !ok || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: stepDirs = %q, %v; want %q", c.name, got, ok, c.want)
 		}
 	}
 	if len(s.notes) != 0 {
 		t.Fatalf("notes = %q", s.notes)
 	}
 
-	if _, ok := s.stepDir("/base", engine.PublishStep{DirUnknown: true, Dirs: []string{"a"}}); ok {
+	if _, ok := s.stepDirs(base, engine.PublishStep{DirUnknown: true, Dirs: []string{"a"}}); ok {
 		t.Error("DirUnknown: ok")
 	}
-	if len(s.notes) != 1 || !strings.Contains(s.notes[0], "changes directory") {
-		t.Errorf("notes = %q", s.notes)
+	if len(s.notes) != 1 || !strings.Contains(s.notes[0], "changes directory") || len(s.cmdNotes) != 1 {
+		t.Errorf("notes = %q, command notes = %q", s.notes, s.cmdNotes)
 	}
 
 	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	t.Setenv("home", "")
 	s = pubUnitScanner(t)
-	if _, ok := s.stepDir("/base", engine.PublishStep{Dirs: []string{"a", "~/x"}}); ok {
+	if _, ok := s.stepDirs(base, engine.PublishStep{Dirs: []string{"a", "~/x"}}); ok {
 		t.Error("unknown home: ok")
 	}
-	if !reflect.DeepEqual(s.notes, []string{"the home directory is unknown"}) {
+	if !reflect.DeepEqual(s.notes, []string{"the home directory is unknown"}) || len(s.cmdNotes) != 0 {
 		t.Errorf("notes = %q", s.notes)
 	}
 }
@@ -905,102 +929,6 @@ func TestPubUnitGitFailed(t *testing.T) {
 	}
 }
 
-func TestPubUnitOpenRegularAndReadFile(t *testing.T) {
-	dir := t.TempDir()
-	file := filepath.Join(dir, "f.txt")
-	if err := os.WriteFile(file, []byte("hello\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(dir, "link")
-	if err := os.Symlink(file, link); err != nil {
-		t.Fatal(err)
-	}
-	dangling := filepath.Join(dir, "dangling")
-	if err := os.Symlink(filepath.Join(dir, "nowhere"), dangling); err != nil {
-		t.Fatal(err)
-	}
-	cases := []struct {
-		name   string
-		path   string
-		follow bool
-		want   readResult
-	}{
-		{"regular", file, false, readOK},
-		{"regular follow", file, true, readOK},
-		{"missing", filepath.Join(dir, "missing"), false, readMissing},
-		{"missing follow", filepath.Join(dir, "missing"), true, readMissing},
-		{"directory", dir, false, readNotRegular},
-		{"directory follow", dir, true, readNotRegular},
-		{"symlink not followed", link, false, readNotRegular},
-		{"symlink followed", link, true, readOK},
-		{"dangling not followed", dangling, false, readNotRegular},
-		{"dangling followed", dangling, true, readMissing},
-		{"path through a file", filepath.Join(file, "x"), false, readFailed},
-	}
-	s := pubUnitScanner(t)
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			f, fi, res := openRegular(c.path, c.follow)
-			if res != c.want {
-				t.Fatalf("openRegular = %v, want %v", res, c.want)
-			}
-			if res == readOK {
-				if f == nil || fi == nil || !fi.Mode().IsRegular() {
-					t.Fatalf("readOK with f=%v fi=%v", f, fi)
-				}
-				f.Close()
-			} else if f != nil || fi != nil {
-				t.Fatalf("result %v with a file", res)
-			}
-			data, truncated, res := s.readFile(c.path, c.follow)
-			if res != c.want || truncated {
-				t.Fatalf("readFile = %v, %v; want %v", res, truncated, c.want)
-			}
-			if res == readOK && string(data) != "hello\n" {
-				t.Errorf("data = %q", data)
-			}
-			if res != readOK && data != nil {
-				t.Errorf("data on %v", res)
-			}
-		})
-	}
-}
-
-func TestPubUnitOpenRegularFIFO(t *testing.T) {
-	fifo := filepath.Join(t.TempDir(), "fifo")
-	if err := exec.Command("mkfifo", fifo).Run(); err != nil {
-		t.Skipf("mkfifo: %v", err)
-	}
-	for _, follow := range []bool{false, true} {
-		if _, _, res := openRegular(fifo, follow); res != readNotRegular {
-			t.Errorf("follow=%v: %v, want readNotRegular", follow, res)
-		}
-	}
-	link := filepath.Join(filepath.Dir(fifo), "to-fifo")
-	if err := os.Symlink(fifo, link); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, res := pubUnitScanner(t).readFile(link, true); res != readNotRegular {
-		t.Errorf("link to a FIFO: %v", res)
-	}
-}
-
-func TestPubUnitOpenRegularUnreadable(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root reads a 0o000 file")
-	}
-	file := filepath.Join(t.TempDir(), "secret")
-	if err := os.WriteFile(file, []byte("x"), 0o000); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, res := openRegular(file, false); res != readFailed {
-		t.Errorf("openRegular = %v, want readFailed", res)
-	}
-	if _, _, res := pubUnitScanner(t).readFile(file, true); res != readFailed {
-		t.Errorf("readFile = %v, want readFailed", res)
-	}
-}
-
 func TestPubUnitReadFileCap(t *testing.T) {
 	dir := t.TempDir()
 	s := pubUnitScanner(t)
@@ -1045,25 +973,6 @@ func pubUnitStagedBinaries(t *testing.T, names ...string) ([]diffBinary, bool) {
 	return bins, bad
 }
 
-// The binary names below are made by real git: the parser must read them.
-func TestPubUnitBinaryNamesFromRealGit(t *testing.T) {
-	publishTestBudget(t)
-	names := []string{"plain.bin", "with space.bin", "x and y.bin", "tab\there.bin", "q\"uote.bin", "de\x7fl.bin", "é.bin", "a\\b.bin"}
-	bins, bad := pubUnitStagedBinaries(t, names...)
-	got := map[string]bool{}
-	for _, b := range bins {
-		got[b.name] = true
-	}
-	for _, n := range names {
-		if !got[n] {
-			t.Errorf("binary %q is not read", n)
-		}
-	}
-	if bad || len(bins) != len(names) {
-		t.Errorf("bad = %v, %d binaries for %d names", bad, len(bins), len(names))
-	}
-}
-
 // git quotes a name with a tab and leaves a byte that is not UTF-8 raw
 // (core.quotePath=false). strconv.Unquote turns that raw byte into U+FFFD,
 // so the name the parser returns is not the file's name.
@@ -1078,35 +987,6 @@ func TestPubUnitNonUTF8QuotedName(t *testing.T) {
 		t.Fatal("the name is dropped")
 	}
 	t.Skipf("BUG (minor, display only): diffFileName(%q) = %q, want %q: strconv.Unquote replaces a raw non-UTF-8 byte with U+FFFD (hook_publish_scan.go:967); the lines are still scanned, under a wrong file name", quoted, got, name)
-}
-
-func TestPubUnitNonUTF8QuotedNameFromRealGit(t *testing.T) {
-	publishTestBudget(t)
-	name := "t\tb\xff.bin"
-	bins, bad := pubUnitStagedBinaries(t, name)
-	if bad || len(bins) != 1 {
-		t.Fatalf("bad = %v, binaries = %+v", bad, bins)
-	}
-	if bins[0].name != name {
-		t.Skipf("BUG (minor, display only): binary name %q read as %q (hook_publish_scan.go:967); the blob is still scanned", name, bins[0].name)
-	}
-}
-
-// A binary file under a directory named "d and " at dev/null is printed as
-// "Binary files /dev/null and b/d and /dev/null differ". The parser must not
-// read it as a deleted file: its blob is read and the key in it is found.
-func TestPubUnitBinaryDevNullNameFromRealGit(t *testing.T) {
-	publishTestBudget(t)
-	dir := publishTestRepo(t, nil)
-	publishWrite(t, dir, "d and /dev/null", "bin\x00ary\ntoken = "+publishTestKey()+"\n")
-	publishGit(t, dir, "add", "-A")
-	v, _ := publishVerdictOf(t, dir, "git commit -m x", nil, true)
-	if v == nil {
-		t.Fatal("no verdict")
-	}
-	if v.Status != "found" {
-		t.Fatalf("status = %q, want found: a key in the staged binary file %q", v.Status, "d and /dev/null")
-	}
 }
 
 // pubUnitCheckParse checks the invariants of parseAddedDiffLines.

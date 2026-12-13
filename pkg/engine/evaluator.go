@@ -37,8 +37,11 @@ func (e *Evaluator) Evaluate(envelope *domain.ActionEnvelope, policies []domain.
 		return pi < pj
 	})
 
-	// Step 2: Flatten envelope to field map for condition evaluation
-	fields := FlattenEnvelope(envelope)
+	// Step 2: Flatten envelope to field map for condition evaluation. The
+	// reversibility fields are computed when a rule first reads them, and the
+	// coding-agent guard answers each command once for the whole evaluation.
+	fields := flattenEnvelope(envelope)
+	fields[guardVerdictsKey] = map[guardQuestion]guardAnswer{}
 
 	// Step 3: Evaluate all rules from all matched policies, recording each
 	// policy's mode so enforcement and shadow effects can be resolved separately.

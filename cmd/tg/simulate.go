@@ -44,6 +44,9 @@ func cmdSimulate(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	if extraArguments(fs, os.Stderr, "simulate") {
+		return 2
+	}
 	if (*policyDir == "") == (*policyFile == "") {
 		fmt.Fprintln(os.Stderr, "simulate: exactly one of -policy-dir or -policy is required")
 		return 2

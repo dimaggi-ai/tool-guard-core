@@ -27,23 +27,26 @@ func readEnv(tool string, params string, cwd string) *domain.ActionEnvelope {
 func TestViolatesProtectedReadPaths_ToolNames(t *testing.T) {
 	root := t.TempDir()
 	guarded := filepath.Join(root, "guard")
+	// The paths go into JSON text: a Windows path needs its backslashes
+	// escaped, or the parameters do not parse.
+	jg, jr := strings.ReplaceAll(guarded, `\`, `\\`), strings.ReplaceAll(root, `\`, `\\`)
 	cases := []struct {
 		tool   string
 		params string
 		want   bool
 	}{
-		{"read", `{"file_path":"` + guarded + `/id_rsa"}`, true},
-		{"read_file", `{"path":"` + guarded + `/config"}`, true},
-		{"grep", `{"pattern":"token","path":"` + guarded + `"}`, true},
-		{"glob", `{"pattern":"` + guarded + `/**"}`, true},
-		{"ls", `{"path":"` + guarded + `"}`, true},
-		{"search_files", `{"path":"` + guarded + `/","regex":"x"}`, true},
-		{"read_many_files", `{"paths":["` + guarded + `/a"]}`, true},
-		{"read", `{"file_path":"` + root + `/safe.txt"}`, false},
+		{"read", `{"file_path":"` + jg + `/id_rsa"}`, true},
+		{"read_file", `{"path":"` + jg + `/config"}`, true},
+		{"grep", `{"pattern":"token","path":"` + jg + `"}`, true},
+		{"glob", `{"pattern":"` + jg + `/**"}`, true},
+		{"ls", `{"path":"` + jg + `"}`, true},
+		{"search_files", `{"path":"` + jg + `/","regex":"x"}`, true},
+		{"read_many_files", `{"paths":["` + jg + `/a"]}`, true},
+		{"read", `{"file_path":"` + jr + `/safe.txt"}`, false},
 		// A writer is the write primitive's business; the read floor must not
 		// be the only thing standing between it and the path.
-		{"write", `{"file_path":"` + guarded + `/x"}`, false},
-		{"some_unknown_tool", `{"file_path":"` + guarded + `/x"}`, false},
+		{"write", `{"file_path":"` + jg + `/x"}`, false},
+		{"some_unknown_tool", `{"file_path":"` + jg + `/x"}`, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.tool, func(t *testing.T) {

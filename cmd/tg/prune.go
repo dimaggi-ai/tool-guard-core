@@ -30,7 +30,7 @@ func runPrune(args []string, stdout, stderr io.Writer, now time.Time) int {
 	closed := fs.Bool("closed", false, "assert all writers are stopped and the input remains immutable")
 	yes := fs.Bool("yes", false, "write the verified output; default is dry-run")
 	if err := fs.Parse(args); err != nil {
-		return 2
+		return flagParseExit(err)
 	}
 	if *in == "" || *out == "" || *age <= 0 || !*closed || fs.NArg() != 0 {
 		fmt.Fprintln(stderr, "prune: require -file, -out, positive -older-than and -closed; stop all writers first")
@@ -49,7 +49,7 @@ func standalonePrunePath(path string) error {
 		return err
 	}
 	if len(paths) != 1 || paths[0] != path {
-		return fmt.Errorf("%q has rotation siblings; use a closed standalone chain", path)
+		return fmt.Errorf("%q has rotation siblings; stop the writer, concatenate %s.1, %s.2, ... and then %s into one new file, run tg verify on it, and prune that file", path, path, path, path)
 	}
 	return nil
 }

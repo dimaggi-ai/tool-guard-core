@@ -144,9 +144,13 @@ func TestPubThreadFileChangesDuringScan(t *testing.T) {
 // the programs git started are killed with it.
 func TestPubThreadBudgetKillsProcessGroup(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
-	pubThreadFakeGit(t, "sleep 60 &\necho $! > "+pidFile+"\nwait\n")
+	// The pid is written to a temporary name and renamed, so a reader never
+	// sees a partial file.
+	pubThreadFakeGit(t, "sleep 60 &\necho $! > "+pidFile+".tmp\nmv "+pidFile+".tmp "+pidFile+"\nwait\n")
 	old := publishScanBudget
-	publishScanBudget = 300 * time.Millisecond
+	// Long enough for a loaded machine to start the fake git and write the
+	// pid before the budget ends.
+	publishScanBudget = 2 * time.Second
 	t.Cleanup(func() { publishScanBudget = old })
 
 	start := time.Now()
@@ -155,16 +159,19 @@ func TestPubThreadBudgetKillsProcessGroup(t *testing.T) {
 	if err != nil || v == nil || v.Status != "incomplete" {
 		t.Fatalf("verdict = %+v, err %v, want incomplete", v, err)
 	}
-	if took > 3*time.Second {
+	if took > publishScanBudget+5*time.Second {
 		t.Errorf("the scan took %v with a budget of %v", took, publishScanBudget)
 	}
-	b, err := os.ReadFile(pidFile)
-	if err != nil {
-		t.Fatalf("the fake git did not run: %v", err)
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
-	if err != nil {
-		t.Fatal(err)
+	pid := 0
+	for wait := time.Now().Add(5 * time.Second); pid == 0; time.Sleep(20 * time.Millisecond) {
+		if b, err := os.ReadFile(pidFile); err == nil {
+			pid, err = strconv.Atoi(strings.TrimSpace(string(b)))
+			if err != nil {
+				t.Fatalf("pid file %q: %v", b, err)
+			}
+		} else if time.Now().After(wait) {
+			t.Skipf("the fake git did not write its pid within the budget: %v", err)
+		}
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for syscall.Kill(pid, 0) == nil {

@@ -86,6 +86,8 @@ func superviseHook(stdin io.Reader, stdout, stderr io.Writer, timeout time.Durat
 	if child == nil {
 		return deny("child process unavailable")
 	}
+	// On timeout the child and every program it started are killed.
+	hookChildProcessGroup(child)
 	var out limitedBuffer
 	out.max = maxHookChildStdout
 	child.Stdin = bytes.NewReader(raw)

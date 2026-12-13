@@ -31,17 +31,29 @@ import (
 var tgBinary string
 
 func TestMain(m *testing.M) {
-	// The child process of TestReview090hApplyPatchMemory runs one hook
-	// call in its own directory and needs no tg binary.
-	if os.Getenv("TG_REVIEW090H_CHILD_ARGS") != "" {
-		os.Exit(m.Run())
+	// Helper child processes re-run this test binary for one test and need
+	// no tg binary: the child of TestReview090hApplyPatchMemory, the hook
+	// supervisor helper and the audit lock helpers. Building tg in each child
+	// is slow, and a helper that exits inside its test leaks the build.
+	for _, v := range []string{"TG_REVIEW090H_CHILD_ARGS", "TG_HOOK_HELPER", "TG_TEST_AUDIT_LOCK_PATH", "TG_TEST_AUDIT_LOCK_EXIT_PATH"} {
+		if os.Getenv(v) != "" {
+			os.Exit(m.Run())
+		}
 	}
 	dir, err := os.MkdirTemp("", "tg-integration-*")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "mkdir tmp:", err)
 		os.Exit(2)
 	}
-	defer os.RemoveAll(dir)
+	// os.Exit skips deferred calls, so every exit path removes the built
+	// binaries itself: a leaked tg binary per run fills a tmpfs /tmp.
+	exit := func(code int) {
+		os.RemoveAll(dir)
+		if exampleHooksTgPath != "" {
+			os.RemoveAll(filepath.Dir(exampleHooksTgPath))
+		}
+		os.Exit(code)
+	}
 
 	// Windows requires the .exe extension to recognize and execute a file
 	// as a binary, even when invoked by a full absolute path - without it,
@@ -56,10 +68,10 @@ func TestMain(m *testing.M) {
 	build.Stderr = os.Stderr
 	if err := build.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "build tg:", err)
-		os.Exit(2)
+		exit(2)
 	}
 
-	os.Exit(m.Run())
+	exit(m.Run())
 }
 
 // exitCode runs tg with the given arguments and returns its exit code +

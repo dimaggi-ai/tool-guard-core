@@ -45,10 +45,14 @@ func goldenTraceV3() *domain.DecisionTrace {
 
 // wantCanonicalV3Judge is the judge_evaluations tail of the v3 golden.
 // Everything before it is the v2 golden with the marker set to v3.
-const wantCanonicalV3Judge = `,"judge_evaluations":[{"rule_id":"rule-judge","policy_id":"pol-judge","policy_version":2,"backend":"ollama","status":"ok","verdict":"forbidden","category":"credentials_exfiltration","confidence_bp":9700,"model":"gemma4:e4b","prompt_template_version":"ollama-routing-v1","prompt_sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","latency_ms":812,"error_class":"","input_hmac":"hmac-sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","input_key_id":"0123456789abcdef","fired":true},{"rule_id":"rule-judge","policy_id":"pol-judge","policy_version":2,"backend":"ollama","status":"ok","verdict":"safe","category":"safe","confidence_bp":9910,"model":"gemma4:e4b","prompt_template_version":"ollama-routing-v1","prompt_sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","latency_ms":640,"error_class":"","input_hmac":"hmac-sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","input_key_id":"0123456789abcdef","fired":false},{"rule_id":"rule-judge","policy_id":"pol-judge","policy_version":2,"backend":"ollama","status":"unavailable","verdict":"none","category":"","confidence_bp":0,"model":"gemma4:e4b","prompt_template_version":"ollama-routing-v1","prompt_sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","latency_ms":1,"error_class":"connection_refused","input_hmac":"","input_key_id":"","fired":true}]}`
+const wantCanonicalV3Judge = `,"judge_evaluations":[{"rule_id":"rule-judge","policy_id":"pol-judge","policy_version":2,"backend":"ollama","status":"ok","verdict":"forbidden","category":"credentials_exfiltration","confidence_bp":9700,"model":"gemma4:e4b","prompt_template_version":"ollama-routing-v1","prompt_sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","latency_ms":812,"error_class":"","input_hmac":"hmac-sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","input_key_id":"0123456789abcdef","fired":true},{"rule_id":"rule-judge","policy_id":"pol-judge","policy_version":2,"backend":"ollama","status":"ok","verdict":"safe","category":"safe","confidence_bp":9910,"model":"gemma4:e4b","prompt_template_version":"ollama-routing-v1","prompt_sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","latency_ms":640,"error_class":"","input_hmac":"hmac-sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","input_key_id":"0123456789abcdef","fired":false},{"rule_id":"rule-judge","policy_id":"pol-judge","policy_version":2,"backend":"ollama","status":"unavailable","verdict":"none","category":"","confidence_bp":0,"model":"gemma4:e4b","prompt_template_version":"ollama-routing-v1","prompt_sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","latency_ms":1,"error_class":"connection_refused","input_hmac":"","input_key_id":"","fired":true}]` + wantCanonicalV3UnsetTail
+
+// wantCanonicalV3UnsetTail is the end of a v3 record whose formerly
+// unhashed fields are all unset: every one is committed explicitly.
+const wantCanonicalV3UnsetTail = `,"parameters_redacted":"","context_snapshot":null,"escalation_id":null,"escalated_at":null,"resolved_at":null,"resolution":"","agent_tokens_in":0,"agent_tokens_out":0,"agent_llm_cost_usd_bits":0}`
 
 // TestCanonicalTraceBytesV3_Golden pins v3 as v2's bytes, marker v3, plus
-// judge_evaluations appended last.
+// judge_evaluations and the formerly unhashed fields appended last.
 func TestCanonicalTraceBytesV3_Golden(t *testing.T) {
 	v2, err := CanonicalTraceBytes(goldenTraceV2())
 	if err != nil {
@@ -72,7 +76,7 @@ func TestCanonicalTraceV3EmptyJudgeListIsExplicit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasSuffix(string(got), `,"judge_evaluations":[]}`) {
+	if !strings.HasSuffix(string(got), `,"judge_evaluations":[]`+wantCanonicalV3UnsetTail) {
 		t.Fatalf("v3 without judge calls must commit an empty list, got %s", got)
 	}
 }

@@ -26,6 +26,8 @@
 #   TG_AGY_ESCALATION    force_ask or ask: the word an escalation takes in
 #                        the antigravity dialect; default force_ask
 #   TG_UNKNOWN_TOOLS_DENY  1 denies a tool that no loaded policy names
+#   TG_AUDIT_REQUIRED    1 denies an allowed or asked call whose audit record
+#                        cannot be written (tg hook -audit-required)
 set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -104,6 +106,11 @@ args+=(-fail-closed-groups shell,filesystem_writes,network_egress)
 
 if mkdir -p "$(dirname "$TG_AUDIT_LOG")" 2>/dev/null; then
   args+=(-audit-log "$TG_AUDIT_LOG")
+fi
+# Without -audit-log (the directory could not be created) this is a flag
+# error, and tg hook then denies every call: the record is required.
+if [ "${TG_AUDIT_REQUIRED:-0}" = 1 ]; then
+  args+=(-audit-required)
 fi
 
 protect=()

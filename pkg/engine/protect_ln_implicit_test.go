@@ -9,7 +9,7 @@ import (
 	"github.com/dimaggi-ai/tool-guard-core/pkg/domain"
 )
 
-// Fable, 2026-12-07: `ln -s TARGET` with one operand makes the link in the
+// `ln -s TARGET` with one operand makes the link in the
 // working directory under the base name of TARGET. Run in the directory of a
 // protected file, it replaces that file, and 0.9.0 before this fix allowed it.
 func TestProtect_LnImplicitDestination(t *testing.T) {

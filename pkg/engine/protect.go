@@ -7,7 +7,6 @@ import (
 	"path"
 	stdpath "path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -88,8 +87,12 @@ func ViolatesProtectedPaths(env *domain.ActionEnvelope, prefixes []string) (bool
 				// this check never allows a command text that 22ed838
 				// denies for a protected path. It runs only when the check
 				// above allows: a deny is final, and 22ed838 is slow on
-				// some inputs that the check above denies at once.
-				hit, reason = mainfloor.ViolatesProtectedPaths(env, prefixes)
+				// some inputs that the check above denies at once. A Bash
+				// command of programs that write no file (floorSkips)
+				// skips it: 22ed838 times out on some of them.
+				if !floorSkips(env) {
+					hit, reason = mainfloor.ViolatesProtectedPaths(env, prefixes)
+				}
 			}
 			if hit {
 				// Name the protected path and the word that reached it,
@@ -122,11 +125,12 @@ func ViolatesProtectedPaths(env *domain.ActionEnvelope, prefixes []string) (bool
 
 // assignReadingEnvelopes returns the envelopes ViolatesProtectedPaths checks
 // for env: env itself, or, for a Bash command freeNameReadings or
-// leadingAssignReadings can read, one copy per reading with the command
-// replaced. The free names are read first (cp a "$OUT/x" holds "/x", "./x"
-// and the environment value of OUT), then the leading literal assignments
-// of each of those texts. Only the tool named "bash" qualifies: another
-// shell tool can run a shell where "$S" is plain text.
+// assignReadings can read, one copy per reading with the command replaced.
+// The free names are read first (cp a "$OUT/x" holds "/x", "./x" and the
+// environment value of OUT), then the leading assignments of each of those
+// texts. A text whose new paths can reach a protected path
+// (assignFreshReaches) is checked as written. Only the tool named "bash"
+// qualifies: another shell tool can run a shell where "$S" is plain text.
 func assignReadingEnvelopes(env *domain.ActionEnvelope, prefixes []string) []*domain.ActionEnvelope {
 	if strings.ToLower(strings.TrimSpace(env.ToolName)) != "bash" {
 		return []*domain.ActionEnvelope{env}
@@ -146,14 +150,25 @@ func assignReadingEnvelopes(env *domain.ActionEnvelope, prefixes []string) []*do
 	if json.Unmarshal(params["command"], &cmd) != nil || cmd == "" {
 		return []*domain.ActionEnvelope{env}
 	}
-	texts := []string{cmd}
-	if free, ok := freeNameReadings(cmd, expandPrefixes(prefixes)); ok {
-		texts = free
+	// A for loop over plain words is read once per word (forLoopReadings),
+	// then each text as below.
+	loops := []string{cmd}
+	if loop, ok := forLoopReadings(cmd); ok {
+		loops = loop
+	}
+	expanded := expandPrefixes(prefixes)
+	var texts []string
+	for _, text := range loops {
+		if free, ok := freeNameReadings(text, expanded); ok {
+			texts = append(texts, free...)
+		} else {
+			texts = append(texts, text)
+		}
 	}
 	var readings []string
 	for _, text := range texts {
-		if literal, empty, ok := leadingAssignReadings(text); ok {
-			readings = append(readings, literal, empty)
+		if r, ok := assignReadings(text, true); ok && !assignFreshReaches(r.fresh, expanded) {
+			readings = append(readings, r.texts...)
 		} else {
 			readings = append(readings, text)
 		}
@@ -183,9 +198,78 @@ func assignReadingEnvelopes(env *domain.ActionEnvelope, prefixes []string) []*do
 	return out
 }
 
+// assignFreshReaches reports whether a value that assignReadings writes
+// with text the command does not hold can name a protected path:
+//
+//   - a value of mktemp is a new file or directory in its directory. It is
+//     read only when that directory is not a protected path, not inside
+//     one and not above one;
+//   - a value with $$ or $RANDOM in its last part names a file in its
+//     directory. It is read only when the directory is not a protected path
+//     or inside one, no protected path in it has a name the last part can
+//     take, and no file in it with such a name is a symbolic link
+//     (/tmp/x.123 -> ~/.claude/settings.json).
+func assignFreshReaches(fresh []assignFresh, prefixes []string) bool {
+	for _, f := range fresh {
+		for _, dir := range canonicalCandidates(f.dir) {
+			d := strings.TrimRight(normalizeIfWindowsPath(dir), "/")
+			for _, p := range prefixes {
+				if matchProtected(dir, p) {
+					return true
+				}
+				if f.pattern == "" {
+					if isProperAncestor(dir, p) {
+						return true
+					}
+					continue
+				}
+				fold := ignoresCase(p)
+				for _, pc := range canonicalCandidates(p) {
+					pc = strings.TrimRight(normalizeIfWindowsPath(pc), "/")
+					pat, base := f.pattern, d
+					if fold {
+						pc, pat, base = strings.ToLower(pc), strings.ToLower(pat), strings.ToLower(base)
+					}
+					if !strings.HasPrefix(pc, base+"/") {
+						continue
+					}
+					part := pc[len(base)+1:]
+					if k := strings.IndexByte(part, '/'); k >= 0 {
+						part = part[:k]
+					}
+					if hit, err := path.Match(pat, part); hit || err != nil {
+						return true
+					}
+				}
+			}
+			if f.pattern != "" {
+				if onRemoteMount(filepath.FromSlash(dir)) {
+					return true
+				}
+				matches, err := filepath.Glob(filepath.Join(filepath.FromSlash(dir), f.pattern))
+				if err != nil || len(matches) > assignFreshMaxFiles {
+					return true
+				}
+				for _, m := range matches {
+					if fi, err := os.Lstat(m); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// assignFreshMaxFiles is the most files assignFreshReaches looks at for one
+// value with $$ or $RANDOM. More, and the value is not read.
+const assignFreshMaxFiles = 512
+
 // protectBudget is the time one call of ViolatesProtectedPaths may take. A
-// test replaces it.
-var protectBudget = 10 * time.Second
+// test replaces it. It is less than the 9 s budget of one `tg hook` call
+// (hookCallBudget in cmd/tg), so that a slow check is denied with the
+// protected-path reason before the hook's own time limit ends the call.
+var protectBudget = 8 * time.Second
 
 // maxResolvePathLen is the longest path whose symbolic links are followed.
 // One system call takes at most 4096 bytes; the room above that is for a
@@ -398,7 +482,13 @@ func expandPrefixes(prefixes []string) []string {
 // so a symlink can neither add a match (traversal) nor remove one (the
 // textual form is always tested, so resolution failure never fails open).
 func canonicalCandidates(p string) []string {
-	return canonicalCandidatesBase("", p)
+	// In a call scope (BeginCallScope) the forms are found once per path.
+	if out, ok := scopedCanonical(p); ok {
+		return out
+	}
+	out := canonicalCandidatesBase("", p)
+	keepCanonical(p, out)
+	return out
 }
 
 // canonicalCandidatesBase is canonicalCandidates for a target that may be
@@ -598,6 +688,28 @@ func canonicalCandidatesLexical(p string) []string {
 	if resolved := resolveSymlinksBestEffort(abs); resolved != "" && resolved != abs {
 		out = append(out, resolved)
 	}
+	if posixAbs && netWindows {
+		out = append(out, windowsRootedForms(abs)...)
+	}
+	return out
+}
+
+// windowsRootedForms returns the Windows paths a path that starts with a
+// slash names, the way the net reads it (netRootStarts): /Users/x is under
+// the root of the current drive, so it is read under each drive, and the
+// Git bash form /c/Users/x is C:/Users/x. abs is clean.
+func windowsRootedForms(abs string) []string {
+	var out []string
+	for _, d := range netDriveNames() {
+		out = append(out, filepath.Clean(d+abs))
+	}
+	if len(abs) >= 2 && isDriveLetter(abs[1]) && (len(abs) == 2 || abs[2] == '/') {
+		msys := filepath.Clean(strings.ToUpper(abs[1:2]) + ":/" + abs[2:])
+		out = append(out, msys)
+		if resolved := resolveSymlinksBestEffort(msys); resolved != "" && resolved != msys {
+			out = append(out, resolved)
+		}
+	}
 	return out
 }
 
@@ -777,6 +889,21 @@ func shellTouchesProtectedRec(cmd string, prefixes []string, depth int, inherite
 	if hit, reason := shellTouchesProtectedPOSIX(cmd, prefixes, depth, inherited, work); hit {
 		return true, reason
 	}
+	// The tokenizer reads a here-document body in line, as written. In an
+	// expanding body the program receives other text (hereDoc.text):
+	// `rm -rf \$HOME` there is `rm -rf $HOME`. That text is read too; this
+	// can add a hit and cannot remove one.
+	if depth < maxShellSubstDepth && strings.Contains(cmd, "<<") {
+		if _, docs, ok := splitHereDocs(cmd); ok {
+			for _, d := range docs {
+				if text := d.text(); d.expands && text != d.body {
+					if hit, reason := shellTouchesProtectedRec(text, prefixes, depth+1, inherited, work); hit {
+						return true, reason
+					}
+				}
+			}
+		}
+	}
 	if depth == 0 && inherited == nil {
 		if hit, reason := netCheck(cmd, prefixes, work); hit {
 			return true, reason
@@ -786,8 +913,8 @@ func shellTouchesProtectedRec(cmd string, prefixes []string, depth int, inherite
 	// that reading as well; replacing the POSIX reading would lose escaped
 	// command names and paths used by POSIX shells running on Windows.
 	if runtime.GOOS == "windows" && depth == 0 && strings.Contains(cmd, `\`) {
-		for _, text := range []string{cmd, decodeWindowsShellEscapes(cmd)} {
-			if hit, reason := shellTouchesProtectedPOSIX(strings.ReplaceAll(text, `\`, "/"), prefixes, depth, inherited, work); hit {
+		for _, text := range windowsNativeTexts(cmd) {
+			if hit, reason := shellTouchesProtectedPOSIX(text, prefixes, depth, inherited, work); hit {
 				return true, reason
 			}
 		}
@@ -887,6 +1014,9 @@ func shellTouchesProtectedPOSIX(cmd string, prefixes []string, depth int, inheri
 	// and the command is not made of read-only programs alone. Words the
 	// name rule cannot read are judged by the net (netCheck).
 	name := commandNamesProtected(toks, frags, bases, work, homeAlts, prefixes)
+	if name == "" {
+		name = homeBuiltNamesProtected(cmd, toks, prefixes)
+	}
 	if name != "" && !shellOnlyReads(cmd, 0) {
 		return true, name
 	}
@@ -929,20 +1059,29 @@ func shellCommandRunOptionNamesProtected(cmd string, prefixes, work []string) bo
 // commandTextNamesProtected reports whether the command text names a
 // protected path, or a word under a directory the check does not know.
 func commandTextNamesProtected(cmd string, prefixes, work []string) bool {
+	// A native reading can keep a backslash (one before $ in a
+	// here-document body), so it is read once and not read natively again.
 	if runtime.GOOS == "windows" && strings.Contains(cmd, `\`) {
-		for _, text := range []string{cmd, decodeWindowsShellEscapes(cmd)} {
-			if commandTextNamesProtected(strings.ReplaceAll(text, `\`, "/"), prefixes, work) {
+		for _, text := range windowsNativeTexts(cmd) {
+			if commandTextNamesProtectedText(text, prefixes, work) {
 				return true
 			}
 		}
 	}
+	return commandTextNamesProtectedText(cmd, prefixes, work)
+}
+
+// commandTextNamesProtectedText is commandTextNamesProtected for one
+// reading of the text.
+func commandTextNamesProtectedText(cmd string, prefixes, work []string) bool {
 	toks := tokenizeShellZsh(cmd)
 	frags, homeAlts, over := shellFragments(cmd)
 	if over {
 		return true
 	}
 	bases := protectedBases(toks, frags, homeAlts, work, prefixes)
-	if commandNamesProtected(toks, frags, bases, work, homeAlts, prefixes) != "" || netNames(cmd, prefixes, bases) != "" {
+	if commandNamesProtected(toks, frags, bases, work, homeAlts, prefixes) != "" || netNames(cmd, prefixes, bases) != "" ||
+		homeBuiltNamesProtected(cmd, toks, prefixes) != "" {
 		return true
 	}
 	links, over := linkToProtected(toks, bases, homeAlts, prefixes)
@@ -951,7 +1090,7 @@ func commandTextNamesProtected(cmd string, prefixes, work []string) bool {
 
 // harmlessRedirRe matches a redirection that writes no file: a copy of a
 // file descriptor (2>&1) and a redirection to /dev/null.
-var harmlessRedirRe = regexp.MustCompile(`[0-9]*[<>]&[0-9-]+|[0-9&]*>>?[ \t]*/dev/null([ \t;|&)]|$)`)
+var harmlessRedirRe = lazyRegexp(`[0-9]*[<>]&[0-9-]+|[0-9&]*>>?[ \t]*/dev/null([ \t;|&)]|$)`)
 
 // maxLinkWords bounds the operands of the ln commands that linkToProtected
 // reads.
@@ -1096,7 +1235,7 @@ func endsInLn(word string) bool {
 }
 
 // symbolicFlagRe matches the option of `ln` that asks for a symbolic link.
-var symbolicFlagRe = regexp.MustCompile(`^(-[A-Za-z]*s[A-Za-z]*|--symbolic)$`)
+var symbolicFlagRe = lazyRegexp(`^(-[A-Za-z]*s[A-Za-z]*|--symbolic)$`)
 
 // hasSymbolicFlag reports whether a word is the option -s of `ln`. A
 // program that is not resolved and has this option is read as `ln`
@@ -1164,7 +1303,7 @@ func nestedTexts(cmd string) (texts []string, ok bool) {
 }
 
 // assignmentStartRe matches the name and the equals sign of an assignment.
-var assignmentStartRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\+?=`)
+var assignmentStartRe = lazyRegexp(`^[A-Za-z_][A-Za-z0-9_]*\+?=`)
 
 // possibleTexts returns the texts in the command that a later step can run
 // as a command: each word that holds white space (a quoted text, also the
@@ -1212,7 +1351,7 @@ func possibleTexts(cmd string, skipData bool) []string {
 }
 
 // ansiLetterRe matches an escape that stands for a white space character.
-var ansiLetterRe = regexp.MustCompile(`\\[tnrvf]`)
+var ansiLetterRe = lazyRegexp(`\\[tnrvf]`)
 
 // decodeAnsiEscapes replaces each \xHH, \uHHHH and octal escape with its
 // character, and each \t, \n, \r, \v and \f with a space.
@@ -1258,7 +1397,7 @@ func textCannotRun(cmd string) bool {
 }
 
 // pathWordRe matches a part of a word that can be a path.
-var pathWordRe = regexp.MustCompile(`[^\s'"()=,:;<>|&]+`)
+var pathWordRe = lazyRegexp(`[^\s'"()=,:;<>|&]+`)
 
 // linkBeforeDotDot reports whether the command makes a link with `ln`,
 // another word holds the name of the link, and a word that is not an
@@ -1367,7 +1506,7 @@ type lnScan struct {
 
 // lnTargetDirRe matches the option of `ln` that names the directory of
 // the link (-t, --target-directory).
-var lnTargetDirRe = regexp.MustCompile(`^(-[A-Za-su-z]*t|--target-directory)`)
+var lnTargetDirRe = lazyRegexp(`^(-[A-Za-su-z]*t|--target-directory)`)
 
 // linkNamesAndWords adds the last part of each operand of each `ln` in the
 // command to names, and each other word to words. It reads the texts that
@@ -1594,7 +1733,7 @@ func rebaseWord(w shellToken, base string) shellToken {
 	if stripped := stripPathOption(v); stripped != v {
 		prefix, v = v[:len(v)-len(stripped)], stripped
 	}
-	if v == "" || strings.ContainsRune("/~-+", rune(v[0])) {
+	if v == "" || strings.ContainsRune("/~-+", rune(v[0])) || windowsVolumeWord(v) {
 		return w
 	}
 	joined := prefix + strings.TrimRight(base, "/") + "/" + v
@@ -1678,13 +1817,20 @@ func shellTokensTouchProtected(toks []shellToken, prefixes []string, depth int, 
 	// (2) Mutating command carrying a protected path argument. Split into
 	// pipeline / list segments so `ls /etc && echo hi` doesn't inherit a
 	// mutating verb from a sibling segment.
-	for _, seg := range splitShellSegments(toks) {
+	for si, seg := range splitShellSegments(toks) {
 		words := expandBraceWords(stripCommandPrefix(commandWords(seg)))
 		// A shell that reads its commands from standard input
 		// (`echo 'rm f' | bash`, `bash <<< 'rm f'`): the text it will run
 		// is elsewhere in the command, so every word is checked.
 		if base == "" && len(words) > 0 && shellInterpreters[filepath.Base(words[0].value)] && shellReadsStdin(words[0].value, words[1:]) {
 			if hit, target := stdinShellTouchesProtected(toks, prefixes, depth, bases); hit {
+				return true, target
+			}
+		}
+		// tg's own subcommands that change the guard's install
+		// (protect_tg_self.go). Read once, not under each base.
+		if base == "" {
+			if hit, target := tgSelfSegmentWrites(toks, seg, prefixes, depth, bases); hit {
 				return true, target
 			}
 		}
@@ -1727,6 +1873,9 @@ func shellTokensTouchProtected(toks []shellToken, prefixes []string, depth int, 
 			words = append(words[:len(words):len(words)], shellToken{kind: tokWord, value: ".", raw: ".", marked: "."})
 			vals = wordValues(words)
 		}
+		// The words as written: rebasing reads an option such as -delete as
+		// a path glued to an option.
+		plain := words
 		if base != "" {
 			rebased := make([]shellToken, len(words))
 			rebased[0] = words[0]
@@ -1746,6 +1895,41 @@ func shellTokensTouchProtected(toks []shellToken, prefixes []string, depth int, 
 				// The same for a word with $HOME and no other expansion.
 				if v, ok := homeVarWord(w); ok && isAboveProtected(v, prefixes) {
 					return true, shortRaw(w.raw)
+				}
+			}
+		}
+		if prog == "find" || prog == "bfs" {
+			if hit, target := findMutationTouchesProtected(plain[1:], words[1:], base, prefixes); hit {
+				return true, target
+			}
+		}
+		// Programs that write below a directory operand or the working
+		// directory with names the text does not show (tar -x -C DIR,
+		// rsync SRC DIR/, unzip -d DIR, patch -d DIR, git checkout).
+		// After a leading `cd DIR` the working directory is DIR, not
+		// every directory the command names (leadingCdDir).
+		treeBase, treeCheck := base, true
+		if cdDir, ok := leadingCdDir(toks); ok && si > 0 {
+			treeBase, treeCheck = cdDir, base == ""
+		}
+		// A wrapper that runs the program in another directory (env -C DIR,
+		// sudo -D DIR): the program writes under DIR, in every pass.
+		chdir, wrapped := shellToken{}, false
+		if all := commandWords(seg); len(all) > 0 {
+			chdir, wrapped = wrapperChdir(all[:len(all)-len(stripCommandPrefix(all))])
+		}
+		switch {
+		case wrapped:
+			if hit, target := chdirTreeWriteTouchesProtected(prog, plain[1:], chdir, treeBase, prefixes, treeEnvOf(toks)); hit {
+				return true, target
+			}
+		case treeCheck:
+			if hit, target := treeWriteTouchesProtected(prog, plain[1:], treeBase, prefixes, treeEnvOf(toks)); hit {
+				return true, target
+			}
+			if prog == "find" || prog == "bfs" {
+				if hit, target := findExecTreeWriteTouchesProtected(plain[1:], treeBase, prefixes, treeEnvOf(toks)); hit {
+					return true, target
 				}
 			}
 		}
@@ -1798,6 +1982,78 @@ func shellTokensTouchProtected(toks []shellToken, prefixes []string, depth int, 
 	return false, ""
 }
 
+// findMutationTouchesProtected reports a find that changes what it finds
+// (-delete, or -exec/-execdir/-ok/-okdir running a program that changes
+// files) when a starting directory is a protected path, lies under one, or
+// is a directory above one: `find ~ -type f -exec rm {} +` removes the
+// protected files as `rm -rf ~` does. With no starting directory find walks
+// ".". An unresolved starting directory counts as a hit. args are the words
+// as written; rebased are the same words read under base.
+func findMutationTouchesProtected(args, rebased []shellToken, base string, prefixes []string) (bool, string) {
+	vals := wordValues(args)
+	mutates := false
+	for i := 0; i < len(vals) && !mutates; i++ {
+		switch vals[i] {
+		case "-delete":
+			mutates = true
+		case "-exec", "-execdir", "-ok", "-okdir":
+			end := i + 1
+			for end < len(vals) && vals[end] != ";" && vals[end] != "+" {
+				end++
+			}
+			if end == i+1 {
+				continue
+			}
+			if args[i+1].unresolved {
+				mutates = true
+				break
+			}
+			inner, _ := unwrapShellWrappers(vals[i+1 : end])
+			if len(inner) == 0 {
+				mutates = true
+				break
+			}
+			prog := filepath.Base(inner[0])
+			mutates = isMutatingProg(prog, inner) || shellInterpreters[prog]
+			i = end
+		}
+	}
+	if !mutates {
+		return false, ""
+	}
+	var roots []shellToken
+	j := 0
+	for j < len(args) && (args[j].value == "-H" || args[j].value == "-L" || args[j].value == "-P") {
+		j++
+	}
+	for ; j < len(args); j++ {
+		v := args[j].value
+		if strings.HasPrefix(v, "-") || v == "(" || v == "!" {
+			break
+		}
+		roots = append(roots, rebased[j])
+	}
+	if len(roots) == 0 {
+		roots = []shellToken{rebaseWord(shellToken{kind: tokWord, value: ".", raw: ".", marked: "."}, base)}
+	}
+	for _, r := range roots {
+		if r.unresolved {
+			return true, shortRaw(r.raw)
+		}
+		if hit, target := matchLiteralPath(r.value, prefixes); hit {
+			return true, target
+		}
+		for _, cand := range literalPathCandidates(r.value) {
+			for _, prefix := range prefixes {
+				if isProperAncestor(cand, prefix) {
+					return true, cand
+				}
+			}
+		}
+	}
+	return false, ""
+}
+
 // shellPrefixWords are reserved words and the time keyword that may stand
 // before a command in a list: `! rm f`, `{ rm f; }`, `if true; then rm f; fi`.
 // They are grammar, not programs, so the word after them is the command.
@@ -1806,11 +2062,51 @@ var shellPrefixWords = map[string]bool{
 	"do": true, "while": true, "until": true, "time": true,
 }
 
-// stripCommandPrefix removes leading assignments, reserved words and command
-// wrappers (shellWrapperProgs: env, sudo, exec, command, nohup, timeout, ...)
-// until the first word is the command name. Only an unquoted word counts as a
-// reserved word.
+// stripCommandPrefix removes leading assignments, reserved words, a function
+// definition header and command wrappers (shellWrapperProgs: env, sudo, exec,
+// command, nohup, timeout, ...) until the first word is the command name.
+// Only an unquoted word counts as a reserved word. A zsh `=cmd` name is read
+// as cmd.
 func stripCommandPrefix(words []shellToken) []shellToken {
+	rest, _ := stripCommandPrefixXargs(words)
+	return rest
+}
+
+// stripCommandPrefixXargs is stripCommandPrefix that also reports whether
+// xargs or parallel was one of the wrappers: the arguments of a command under
+// them come from standard input.
+func stripCommandPrefixXargs(words []shellToken) (rest []shellToken, viaXargs bool) {
+	for {
+		words = stripShellGrammar(words)
+		if len(words) == 0 || words[0].unresolved {
+			return words, viaXargs
+		}
+		vals := wordValues(words)
+		stripped, _ := unwrapShellWrappers(vals)
+		cut := len(vals) - len(stripped)
+		if n := commandRunnerCut(stripped); n > 0 && !words[cut+n].unresolved {
+			// busybox APPLET, parallel CMD; an applet from a variable
+			// (busybox $L) stays unread.
+			cut += n
+		}
+		if cut == 0 {
+			return words, viaXargs
+		}
+		for _, v := range vals[:cut] {
+			if b := filepath.Base(zshCommandName(v)); b == "xargs" || b == "parallel" {
+				viaXargs = true
+			}
+		}
+		words = words[cut:]
+	}
+}
+
+// stripShellGrammar removes what may stand before a command name without
+// being a program: assignments (FOO=1, FOO="1"), unquoted reserved words
+// (! { then do else ...), and a function definition header (`function f {
+// BODY`, `function { BODY`). It does not remove wrappers. A first word written
+// as zsh `=cmd`, which zsh expands to the path of cmd, is returned as cmd.
+func stripShellGrammar(words []shellToken) []shellToken {
 	for {
 		words = stripLeadingAssignments(words)
 		if len(words) == 0 || words[0].unresolved {
@@ -1821,12 +2117,69 @@ func stripCommandPrefix(words []shellToken) []shellToken {
 			words = words[1:]
 			continue
 		}
-		rest, peeled := unwrapShellWrappers(wordValues(words))
-		if !peeled {
-			return words
+		if zshPrecommandWords[first] {
+			// zsh noglob, nocorrect and - run the next word as the
+			// command, quoted or not (noglob rm -rf /).
+			words = words[1:]
+			continue
 		}
-		words = words[len(words)-len(rest):]
+		if words[0].raw == "function" {
+			words = words[1:]
+			if len(words) > 0 && words[0].raw != "{" {
+				words = words[1:] // the function name
+			}
+			continue
+		}
+		if name := zshCommandName(first); name != first && (strings.HasPrefix(words[0].raw, "=") || name == zshFilesName(first)) {
+			w := words[0]
+			w.value, w.marked = name, name
+			words = append([]shellToken{w}, words[1:]...)
+		}
+		return words
 	}
+}
+
+// zshPrecommandWords are the zsh precommand modifiers that take no option:
+// the next word is the command (noglob rm -rf /, nocorrect rm f, - rm f).
+// zsh finds them by their value, quoted ('noglob') or from a variable.
+// builtin, command and exec are wrappers (shellWrapperProgs). In bash each
+// is a program name that does not exist, so reading the next word as the
+// command can only add a finding.
+var zshPrecommandWords = map[string]bool{"noglob": true, "nocorrect": true, "-": true}
+
+// zshFilesBuiltins are the builtins of the zsh/files module. Each is also
+// named zf_NAME.
+var zshFilesBuiltins = map[string]bool{
+	"chgrp": true, "chmod": true, "chown": true, "ln": true, "mkdir": true,
+	"mv": true, "rm": true, "rmdir": true, "sync": true,
+}
+
+// zshFilesName returns NAME for a word zf_NAME that names a zsh/files
+// builtin (zmodload zsh/files; zf_rm -rf / runs rm), and the word
+// unchanged otherwise.
+func zshFilesName(s string) string {
+	if strings.HasPrefix(s, "zf_") && zshFilesBuiltins[s[3:]] {
+		return s[3:]
+	}
+	return s
+}
+
+// zshCommandName returns cmd for a word `=cmd`: zsh (EQUALS option, on by
+// default) expands it to the path of the command cmd. A zsh/files builtin
+// zf_NAME is returned as NAME (zshFilesName). Any other word is returned
+// unchanged.
+func zshCommandName(s string) string {
+	if name := zshFilesName(s); name != s {
+		return name
+	}
+	if len(s) < 2 || s[0] != '=' {
+		return s
+	}
+	c := s[1]
+	if c == '_' || c == '.' || c == '/' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+		return s[1:]
+	}
+	return s
 }
 
 // shellReadsStdin reports whether a shell started with these arguments reads
@@ -2010,7 +2363,106 @@ func expandBraceWordUncached(w shellToken) []shellToken {
 		return out
 	}
 	for _, e := range expanded {
+		if e == "" {
+			// bash drops an empty word that an unquoted brace list
+			// makes: rm -rf {/,} runs rm -rf /. zsh keeps it, but an
+			// empty path names no file, so no rule reads it.
+			continue
+		}
 		out = append(out, shellToken{kind: tokWord, value: e, raw: e, marked: e})
+	}
+	// zsh with BRACE_CCL set (setopt braceccl, here or in a startup file)
+	// also expands a group that has no comma and no "..": pro{t}/f is
+	// prot/f, {s-u} is s t u. Both readings are checked.
+	if ccl, ok := zshBraceCCL(expanded); !ok {
+		w.unresolved = true
+		out = append(out, w)
+	} else {
+		for _, e := range ccl {
+			out = append(out, shellToken{kind: tokWord, value: e, raw: e, marked: e})
+		}
+	}
+	return out
+}
+
+// zshBraceCCLRe matches a brace group that only BRACE_CCL expands: no
+// comma, no nested brace, not empty.
+var zshBraceCCLRe = lazyRegexp(`\{[^{},]+\}`)
+
+// zshBraceCCL returns the words that BRACE_CCL makes of words, beyond the
+// words themselves: each group of zshBraceCCLRe (not a sequence a..b)
+// becomes each of its characters, and a-b in it each character from a to
+// b, in either order. ok is false when the words would be more than
+// maxBraceWords.
+func zshBraceCCL(words []string) (out []string, ok bool) {
+	todo := []string{}
+	for _, w := range words {
+		if zshBraceCCLGroup(w) != nil {
+			todo = append(todo, w)
+		}
+	}
+	for len(todo) > 0 {
+		cur := todo[0]
+		todo = todo[1:]
+		loc := zshBraceCCLGroup(cur)
+		if loc == nil {
+			out = append(out, cur)
+			if len(out) > maxBraceWords {
+				return nil, false
+			}
+			continue
+		}
+		for _, c := range zshBraceCCLChars(cur[loc[0]+1 : loc[1]-1]) {
+			todo = append(todo, cur[:loc[0]]+string(c)+cur[loc[1]:])
+			if len(todo) > maxBraceWords {
+				return nil, false
+			}
+		}
+	}
+	return out, true
+}
+
+// zshBraceCCLGroup returns the place of the first group BRACE_CCL expands
+// in s, or nil.
+func zshBraceCCLGroup(s string) []int {
+	for off := 0; off < len(s); {
+		loc := zshBraceCCLRe.FindStringIndex(s[off:])
+		if loc == nil {
+			return nil
+		}
+		loc[0], loc[1] = loc[0]+off, loc[1]+off
+		if body := s[loc[0]+1 : loc[1]-1]; braceSequence(body) == nil {
+			return loc
+		}
+		off = loc[1]
+	}
+	return nil
+}
+
+// zshBraceCCLChars returns the characters a BRACE_CCL group names, once
+// each.
+func zshBraceCCLChars(body string) []byte {
+	seen := map[byte]bool{}
+	var out []byte
+	add := func(c byte) {
+		if !seen[c] {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	for i := 0; i < len(body); i++ {
+		if i+2 < len(body) && body[i+1] == '-' {
+			lo, hi := body[i], body[i+2]
+			if lo > hi {
+				lo, hi = hi, lo
+			}
+			for c := int(lo); c <= int(hi); c++ {
+				add(byte(c))
+			}
+			i += 2
+			continue
+		}
+		add(body[i])
 	}
 	return out
 }
@@ -2033,7 +2485,7 @@ func quoteBraces(v string) string {
 
 // braceExprRe matches a brace group bash would expand: one with a comma or a
 // sequence expression.
-var braceExprRe = regexp.MustCompile(`\{[^{}]*(,|\.\.)[^{}]*\}`)
+var braceExprRe = lazyRegexp(`\{[^{}]*(,|\.\.)[^{}]*\}`)
 
 // allBracesQuoted reports whether every "{" and "}" of a word's raw text
 // stands inside quoting or after a backslash (quotedChars), so bash expands
@@ -2406,7 +2858,7 @@ func literalPathCandidates(literal string) []string {
 
 // bracketExprRe matches one bracket expression of a shell pattern: [abc],
 // [!a-c], [^x], []x], [[:alpha:]].
-var bracketExprRe = regexp.MustCompile(`\[[!^]?\]?(\[:[a-z]+:\]|[^\]/])*\]`)
+var bracketExprRe = lazyRegexp(`\[[!^]?\]?(\[:[a-z]+:\]|[^\]/])*\]`)
 
 // globTouchesProtected checks a word that holds a glob character (*, ?, [).
 // It is a hit when the pattern matches a protected path, when its leading
@@ -2593,12 +3045,12 @@ func globComponentsMatch(pat, p []string, ancestors bool) bool {
 }
 
 // unmatchedBracketRe finds a '[' that no bracket expression regex covered.
-var unmatchedBracketRe = regexp.MustCompile(`\[`)
+var unmatchedBracketRe = lazyRegexp(`\[`)
 
 // pathShapePrefixRe matches the start of a word that reads as a path: an
 // absolute path, a home-relative path, a relative path, or an environment
 // reference that expands into one.
-var pathShapePrefixRe = regexp.MustCompile(`^(~|/|\./|\.\./|\.\./\.\./|\$\{?(HOME|PWD|CDPATH|XDG_[A-Z_]+)\}?|\*|\?)`)
+var pathShapePrefixRe = lazyRegexp(`^(~|/|\./|\.\./|\.\./\.\./|\$\{?(HOME|PWD|CDPATH|XDG_[A-Z_]+)\}?|\*|\?)`)
 
 // startsWithPathShape reports whether a word begins like a path. The protected
 // path floor reads such words as paths and fails closed on anything in them it
@@ -2787,7 +3239,8 @@ func redirectTargets(toks []shellToken) []redirTarget {
 		}
 		out = append(out, redirTarget{value: operand.value, raw: operand.raw, unresolved: operand.unresolved})
 	}
-	return out
+	// zsh/mapfile writes a file through an array element (mapfileTargets).
+	return append(out, mapfileTargets(toks)...)
 }
 
 // splitShellSegments groups a token stream into per-command segments, breaking
@@ -2868,12 +3321,11 @@ func wordValues(words []shellToken) []string {
 // FOO exported), so without this a mutating command hidden behind an assignment
 // prefix would be misread as the non-command `FOO=bar` and slip through.
 //
-// Conservative on purpose: a word is treated as an assignment only when it is
-// fully resolved and unquoted (raw == value, so no expansion/quoting happened)
-// and its literal matches an unquoted NAME followed by '='. That mirrors bash —
-// a quoted or expansion-built name is NOT an assignment — and guarantees the
-// strip can only ever REVEAL the real command, never hide one (it does not
-// consume the command word itself, which never contains a leading '=').
+// A word is an assignment when its source text starts with an unquoted NAME
+// followed by '='. That mirrors bash: the value may be quoted or hold an
+// expansion (FOO="1" rm x, FOO=$(pwd) rm x), but a quoted or expansion-built
+// name ("FOO"=1, $N=1) is NOT an assignment, and the shell runs it as the
+// command. The strip can only ever REVEAL the real command, never hide one.
 func stripLeadingAssignments(words []shellToken) []shellToken {
 	i := 0
 	for i < len(words) && isAssignmentWord(words[i]) {
@@ -2882,17 +3334,17 @@ func stripLeadingAssignments(words []shellToken) []shellToken {
 	return words[i:]
 }
 
-// isAssignmentWord reports whether w is an unquoted, fully-resolved
-// `NAME=...` assignment prefix (NAME = [A-Za-z_][A-Za-z0-9_]*).
+// isAssignmentWord reports whether w is a `NAME=...` assignment prefix whose
+// NAME ([A-Za-z_][A-Za-z0-9_]*) is written unquoted in the source text.
 func isAssignmentWord(w shellToken) bool {
-	if w.unresolved || w.value != w.raw {
+	if w.kind != tokWord {
 		return false
 	}
-	eq := strings.IndexByte(w.value, '=')
+	eq := strings.IndexByte(w.raw, '=')
 	if eq <= 0 {
 		return false
 	}
-	name := w.value[:eq]
+	name := w.raw[:eq]
 	for j := 0; j < len(name); j++ {
 		c := name[j]
 		isNameOK := c == '_' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||

@@ -22,3 +22,8 @@ func tryAuditFileLock(f *os.File) (bool, error) {
 func unlockAuditFile(f *os.File) error {
 	return unix.Flock(int(f.Fd()), unix.LOCK_UN)
 }
+
+// auditOpenNoBlock is added to the open flags of the audit log, so that
+// opening a named pipe put at the log path returns at once instead of
+// waiting for a writer. The file is then checked to be a regular file.
+const auditOpenNoBlock = unix.O_NONBLOCK

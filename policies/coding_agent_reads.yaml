@@ -29,21 +29,86 @@ rules:
           # A named list of the standard credential stores, not a secret
           # scanner. ~/.npmrc and ~/.pypirc carry a registry token in the
           # home directory; the .npmrc of a project usually holds registry
-          # settings only, so it is not listed at any depth.
+          # settings only, so it is not listed at any depth. tg protect
+          # installs the same list (deny-credential-store-reads); a test
+          # keeps the two equal.
           denied_path_prefixes:
+            # Shell, signing and cloud provider credentials.
             - ~/.ssh
-            - ~/.aws
             - ~/.gnupg
-            - ~/.config/gh
+            - ~/.aws
             - ~/.config/gcloud
             - ~/.azure
+            - ~/.oci
+            - ~/.config/doctl
+            - ~/.config/hcloud
+            - ~/.config/linode-cli
+            - ~/.aliyun
+            - ~/.config/scw
+            - ~/.bluemix/config.json
+            # Infrastructure as code and secret managers.
+            - ~/.terraform.d/credentials.tfrc.json
+            - ~/.vault-token
+            - ~/.pulumi/credentials.json
+            - ~/.config/sops
+            # Containers and clusters.
             - ~/.kube/config
             - ~/.docker/config.json
-            - ~/.netrc
-            - ~/.git-credentials
+            - ~/.config/helm/registry/config.json
+            # Package registries.
             - ~/.npmrc
+            - ~/.yarnrc.yml
             - ~/.pypirc
+            - ~/.cargo/credentials
+            - ~/.cargo/credentials.toml
+            - ~/.gem/credentials
+            - ~/.m2/settings.xml
+            - ~/.m2/settings-security.xml
+            - ~/.gradle/gradle.properties
+            - ~/.config/composer
+            - ~/.nuget/NuGet/NuGet.Config
+            # Source hosting.
+            - ~/.config/gh
+            - ~/.config/glab-cli
+            - ~/.git-credentials
+            - ~/.config/git/credentials
+            - ~/.netrc
+            # Hosting platforms.
+            - ~/.local/share/com.vercel.cli
+            - ~/.netlify/config.json
+            - ~/.config/netlify/config.json
+            - ~/.fly/config.yml
+            - ~/.railway/config.json
+            - ~/.wrangler/config/default.toml
+            - ~/.config/.wrangler/config/default.toml
+            - ~/.config/configstore/firebase-tools.json
+            - ~/.supabase
+            # Databases and data platforms.
+            - ~/.pgpass
+            - ~/.my.cnf
+            - ~/.mylogin.cnf
+            - ~/.snowflake
+            - ~/.databrickscfg
+            - ~/.dbt/profiles.yml
+            - ~/.sentryclirc
+            # AI tools.
             - ~/.claude/.credentials.json
+            - ~/.gemini/oauth_creds.json
+            - ~/.cache/huggingface/token
+            - ~/.huggingface/token
+            # Password stores and keyrings.
+            - ~/.password-store
+            - ~/.local/share/keyrings
+            # Wallets.
+            - ~/.config/solana
+            - ~/.ethereum/keystore
+            - ~/.bitcoin/wallets
+            - ~/.bitcoin/wallet.dat
+            - ~/.electrum/wallets
+            # Browser profiles, which hold saved passwords and cookies.
+            - ~/.config/google-chrome
+            - ~/.config/chromium
+            - ~/.mozilla
             # The same names at any depth: a checkout or a second home (a
             # container mount, another user's directory) that carries its own
             # key material is read by the same tool call. A wildcard prefix

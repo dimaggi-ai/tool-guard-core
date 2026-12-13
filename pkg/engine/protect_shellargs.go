@@ -69,9 +69,28 @@ var knownShellLongOptions = map[string]bool{
 // shell in shellInterpreters is read as a POSIX shell.
 func parseShellCall(prog string, args []shellToken) shellCall {
 	if filepath.Base(prog) == "fish" {
-		return parseFishCall(args)
+		return fishCallAsPOSIX(parseFishCall(args))
 	}
 	return parsePOSIXShellCall(args)
+}
+
+// fishCallAsPOSIX rewrites the texts of a fish call that fish runs as
+// commands in POSIX syntax (fishToPOSIX), so every check that follows them
+// reads them as fish does. The positional parameters are rewritten too: the
+// text can run them as fish commands (eval $argv).
+func fishCallAsPOSIX(c shellCall) shellCall {
+	conv := func(ts []shellToken) []shellToken {
+		out := make([]shellToken, len(ts))
+		for k, t := range ts {
+			marked := fishToPOSIX(t.marked)
+			value := strings.ReplaceAll(marked, string(rune(shellUnresolvedMark)), "")
+			out[k] = shellToken{kind: t.kind, value: value, raw: t.raw, marked: marked,
+				unresolved: t.unresolved || len(value) != len(marked), fd: t.fd}
+		}
+		return out
+	}
+	c.commands, c.positionals = conv(c.commands), conv(c.positionals)
+	return c
 }
 
 // unresolvedLongOption returns the name of a word --NAME=VALUE whose value

@@ -538,12 +538,12 @@ func applyPatchPlanFor(base *domain.ActionEnvelope, cwd string) (plan *applyPatc
 		if target == "" {
 			return nil, "apply_patch names a file with an empty path", true
 		}
-		absolute := strings.HasPrefix(target, "/")
+		absolute := hookAbsPath(target)
 		// The envelope of 22ed838: a relative target joined to cwd with
 		// path.Join, which removes "DIR/.." lexically. A policy rule that
 		// matched that spelling still matches it.
 		mainPath := target
-		if !absolute && strings.HasPrefix(cwd, "/") {
+		if !absolute && hookAbsPath(cwd) {
 			mainPath = path.Join(cwd, target)
 		}
 		add(mainPath, fmt.Sprintf("%s-patch-%d", base.EnvelopeID, i+1))
@@ -552,11 +552,11 @@ func applyPatchPlanFor(base *domain.ActionEnvelope, cwd string) (plan *applyPatc
 		// target stays relative, and is not placed under the root.
 		dirs := []string{""}
 		if !absolute {
-			if strings.HasPrefix(cwd, "/") {
+			if hookAbsPath(cwd) {
 				dirs = append(dirs, trimDirSlash(cwd))
 			}
 			for _, wd := range workDirs {
-				if !strings.HasPrefix(wd, "/") && strings.HasPrefix(cwd, "/") {
+				if !hookAbsPath(wd) && hookAbsPath(cwd) {
 					dirs = append(dirs, strings.TrimSuffix(trimDirSlash(cwd), "/")+"/"+wd)
 				}
 				dirs = append(dirs, wd)

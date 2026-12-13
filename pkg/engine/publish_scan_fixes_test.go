@@ -26,9 +26,11 @@ func TestPubXReviewFixes(t *testing.T) {
 		{"coproc P { git push; }", []pubXStep{{K: "git-push"}}, ""},
 		{"'{' git add -A", nil, ""},
 		{`"then" git add -A`, nil, ""},
-		// cd after a reserved word may not run: the directory is unknown.
-		{"if true; then cd repo && git add -A; fi", []pubXStep{allDU}, ""},
-		{"! cd repo && git add -A", []pubXStep{allDU}, ""},
+		// cd after a reserved word: && still skips the step when cd fails,
+		// but ! inverts the status, so the old directory is scanned too.
+		{"if true; then cd repo && git add -A; fi", []pubXStep{{K: "git-add", All: true, D: s("repo")}}, ""},
+		{"! cd repo && git add -A", []pubXStep{{K: "git-add", All: true, D: s("repo"), Alt: [][]string{nil}}}, ""},
+		{"coproc cd repo && git add -A", []pubXStep{{K: "git-add", All: true, D: s("repo"), Alt: [][]string{nil}}}, ""},
 		// A wrapper that changes the directory.
 		{"env --chdir sub git add -A", []pubXStep{allDU}, ""},
 		{"sudo --chdir=sub git add -A", []pubXStep{allDU}, ""},
@@ -63,7 +65,12 @@ func TestPubXReviewFixes(t *testing.T) {
 		{"env -u GIT_DIR git add -A", []pubXStep{all}, ""},
 		{"sudo --chroot /j git add -A", []pubXStep{allDU}, ""},
 		{"sudo --chroot=/j git add -A", []pubXStep{allDU}, ""},
-		{"chroot /j git add -A", nil, ""},
+		// chroot NEWROOT COMMAND runs the command under another root.
+		{"chroot /j git add -A", []pubXStep{allDU}, ""},
+		{"chroot --userspec=u:g /j git push", []pubXStep{{K: "git-push", DU: true}}, ""},
+		{"chroot --userspec u:g /j git add -A", []pubXStep{allDU}, ""},
+		{"sudo chroot /j env X=1 git add -A", []pubXStep{allDU}, ""},
+		{"chroot /j", nil, ""},
 		// -C is a directory for env only: sudo -C takes a descriptor number.
 		{"sudo -C 3 git add -A", []pubXStep{{K: "git-add", All: true}}, ""},
 		{"sudo -C 3 env -C sub git add -A", []pubXStep{allDU}, ""},

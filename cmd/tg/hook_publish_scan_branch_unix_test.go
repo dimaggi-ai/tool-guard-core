@@ -184,18 +184,28 @@ func TestPubBranchSkipsAndRepeats(t *testing.T) {
 			t.Errorf("%s: verdict = %+v, err %v, want found with %d finding(s)", cmd, v, err, n)
 		}
 	}
+	// A skipped file is scanned for the strict formats only: a GitHub key
+	// is found, a key of another format is not.
+	other := "token = " + pubR5SlackKey() + "\n"
 	t.Run("tracked lock file changed", func(t *testing.T) {
 		dir := publishTestRepo(t, map[string]string{"go.sum": "x\n"})
-		publishWrite(t, dir, "go.sum", "x\n"+key)
+		publishWrite(t, dir, "go.sum", "x\n"+other)
 		notFound(t, dir, "git add -u")
 		notFound(t, dir, "gh gist create go.sum")
 		publishGit(t, dir, "add", "go.sum")
 		notFound(t, dir, "git commit -m x")
+		publishWrite(t, dir, "go.sum", "x\n"+key)
+		found(t, dir, "git add -u", 1)
+		found(t, dir, "gh gist create go.sum", 1)
+		publishGit(t, dir, "add", "go.sum")
+		found(t, dir, "git commit -m x", 1)
 	})
 	t.Run("tracked image changed", func(t *testing.T) {
 		dir := publishTestRepo(t, map[string]string{"x.png": "\x89PNG\x00\n"})
-		publishWrite(t, dir, "x.png", "\x89PNG\x00\n"+key)
+		publishWrite(t, dir, "x.png", "\x89PNG\x00\n"+other)
 		notFound(t, dir, "git add -u")
+		publishWrite(t, dir, "x.png", "\x89PNG\x00\n"+key)
+		found(t, dir, "git add -u", 1)
 	})
 	t.Run("staged binary in a third-party path", func(t *testing.T) {
 		dir := publishTestRepo(t, nil)
@@ -311,7 +321,7 @@ func TestPubBranchPushedIgnoresOddRevs(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), publishScanBudget)
 	defer cancel()
 	s := &publishScanner{ctx: ctx, repos: map[string]*publishRepo{}, seenFile: map[string]bool{}, seenFinding: map[engine.PublishFinding]bool{}}
-	s.pushed(dir, []string{"", "--output=/tmp/x", "HEAD", "main"})
+	s.pushed(dir, engine.PublishStep{Revs: []string{"", "--output=/tmp/x", "HEAD", "main"}})
 	if len(s.notes) != 0 || len(s.findings) != 1 || s.findings[0].File != "k.txt" {
 		t.Errorf("notes = %q, findings = %+v, want one finding in k.txt", s.notes, s.findings)
 	}

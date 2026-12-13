@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/dimaggi-ai/tool-guard-core/pkg/domain"
+	"github.com/dimaggi-ai/tool-guard-core/pkg/engine"
 )
 
 // Judge input key.
@@ -46,6 +47,10 @@ func loadOrCreateJudgeSecret(auditLog string) ([]byte, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
+	// The files written here sit in the audit directory, which the checks
+	// of the call look at: once they are written (and the temporary one
+	// removed), the file lookups the process remembered are out of date.
+	defer engine.ForgetFileLookups()
 	secret := make([]byte, judgeKeyBytes)
 	if _, err := rand.Read(secret); err != nil {
 		return nil, fmt.Errorf("judge key: %w", err)

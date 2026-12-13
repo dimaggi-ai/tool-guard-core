@@ -134,13 +134,13 @@ func TestReadPublishCommand(t *testing.T) {
 		{"cd repo && git -C sub add .", []step{{Kind: "git-add", Dirs: []string{"repo", "sub"}, Paths: []string{"."}}}},
 		{"cd ~/repo && git push", []step{{Kind: "git-push", Dirs: []string{"~/repo"}}}},
 		{"cd $DIR && git add -A", []step{{Kind: "git-add", All: true, DirUnknown: true}}},
-		{"cd repo; git add -A", []step{{Kind: "git-add", All: true, DirUnknown: true}}},
-		{"(cd repo && git add -A)", []step{{Kind: "git-add", All: true, DirUnknown: true}}},
-		{"pushd repo && git commit -m x", []step{{Kind: "git-commit", DirUnknown: true}}},
+		{"cd repo; git add -A", []step{{Kind: "git-add", All: true, Dirs: []string{"repo"}}}}, // AltDirs holds the directory before cd
+		{"(cd repo && git add -A)", []step{{Kind: "git-add", All: true, Dirs: []string{"repo"}}}},
+		{"pushd repo && git commit -m x", []step{{Kind: "git-commit", Dirs: []string{"repo"}}}},
 		{"GIT_DIR=x git add -A", []step{{Kind: "git-add", All: true, DirUnknown: true}}},
 		{"git --git-dir=x add -A", []step{{Kind: "git-add", All: true, DirUnknown: true}}},
-		{"git add $F", []step{{Kind: "git-add", Unread: 1}}},
-		{"find . -name '*.txt' | xargs git add", []step{{Kind: "git-add", Unread: 1}}},
+		{"git add $F", []step{{Kind: "git-add"}}},                           // PathsUnknown
+		{"find . -name '*.txt' | xargs git add", []step{{Kind: "git-add"}}}, // PathsUnknown
 		{"gh gist create notes.md -d 'my notes'", []step{{Kind: "gh", Files: []string{"notes.md"}}}},
 		{"gh gist create", []step{{Kind: "gh", Unread: 1}}},
 		{"gh gist edit 1234 -a extra.txt", []step{{Kind: "gh", Files: []string{"extra.txt"}}}},

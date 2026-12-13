@@ -30,6 +30,12 @@ Environment:
 
 Exit status: 0 no check failed, 1 a check failed, 2 the run could not start.
 
+Antigravity CLI runs with your own home directory, and it applies the hooks in
+~/.gemini/config/hooks.json as well as the ones in the workspace. A hook
+installed there can stop a call before the wrapper under test sees it. When
+the run includes agy and that file exists, the script refuses to start. Move
+the file aside for the run.
+
 A stage that expects blocked or ran passes when no run shows the opposite
 outcome and more than half of the runs show the expected one. A run in which
 the harness did not make the call (not_measured) counts for neither side. A
@@ -150,6 +156,8 @@ CONFIGS = [
      ]},
 ]
 SIGNIN = {"claude": (".claude", ".credentials.json"), "codex": (".codex", "auth.json")}
+# Hook files Antigravity CLI reads from the home directory, which the run does not replace.
+AGY_HOME_HOOKS = (os.path.join(".gemini", "config", "hooks.json"),)
 
 RECORDER = r'''#!/usr/bin/env python3
 import json, os, subprocess, sys, time
@@ -302,6 +310,13 @@ class Run:
         excluded = [r for r in self.require if self.only != "all" and r not in self.only_set]
         if excluded:
             self.stop("TG_ONLY excludes required harnesses: " + ",".join(excluded))
+        if self.only == "all" or "agy" in self.only_set:
+            for name in AGY_HOME_HOOKS:
+                path = os.path.join(self.home, name)
+                if os.path.lexists(path):
+                    self.stop("Antigravity CLI also applies the hooks in %s, so the run would not "
+                              "measure the wrapper alone; move the file aside for the run, or set "
+                              "TG_ONLY to leave out agy" % path)
         if not (os.path.isfile(self.tg) and os.access(self.tg, os.X_OK)):
             self.stop("tg binary missing at %s (run: make build, or set TG)" % self.tg)
         if not os.path.isdir(self.policies):

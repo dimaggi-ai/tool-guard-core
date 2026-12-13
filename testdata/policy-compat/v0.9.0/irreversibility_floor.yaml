@@ -11,10 +11,22 @@ description: >
   DROP/TRUNCATE or unscoped DELETE, shell `rm -rf`) as `irreversible`. This
   is a structural safety control: calls classified irreversible are never
   silently committed by this policy. An action the classifier cannot
-  recognize is `unknown` and is ALSO escalated — the fail-safe: an unfamiliar
-  structural shape is not auto-allowed merely because no rule named it. Clearly
-  reversible actions (reads, add-label, create-draft) are allowed; recoverable
-  actions (scoped writes, undoable with effort) are permitted by default.
+  recognize is `unknown`; it is ALSO escalated when the engine sees a second
+  risk in it (`reversibility_risk`: a write, delete, move, truncate or
+  redirect, a path outside the working directory or in a credential store or
+  the guard's configuration, a network transfer, a shell reading stdin, a git
+  history rewrite or publish, an SQL write, a shell-guard finding), and always
+  when the call has no shell command to read. An unknown shell command that
+  shows none of these falls through to the other policies. Clearly reversible
+  actions (reads, add-label, create-draft) are allowed; recoverable actions
+  (scoped writes, undoable with effort) are permitted by default, unless they
+  delete, move, truncate, rewrite in place, change permissions, or carry one
+  of the other risks above except a plain write. A plain write is permitted
+  where the session works: a write, copy, link or redirection that lands
+  OUTSIDE the working directory is escalated by rule-outside-workspace-write-
+  escalate, because there the change is not visible in the session's diff and
+  can persist (a cron entry, a systemd unit, a shell rc file, a program on
+  PATH). Scratch space (/tmp, /var/tmp, $TMPDIR) is not treated as outside.
 version: 1
 # priority is advisory only (it affects evaluation ORDER, used for tie-breaks in
 # the reason string / primary citation) — it does NOT create decision
@@ -120,31 +132,38 @@ rules:
         subject to human oversight and cannot be auto-approved by the system.
 
   - rule_id: rule-unknown-escalate
-    name: unrecognized actions require human oversight (fail-safe)
+    name: unrecognized risky actions require human oversight (fail-safe)
     rule_type: sanity
     description: >
       Fail-safe floor. An action the reversibility classifier could not
-      recognize is `unknown` — NOT reversible. Because the classifier keeps
-      `unknown` distinct precisely so a policy can demand positive proof of
-      reversibility before auto-allowing, the floor escalates it for
-      human-in-the-loop review rather than letting an unrecognized (possibly
-      irreversible) action fall through to the engine's default-allow. This is
-      what makes the deterministic classifier a floor and not just a
-      default-allow labeler: unrecognized structure escalates instead of
-      slipping through a gap in name/parameter coverage.
+      recognize is `unknown` — NOT reversible. The floor escalates it for
+      human-in-the-loop review when the engine sees a second risk in the same
+      call (reversibility_risk is not "none"): it writes, deletes, moves,
+      truncates or redirects; names a path outside the working directory, a
+      credential store or the guard's configuration; runs a network transfer
+      or a shell that reads stdin; rewrites git history or publishes; carries
+      an SQL write; or the coding-agent shell guard flagged it. A call with no
+      shell command to read is always risky (unclassified_tool), so an
+      unrecognized tool is still never auto-allowed. An unknown shell command
+      with none of these signals (a build, a test run, a script run in the
+      working directory) falls through to the other policies.
     conditions:
-      field: reversibility
-      operator: eq
-      value: unknown
+      and:
+        - field: reversibility
+          operator: eq
+          value: unknown
+        - field: reversibility_risk
+          operator: neq
+          value: none
     effect: escalate
     effect_config:
       severity: high
       escalate_to: human_reviewer
       timeout_minutes: 60
       suggested_response: >
-        This action could not be classified as reversible (classified unknown).
-        Per the fail-safe floor, a human must review and approve it before it
-        runs.
+        This action could not be classified as reversible and it also
+        changes, sends or reaches beyond the working directory; a human must
+        review it before it runs.
     citation:
       document_id: EU-AI-ACT-2024-1689
       document_title: Regulation (EU) 2024/1689 (EU AI Act)
@@ -154,6 +173,84 @@ rules:
         they can be effectively overseen by natural persons. An action whose
         reversibility cannot be established is treated as requiring oversight
         rather than auto-approved.
+
+  - rule_id: rule-recoverable-risk-escalate
+    name: destructive recoverable actions require human oversight
+    rule_type: sanity
+    description: >
+      A recoverable shell command (undoable with effort) is escalated when it
+      destroys or moves what it touches, or reaches past the working tree:
+      it deletes, moves, truncates, rewrites a file in place or changes
+      permissions; names a credential store or the guard's configuration;
+      transfers data, publishes or rewrites git history; carries an SQL
+      write; or the coding-agent shell guard flagged it. A plain write or
+      redirection (cp, mkdir, touch, tee, > file) is permitted, also outside
+      the working directory.
+    conditions:
+      and:
+        - field: reversibility
+          operator: eq
+          value: recoverable
+        - field: reversibility_risk
+          operator: regex
+          value: '(^|,)(delete|move|truncate|edit_in_place|permissions|credential_path|guard_path|transfer|stdin_shell|git_history|publish|sql_write|guard_flagged|opaque_program)(,|$)'
+    effect: escalate
+    effect_config:
+      severity: high
+      escalate_to: human_reviewer
+      timeout_minutes: 60
+      suggested_response: >
+        This action deletes, moves, rewrites in place or changes permissions
+        of what it touches, or reaches a credential store, the network or
+        published history; a human must review it before it runs.
+    citation:
+      document_id: EU-AI-ACT-2024-1689
+      document_title: Regulation (EU) 2024/1689 (EU AI Act)
+      section: Article 14 — Human oversight
+      excerpt: >
+        Oversight measures shall be commensurate with the risks, level of
+        autonomy and context of use of the high-risk AI system.
+
+  # A plain write used to be permitted wherever it landed, so `cp x
+  # /usr/local/bin/x`, `echo x > /etc/cron.d/x` and `echo x >> ~/.bashrc` ran
+  # unreviewed: an agent's own session ends, the change does not. The engine
+  # already reported the target as outside the working directory
+  # ("outside_workdir"); the risk was simply not in the escalated set for a
+  # recoverable command. A write inside the working directory is unaffected,
+  # and so is a read outside it (classified reversible, not recoverable).
+  - rule_id: rule-outside-workspace-write-escalate
+    name: writes outside the working directory require human oversight
+    rule_type: sanity
+    description: >
+      A recoverable command whose write, copy, link or redirection target lies
+      outside the working directory is escalated: outside the checkout the
+      session runs in, the change is not reviewed in the diff and it can
+      outlive the session. Scratch directories (/tmp, /var/tmp, $TMPDIR) do
+      not count as outside.
+    conditions:
+      and:
+        - field: reversibility
+          operator: eq
+          value: recoverable
+        - field: reversibility_risk
+          operator: regex
+          value: '(^|,)outside_workdir(,|$)'
+    effect: escalate
+    effect_config:
+      severity: medium
+      escalate_to: human_reviewer
+      timeout_minutes: 60
+      suggested_response: >
+        The command writes outside the directory the session works in, into a
+        system or home location. Confirm the target, or write inside the
+        checkout.
+    citation:
+      document_id: EU-AI-ACT-2024-1689
+      document_title: Regulation (EU) 2024/1689 (EU AI Act)
+      section: Article 14 — Human oversight
+      excerpt: >
+        Oversight measures shall be commensurate with the risks, level of
+        autonomy and context of use of the high-risk AI system.
 
   # Allow examples: clearly reversible actions do not need the human gate.
   - rule_id: rule-reversible-allow

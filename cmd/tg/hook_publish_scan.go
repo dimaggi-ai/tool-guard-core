@@ -14,6 +14,13 @@ package main
 // the hook (hook_reviewer.go), so a key found here must not travel there.
 // coding_agent_secret_egress.yaml denies a call whose status is "found".
 //
+// engine.ReadPublishCommand also reads the commands run through another
+// one (sh -c, eval, find -exec, an alias) and the variables the command
+// assigns. A git subcommand git does not have is looked up with one git
+// config --get alias.NAME, the only git command here that reads the user's
+// configuration (publishGitEnvUserConfig); the command the alias runs is
+// read and scanned like the call's own.
+//
 // Git runs with a fixed environment and fixed options (publishGitArgs), read
 // commands only, and never a command that runs the repository's own filters
 // or hooks: `git diff HEAD` and `git status` run filter.<name>.clean, so the
@@ -60,7 +67,8 @@ const (
 	publishScanFileCap     = 256 << 10 // bytes scanned of one file
 	publishScanTotalCap    = 1 << 20   // bytes scanned in one call
 	publishScanMaxFiles    = 200       // files scanned in one call
-	publishScanLineCap     = 4 << 10   // a longer line is not scanned
+	publishScanLineCap     = 4 << 10   // a longer line is scanned in windows of this size
+	publishScanLineOverlap = 1 << 10   // bytes two windows of a long line share
 	publishScanOutCap      = 4 << 20   // bytes read from one git command
 	publishScanMaxFindings = 20
 	publishScanMaxCommits  = 50
@@ -71,7 +79,20 @@ type publishScanVerdict struct {
 	Status   string                  `json:"status"`
 	Findings []engine.PublishFinding `json:"findings"`
 	Note     string                  `json:"note,omitempty"`
+	// Cause says why a scan is incomplete: "command" when the command
+	// itself publishes content its text does not show (standard input from
+	// a program, a directory or file name built from a variable, a file
+	// that is not a regular file, git not on PATH), "limit" when a cap, the time budget or
+	// an unreadable repository stopped the scan. Set only with status
+	// "incomplete".
+	Cause string `json:"cause,omitempty"`
 }
+
+// The causes of an incomplete scan.
+const (
+	publishCauseCommand = "command"
+	publishCauseLimit   = "limit"
+)
 
 // attachPublishScan removes any publish_scan parameter the agent sent and,
 // when scan is true and env is a shell call whose command publishes to
@@ -98,8 +119,8 @@ func attachPublishScan(env *domain.ActionEnvelope, harnessCwd string, scan bool)
 	}
 	var verdict *publishScanVerdict
 	if scan && dispatchShellTool(env) {
-		dir, dirNote := publishWorkDir(params, harnessCwd)
-		verdict = scanPublishContent(publishCommands(params), dir, dirNote)
+		dirs, dirNote := publishWorkDirs(params, harnessCwd)
+		verdict = scanPublishContentIn(publishCommands(params), dirs, dirNote)
 	}
 	if verdict != nil {
 		b, err := json.Marshal(verdict)
@@ -140,32 +161,46 @@ func publishCommands(params map[string]json.RawMessage) []string {
 	return out
 }
 
-// publishWorkDir returns the directory the command runs in: a working
-// directory in the tool input, placed under the harness directory when
-// relative, else the harness directory. note is set when no such directory
-// is known.
-func publishWorkDir(params map[string]json.RawMessage, harnessCwd string) (dir, note string) {
-	var dirs []string
+// publishWorkDirs returns the directories the command may run in: each
+// working directory in the tool input, placed under the harness directory
+// when relative, and the harness directory. Which one the harness uses is not
+// known from the payload (Codex runs a call in its "workdir"; Claude Code
+// ignores a "cwd" key in the tool input), so the scan reads every one. note
+// is set when a directory cannot be placed or none is known.
+func publishWorkDirs(params map[string]json.RawMessage, harnessCwd string) (dirs []string, note string) {
+	var named []string
 	for k, v := range params {
 		switch normParamName(k) {
 		case "cwd", "workdir", "workingdir", "workingdirectory":
 			var s string
-			if json.Unmarshal(v, &s) == nil && s != "" && !containsString(dirs, s) {
-				dirs = append(dirs, s)
+			if json.Unmarshal(v, &s) == nil && s != "" && !containsString(named, s) {
+				named = append(named, s)
 			}
 		}
 	}
-	switch {
-	case len(dirs) > 1:
-		return "", "the call names more than one working directory"
-	case len(dirs) == 1 && filepath.IsAbs(dirs[0]):
-		return filepath.Clean(dirs[0]), ""
-	case len(dirs) == 1 && filepath.IsAbs(harnessCwd):
-		return filepath.Join(harnessCwd, dirs[0]), ""
-	case len(dirs) == 0 && filepath.IsAbs(harnessCwd):
-		return filepath.Clean(harnessCwd), ""
+	sort.Strings(named)
+	add := func(d string) {
+		if !containsString(dirs, d) {
+			dirs = append(dirs, d)
+		}
 	}
-	return "", "the harness reported no working directory"
+	for _, d := range named {
+		switch {
+		case filepath.IsAbs(d):
+			add(filepath.Clean(d))
+		case filepath.IsAbs(harnessCwd):
+			add(filepath.Join(harnessCwd, d))
+		default:
+			return nil, "the harness reported no working directory"
+		}
+	}
+	if filepath.IsAbs(harnessCwd) {
+		add(filepath.Clean(harnessCwd))
+	}
+	if len(dirs) == 0 {
+		return nil, "the harness reported no working directory"
+	}
+	return dirs, ""
 }
 
 func containsString(list []string, s string) bool {
@@ -181,6 +216,15 @@ func containsString(list []string, s string) bool {
 // returns nil when no command publishes anything: a command without git add,
 // commit, push or a gh upload starts no process and reads no file.
 func scanPublishContent(commands []string, dir, dirNote string) *publishScanVerdict {
+	return scanPublishContentIn(commands, []string{dir}, dirNote)
+}
+
+// scanPublishContentIn is scanPublishContent for a call that may run in
+// more than one directory: each step is scanned in each of dirs.
+func scanPublishContentIn(commands []string, dirs []string, dirNote string) *publishScanVerdict {
+	if len(dirs) == 0 {
+		dirs = []string{""}
+	}
 	var steps []engine.PublishStep
 	for _, c := range commands {
 		steps = append(steps, engine.ReadPublishCommand(c).Steps...)
@@ -191,14 +235,12 @@ func scanPublishContent(commands []string, dir, dirNote string) *publishScanVerd
 	ctx, cancel := context.WithTimeout(context.Background(), publishScanBudget)
 	defer cancel()
 	s := &publishScanner{ctx: ctx, repos: map[string]*publishRepo{}, seenFile: map[string]bool{}, seenFinding: map[engine.PublishFinding]bool{}}
-	if dirNote != "" {
-		s.incomplete(dirNote)
-	} else {
-		for _, st := range steps {
+	for _, st := range steps {
+		for _, dir := range dirs {
 			if ctx.Err() != nil {
 				break
 			}
-			s.step(dir, st)
+			s.step(dir, dirNote, st)
 		}
 	}
 	if ctx.Err() != nil {
@@ -209,18 +251,40 @@ func scanPublishContent(commands []string, dir, dirNote string) *publishScanVerd
 
 // publishScanner holds the state of one scan.
 type publishScanner struct {
-	ctx         context.Context
-	gitPath     string
-	notes       []string
-	findings    []engine.PublishFinding
-	seenFinding map[engine.PublishFinding]bool
-	files       int
-	bytes       int
-	checked     bool // a repository or a file was read
-	notRepo     bool // a git command ran outside a work tree
-	repos       map[string]*publishRepo
-	seenFile    map[string]bool
+	ctx          context.Context
+	gitPath      string
+	notes        []string
+	cmdNotes     []string // notes of content the command hides (publishCauseCommand)
+	findings     []engine.PublishFinding
+	seenFinding  map[engine.PublishFinding]bool
+	files        int
+	bytes        int
+	checked      bool // a repository or a file was read
+	notRepo      bool // a git command ran outside a work tree
+	noDir        bool // a step's directory does not exist
+	repos        map[string]*publishRepo
+	seenFile     map[string]bool
+	userConfig   bool // git reads the system and user configuration (alias lookup)
+	aliasDepth   int  // git aliases expanded around the current step
+	aliasLookups int  // git config --get alias.NAME calls of this scan
+	messageBytes int  // bytes of commit messages scanned (publishMessageCap)
+	strictFiles  int  // skipped files scanned for the strict formats
+	strictBytes  int  // their bytes (publishStrictTotalCap)
+	strictHashes int  // tracked skipped files hashed (publishStrictMaxHashes)
+	// maybeCreated is set while the files of a step that an earlier
+	// command may create are scanned: a missing file is then not safe.
+	maybeCreated bool
 }
+
+// publishMaxAliasDepth is the number of git aliases expanded one inside
+// the other.
+const publishMaxAliasDepth = 4
+
+// publishMaxAliasLookups is the number of git aliases one scan looks up.
+const publishMaxAliasLookups = 8
+
+// publishMaxGlobFiles is the number of files one glob operand may name.
+const publishMaxGlobFiles = 200
 
 // publishRepo is a work tree, read once per directory.
 type publishRepo struct {
@@ -228,9 +292,19 @@ type publishRepo struct {
 	format string // object format: sha1 or sha256
 }
 
+// incomplete notes a part the scan could not read because of a limit.
 func (s *publishScanner) incomplete(note string) {
 	if !containsString(s.notes, note) {
 		s.notes = append(s.notes, note)
+	}
+}
+
+// incompleteCommand notes content the command publishes that its text does
+// not show.
+func (s *publishScanner) incompleteCommand(note string) {
+	s.incomplete(note)
+	if !containsString(s.cmdNotes, note) {
+		s.cmdNotes = append(s.cmdNotes, note)
 	}
 }
 
@@ -261,28 +335,108 @@ func (s *publishScanner) verdict() *publishScanVerdict {
 	case len(s.findings) > 0:
 		v.Status, v.Note = "found", note
 	case len(s.notes) > 0:
-		v.Status, v.Note = "incomplete", note
+		v.Status, v.Note, v.Cause = "incomplete", note, publishCauseLimit
+		if len(s.cmdNotes) > 0 {
+			v.Cause = publishCauseCommand
+		}
 	case s.notRepo && !s.checked:
 		v.Status, v.Note = "skipped", "not a git repository"
+	case s.noDir && !s.checked:
+		v.Status, v.Note = "skipped", "the directory does not exist"
 	default:
 		v.Status = "clean"
 	}
 	return v
 }
 
-// step scans the content of one git or gh command.
-func (s *publishScanner) step(base string, st engine.PublishStep) {
-	dir, ok := s.stepDir(base, st)
+// step scans the content of one git or gh command. base is the directory
+// of the call; baseNote, when set, says why it is not known.
+func (s *publishScanner) step(base, baseNote string, st engine.PublishStep) {
+	// The text the command carries needs no directory. It does not make a
+	// scan outside a repository count as a repository read.
+	checked := s.checked
+	for _, t := range st.Texts {
+		s.scanLines("(command) "+t.Name, splitLines([]byte(t.Text)), false, nil)
+	}
+	s.checked = checked
+	for _, u := range st.Unread {
+		s.incompleteCommand(u + " is not scanned")
+	}
+	if st.Kind == "unread" {
+		return
+	}
+	if !publishStepNeedsDir(st) {
+		s.maybeCreated = st.MaybeCreated
+		for _, f := range st.Files {
+			s.scanNamedFile("", f)
+		}
+		s.maybeCreated = false
+		return
+	}
+	if baseNote != "" {
+		s.incomplete(baseNote)
+		return
+	}
+	dirs, ok := s.stepDirs(base, st)
 	if !ok {
 		return
 	}
-	for _, u := range st.Unread {
-		s.incomplete(u + " is not scanned")
+	for _, dir := range dirs {
+		if s.ctx.Err() != nil {
+			return
+		}
+		s.stepIn(dir, st)
 	}
-	if st.Kind == "gh" {
+}
+
+// publishStepNeedsDir reports whether the step reads anything relative to
+// its directory: a repository, or a file named by a relative path.
+func publishStepNeedsDir(st engine.PublishStep) bool {
+	if st.Kind == "unread" {
+		return false
+	}
+	if st.Kind != "gh" && st.Kind != "git-tag" && st.Kind != "git-patch" || len(st.Globs) > 0 || len(st.Diffs) > 0 || len(st.Logs) > 0 || len(st.SourceRevs) > 0 {
+		return true
+	}
+	for _, f := range st.Files {
+		if !filepath.IsAbs(f) && f != "~" && !strings.HasPrefix(f, "~/") {
+			return true
+		}
+	}
+	return false
+}
+
+// stepIn scans the content of one step run in dir.
+func (s *publishScanner) stepIn(dir string, st engine.PublishStep) {
+	if len(st.SourceRevs) > 0 {
+		if repo := s.repo(dir); repo != nil {
+			s.sourceRevs(dir, st.SourceRevs)
+		}
+	}
+	if st.Kind == "git-revs" {
+		return
+	}
+	if st.Kind == "gh" || st.Kind == "git-tag" || st.Kind == "git-patch" {
+		s.maybeCreated = st.MaybeCreated
 		for _, f := range st.Files {
 			s.scanNamedFile(dir, f)
 		}
+		s.maybeCreated = false
+		s.globs(dir, st.Globs)
+		if len(st.Diffs) > 0 || len(st.Logs) > 0 {
+			if repo := s.repo(dir); repo != nil {
+				s.diffs(repo, dir, st.Diffs)
+				s.logs(dir, st.Logs)
+			}
+		}
+		return
+	}
+	switch st.Kind {
+	case "git-alias":
+		s.gitAlias(dir, st)
+		return
+	case "git-send-email":
+		s.sendEmail(dir, st)
 		return
 	}
 	repo := s.repo(dir)
@@ -291,6 +445,9 @@ func (s *publishScanner) step(base string, st engine.PublishStep) {
 	}
 	switch st.Kind {
 	case "git-add":
+		if st.PathsUnknown {
+			s.pathsUnknown(repo, dir, st)
+		}
 		specs := st.Paths
 		if len(specs) == 0 {
 			if !st.All && !st.Update {
@@ -306,6 +463,8 @@ func (s *publishScanner) step(base string, st engine.PublishStep) {
 		for _, f := range st.Files {
 			s.scanNamedFile(dir, f) // the message file of -F
 		}
+		s.diffs(repo, dir, st.Diffs)
+		s.logs(dir, st.Logs)
 		switch {
 		case st.All:
 			s.tracked(repo, dir, []string{":/"})
@@ -314,30 +473,175 @@ func (s *publishScanner) step(base string, st engine.PublishStep) {
 		}
 		s.staged(dir)
 	case "git-push":
-		s.pushed(dir, st.Revs)
+		s.pushed(dir, st)
 	}
 }
 
-// stepDir places the step's directories (cd, git -C) under base.
-func (s *publishScanner) stepDir(base string, st engine.PublishStep) (string, bool) {
-	if st.DirUnknown {
-		s.incomplete("the command changes directory in a way its text does not show (a variable, pushd, a subshell, --git-dir or GIT_* variables)")
-		return "", false
+// pathsUnknown scans what git add could add when a pathspec is not known
+// (a variable, a substitution, xargs): everything git add -A adds. A key
+// it finds is not a finding, since the path may not name that file: the
+// scan is incomplete and names the file.
+func (s *publishScanner) pathsUnknown(repo *publishRepo, dir string, st engine.PublishStep) {
+	findings, seenFinding, seenFile, notes := s.findings, s.seenFinding, s.seenFile, len(s.notes)
+	s.findings, s.seenFinding, s.seenFile = nil, map[engine.PublishFinding]bool{}, map[string]bool{}
+	if !st.Update {
+		s.untracked(repo, dir, []string{":/"}, st.Force)
 	}
-	dir := base
-	for _, d := range st.Dirs {
-		p, ok := publishExpandHome(d)
+	s.tracked(repo, dir, []string{":/"})
+	found := s.findings
+	s.findings, s.seenFinding, s.seenFile = findings, seenFinding, seenFile
+	for _, f := range found {
+		s.incompleteCommand(fmt.Sprintf("git add names a path the scan could not resolve; %s holds a key (%s) and may be added", f.File, f.Rule))
+	}
+	if len(s.notes) > notes+len(found) {
+		// A limit stopped the scan of the files git add may add.
+		s.incompleteCommand("a path built from a variable is not scanned")
+	}
+}
+
+// globs scans the files an unquoted glob operand names, as the shell
+// expands it in dir: at most publishMaxGlobFiles, dotfiles only for a
+// pattern that starts with ".".
+func (s *publishScanner) globs(dir string, globs []string) {
+	for _, g := range globs {
+		p, ok := publishExpandHome(g)
 		if !ok {
 			s.incomplete("the home directory is unknown")
-			return "", false
+			continue
 		}
-		if filepath.IsAbs(p) {
-			dir = filepath.Clean(p)
-		} else {
-			dir = filepath.Join(dir, p)
+		pattern := p
+		if !filepath.IsAbs(pattern) {
+			pattern = filepath.Join(dir, p)
+		}
+		matches, err := filepath.Glob(pattern)
+		if err != nil {
+			s.incompleteCommand("a file pattern the scan cannot read is not scanned")
+			continue
+		}
+		n := 0
+		for _, m := range matches {
+			if strings.HasPrefix(filepath.Base(m), ".") && !strings.HasPrefix(filepath.Base(p), ".") {
+				continue
+			}
+			if fi, err := os.Stat(m); err != nil || !fi.Mode().IsRegular() {
+				continue
+			}
+			if n++; n > publishMaxGlobFiles {
+				s.incomplete(fmt.Sprintf("a file pattern names more than %d files: the rest are not scanned", publishMaxGlobFiles))
+				break
+			}
+			name := m
+			if !filepath.IsAbs(p) {
+				if rel, err := filepath.Rel(dir, m); err == nil {
+					name = rel
+				}
+			}
+			s.scanNamedFile(dir, name)
 		}
 	}
-	return dir, true
+}
+
+// diffs scans the lines git diff prints: the unstaged changes, the staged
+// ones (--cached) or both (HEAD), under the paths of each diff. An operand
+// that is not a file is a revision, whose diff the scan does not read.
+func (s *publishScanner) diffs(repo *publishRepo, dir string, diffs []engine.PublishDiff) {
+	for _, d := range diffs {
+		paths := append([]string{}, d.Paths...)
+		for _, p := range d.MaybePaths {
+			if _, err := os.Lstat(filepath.Join(dir, p)); err != nil {
+				s.incompleteCommand("the output of git diff with a revision is not scanned")
+				continue
+			}
+			paths = append(paths, p)
+		}
+		specs := paths
+		if len(specs) == 0 {
+			specs = []string{":/"}
+		}
+		if d.Cached || d.Head {
+			s.stagedPaths(dir, paths)
+		}
+		if !d.Cached {
+			s.tracked(repo, dir, specs)
+		}
+	}
+}
+
+// gitAlias reads git NAME, a subcommand git does not have: when git config
+// holds alias.NAME, the command the alias runs is read and scanned. No
+// alias: git fails, and nothing is published.
+func (s *publishScanner) gitAlias(dir string, st engine.PublishStep) {
+	if s.aliasDepth >= publishMaxAliasDepth || s.aliasLookups >= publishMaxAliasLookups {
+		s.incompleteCommand("a git alias inside other git aliases is not scanned")
+		return
+	}
+	s.aliasLookups++
+	s.userConfig = true
+	out, err := s.git(dir, "config", "--get", "alias."+st.Alias)
+	s.userConfig = false
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 1 {
+			return // no such alias
+		}
+		s.gitFailed(err)
+		return
+	}
+	value := strings.TrimRight(string(out), "\n")
+	var text string
+	if v, ok := strings.CutPrefix(value, "!"); ok {
+		text = v + " " + st.AliasArgs
+	} else {
+		text = "git " + st.GitPrefix + " " + value + " " + st.AliasArgs
+	}
+	s.aliasDepth++
+	defer func() { s.aliasDepth-- }()
+	steps := engine.ReadPublishCommand(text).Steps
+	if len(steps) == 0 && engine.PublishVerbText(value) {
+		s.incompleteCommand("git alias " + st.Alias + " runs a command the scan cannot read")
+	}
+	for _, nested := range steps {
+		if s.ctx.Err() != nil {
+			return
+		}
+		s.step(dir, "", nested)
+	}
+}
+
+// stepDirs places each directory list of the step (cd, git -C) under base
+// and returns the directories that exist. After `cd X; cmd` the step may
+// run in X or in base, and both are scanned. A directory that does not
+// exist is left out: the step cannot run there.
+func (s *publishScanner) stepDirs(base string, st engine.PublishStep) ([]string, bool) {
+	if st.DirUnknown {
+		s.incompleteCommand("the command changes directory in a way its text does not show (a variable, --git-dir, GIT_* variables or a wrapper that changes directory)")
+		return nil, false
+	}
+	var out []string
+	for _, list := range append([][]string{st.Dirs}, st.AltDirs...) {
+		dir := base
+		for _, d := range list {
+			p, ok := publishExpandHome(d)
+			if !ok {
+				s.incomplete("the home directory is unknown")
+				return nil, false
+			}
+			if filepath.IsAbs(p) {
+				dir = filepath.Clean(p)
+			} else {
+				dir = filepath.Join(dir, p)
+			}
+		}
+		if containsString(out, dir) {
+			continue
+		}
+		if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+			s.noDir = true
+			continue
+		}
+		out = append(out, dir)
+	}
+	return out, true
 }
 
 // publishExpandHome replaces a leading "~" or "~/" with the home directory.
@@ -405,6 +709,7 @@ func (s *publishScanner) untracked(repo *publishRepo, dir string, specs []string
 		}
 		s.seenFile[abs] = true
 		if engine.PublishSkip(rel, nil) {
+			s.strictFile(rel, abs, false) // a lock file or vendored code
 			continue
 		}
 		s.scanWholeFile(rel, abs)
@@ -447,6 +752,15 @@ func (s *publishScanner) tracked(repo *publishRepo, dir string, specs []string) 
 			continue
 		}
 		if engine.PublishSkip(rel, nil) {
+			// A lock file or vendored code: scanned in full for the strict
+			// formats when it changed, within publishStrictMaxHashes.
+			if s.strictHashes < publishStrictMaxHashes {
+				s.strictHashes++
+				if _, sum, ok := s.hashFile(abs, repo.format); ok && sum != sha {
+					s.seenFile[abs] = true
+					s.strictFile(rel, abs, false)
+				}
+			}
 			continue
 		}
 		head, sum, ok := s.hashFile(abs, repo.format)
@@ -455,7 +769,8 @@ func (s *publishScanner) tracked(repo *publishRepo, dir string, specs []string) 
 		}
 		s.seenFile[abs] = true
 		if engine.PublishSkip(rel, head) {
-			continue // a binary file with an image, font or program name
+			s.strictFile(rel, abs, false) // a binary file with an image, font or program name
+			continue
 		}
 		blob, blobTruncated, err := s.readBlob(dir, sha)
 		if err != nil {
@@ -492,8 +807,17 @@ func (s *publishScanner) readBlob(dir, sha string) (data []byte, truncated bool,
 
 // staged scans the lines `git commit` would add: the staged changes.
 func (s *publishScanner) staged(dir string) {
-	out, err := s.git(dir, "diff", "--cached", "-U0", "--full-index", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color",
-		"--no-relative", "--src-prefix=a/", "--dst-prefix=b/")
+	s.stagedPaths(dir, nil)
+}
+
+// stagedPaths scans the staged changes under paths (all when none).
+func (s *publishScanner) stagedPaths(dir string, paths []string) {
+	args := []string{"diff", "--cached", "-U0", "--full-index", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color",
+		"--no-relative", "--src-prefix=a/", "--dst-prefix=b/"}
+	if len(paths) > 0 {
+		args = append(append(args, "--"), paths...)
+	}
+	out, err := s.git(dir, args...)
 	if err != nil {
 		s.gitFailed(err)
 		return
@@ -501,31 +825,77 @@ func (s *publishScanner) staged(dir string) {
 	s.scanDiff(dir, out)
 }
 
-// pushed scans the lines added by the commits `git push` would send: the
-// commits of HEAD and of the named refs that no remote-tracking ref holds,
-// at most the newest publishScanMaxCommits.
-func (s *publishScanner) pushed(dir string, revs []string) {
+// pushed scans what `git push` would send: the lines added by the commits
+// of HEAD, of the named refs and of the refs of --all, --branches, --tags
+// or --mirror that the remote-tracking refs of the target remote do not
+// hold (at most the newest publishScanMaxCommits), and the messages of the
+// annotated tags it names. When the target remote is not known (a URL that
+// no remote has, a path, a variable), no commit counts as already sent.
+func (s *publishScanner) pushed(dir string, st engine.PublishStep) {
 	var refs []string
 	if _, err := s.git(dir, "rev-parse", "--verify", "-q", "HEAD"); err == nil {
 		refs = append(refs, "HEAD")
 	}
-	for _, r := range revs {
-		if r != "" && !strings.HasPrefix(r, "-") && !containsString(refs, r) {
-			refs = append(refs, r)
+	for _, r := range st.Revs {
+		if r == "" || strings.HasPrefix(r, "-") || containsString(refs, r) {
+			continue
+		}
+		// A ref that does not exist makes git push fail, and rev-list too.
+		if _, err := s.git(dir, "rev-parse", "--verify", "-q", "--end-of-options", r+"^{object}"); err != nil {
+			continue
+		}
+		refs = append(refs, r)
+	}
+	opts := st.RevOptions
+	if len(st.Revs) == 0 && len(opts) == 0 {
+		opts = s.pushConfigRefs(dir, st)
+	}
+	for _, o := range opts {
+		if !containsString(refs, o) {
+			refs = append(refs, o)
 		}
 	}
+	s.pushedTags(dir, st, opts)
 	if len(refs) == 0 {
 		return // no commit yet
 	}
-	remotes, err := s.git(dir, "for-each-ref", "--count=1", "refs/remotes")
-	if err != nil {
-		s.gitFailed(err)
+	s.scanCommits(dir, append(append([]string{}, refs...), s.pushRemoteExclude(dir, st)...), "to push")
+}
+
+// sourceRevs scans the commits of revs (engine.PublishStep.SourceRevs)
+// that HEAD and the remote-tracking refs do not hold: a command such as
+// git merge REV, run before a git commit or git push of the same command,
+// brings them into what that step publishes. A revision that names no
+// commit is left out.
+func (s *publishScanner) sourceRevs(dir string, revs []string) {
+	var set []string
+	for _, r := range revs {
+		if r == "--branches" || r == "--tags" {
+			set = append(set, r)
+			continue
+		}
+		if r == "" || strings.HasPrefix(r, "-") || containsString(set, r) {
+			continue
+		}
+		if _, err := s.git(dir, "rev-parse", "--verify", "-q", "--end-of-options", r+"^{commit}"); err != nil {
+			continue
+		}
+		set = append(set, r)
+	}
+	if len(set) == 0 {
 		return
 	}
-	set := refs
-	if len(bytes.TrimSpace(remotes)) > 0 {
-		set = append(append([]string{}, refs...), "--not", "--remotes")
+	set = append(set, "--not", "--remotes")
+	if _, err := s.git(dir, "rev-parse", "--verify", "-q", "HEAD"); err == nil {
+		set = append(set, "HEAD")
 	}
+	s.scanCommits(dir, set, "that the command brings in")
+}
+
+// scanCommits scans the lines added by the commits of the rev-list
+// arguments set, and their messages: at most the newest
+// publishScanMaxCommits. what names the commits in a note.
+func (s *publishScanner) scanCommits(dir string, set []string, what string) {
 	count, err := s.git(dir, append(append([]string{"rev-list", "--count", fmt.Sprintf("--max-count=%d", publishScanMaxCommits+1)}, set...), "--")...)
 	if err != nil {
 		s.gitFailed(err)
@@ -537,21 +907,321 @@ func (s *publishScanner) pushed(dir string, revs []string) {
 		return
 	}
 	if n > publishScanMaxCommits {
-		s.incomplete(fmt.Sprintf("more than %d commits to push: the newest %d are scanned", publishScanMaxCommits, publishScanMaxCommits))
+		s.incomplete(fmt.Sprintf("more than %d commits %s: the newest %d are scanned", publishScanMaxCommits, what, publishScanMaxCommits))
 	}
 	if n == 0 {
 		return
 	}
 	// --cc prints, for a merge commit, the lines that differ from every
 	// parent: what the merge itself adds. Plain -p prints nothing for it.
+	// The message follows "commit HASH" with each line indented by one
+	// space (%w), so no line of it reads as a line of the diff.
 	out, err := s.git(dir, append(append([]string{"log", "-p", "--cc", "-n", strconv.Itoa(publishScanMaxCommits), "-U0",
 		"--full-index", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--no-relative",
-		"--src-prefix=a/", "--dst-prefix=b/", "--format=commit %H"}, set...), "--")...)
+		"--src-prefix=a/", "--dst-prefix=b/", publishPushFormat}, set...), "--")...)
 	if err != nil {
 		s.gitFailed(err)
 		return
 	}
 	s.scanDiff(dir, out)
+	s.scanMessages(pushedMessages(out))
+}
+
+// publishMessageCap is the number of bytes of commit messages one scan
+// reads. Messages do not count toward the file caps.
+const publishMessageCap = 256 << 10
+
+// scanMessages scans commit messages, within publishMessageCap in all.
+func (s *publishScanner) scanMessages(msgs []pushedMessage) {
+	for _, m := range msgs {
+		text := strings.Join(m.lines, "\n")
+		if s.messageBytes += len(text); s.messageBytes > publishMessageCap {
+			s.incomplete("more than 256 KiB of commit messages: the rest is not scanned")
+			return
+		}
+		var b strings.Builder
+		for _, line := range m.lines {
+			for _, w := range publishLineWindows(line) {
+				b.WriteString(w)
+				b.WriteByte('\n')
+			}
+		}
+		s.checked = true
+		found, _ := engine.ScanPublishFile(publishMessageName(m.hash), b.String())
+		s.addFindings(found)
+	}
+}
+
+// publishPushFormat is the --format of the git log of pushed: the hash,
+// then the message with every line indented by one space.
+const publishPushFormat = "--format=commit %H%n%w(0,1,1)%B"
+
+// publishMessageName names a commit message in a finding.
+func publishMessageName(hash string) string {
+	return "commit " + hash[:min(len(hash), 12)] + " (message)"
+}
+
+// pushedMessage is the message of one commit in git log output of
+// publishPushFormat.
+type pushedMessage struct {
+	hash  string
+	lines []string
+}
+
+// pushedMessages returns the messages in git log output of
+// publishPushFormat: the lines that start with a space right after a line
+// "commit HASH". A diff run with -U0 has no line that starts with a space
+// outside a merge's combined hunk, which never follows that line.
+func pushedMessages(out []byte) []pushedMessage {
+	var msgs []pushedMessage
+	var cur *pushedMessage
+	for _, line := range strings.Split(string(out), "\n") {
+		if h, ok := strings.CutPrefix(line, "commit "); ok && isHexID(h) {
+			msgs = append(msgs, pushedMessage{hash: h})
+			cur = &msgs[len(msgs)-1]
+			continue
+		}
+		if cur != nil && strings.HasPrefix(line, " ") {
+			cur.lines = append(cur.lines, line[1:])
+			continue
+		}
+		cur = nil
+	}
+	return msgs
+}
+
+// logs scans the messages of the commits of each log, at most
+// publishScanMaxCommits of each.
+func (s *publishScanner) logs(dir string, logs []engine.PublishLog) {
+	for _, l := range logs {
+		if s.ctx.Err() != nil {
+			return
+		}
+		n := publishScanMaxCommits
+		if l.Max > 0 && l.Max < n {
+			n = l.Max
+		}
+		args := []string{"log", "-z", "--format=%H%n%B", fmt.Sprintf("--max-count=%d", n+1)}
+		if l.NoWalk {
+			args = append(args, "--no-walk=unsorted")
+		}
+		args = append(args, "--end-of-options")
+		if len(l.Revs) == 0 {
+			args = append(args, "HEAD")
+		}
+		args = append(args, l.Revs...)
+		if l.Fill {
+			if base := s.fillBase(dir, l.Base); base != "" {
+				args = append(args, "^"+base)
+			}
+		}
+		out, err := s.git(dir, append(args, "--")...)
+		if err != nil {
+			s.gitFailed(err)
+			continue
+		}
+		recs := splitNUL(out)
+		if len(recs) > n {
+			recs = recs[:n]
+			if n == publishScanMaxCommits {
+				s.incomplete(fmt.Sprintf("more than %d commit messages: the newest %d are scanned", publishScanMaxCommits, publishScanMaxCommits))
+			}
+		}
+		var msgs []pushedMessage
+		for _, rec := range recs {
+			h, msg, _ := strings.Cut(rec, "\n")
+			msgs = append(msgs, pushedMessage{hash: h, lines: splitLines([]byte(msg))})
+		}
+		s.scanMessages(msgs)
+	}
+}
+
+// fillBase returns the ref of the base branch of gh pr create --fill: the
+// --base branch of origin or the local one, else the default branch of
+// origin (origin/HEAD, main, master). "" when none exists: then every
+// commit of the head counts.
+func (s *publishScanner) fillBase(dir, base string) string {
+	cands := []string{"refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master"}
+	if base != "" {
+		cands = []string{"refs/remotes/origin/" + base, "refs/heads/" + base}
+	}
+	out, err := s.git(dir, append([]string{"for-each-ref", "--format=%(refname)"}, cands...)...)
+	if err != nil {
+		s.gitFailed(err)
+		return ""
+	}
+	have := strings.Split(string(out), "\n")
+	for _, c := range cands {
+		if containsString(have, c) {
+			return c
+		}
+	}
+	return ""
+}
+
+// sendEmail scans what git send-email mails: each patch file in full. A
+// directory or a revision (git format-patch makes the patches) is not
+// scanned.
+func (s *publishScanner) sendEmail(dir string, st engine.PublishStep) {
+	for _, p := range st.Paths {
+		abs, ok := publishExpandHome(p)
+		if !ok {
+			s.incomplete("the home directory is unknown")
+			continue
+		}
+		if !filepath.IsAbs(abs) {
+			abs = filepath.Join(dir, abs)
+		}
+		fi, err := os.Stat(abs)
+		switch {
+		case err == nil && fi.Mode().IsRegular():
+			s.scanNamedFile(dir, p)
+		case err == nil && fi.IsDir():
+			s.incompleteCommand("a directory of patches git send-email sends is not scanned")
+		default:
+			s.incompleteCommand("the commits git send-email sends are not scanned")
+		}
+	}
+}
+
+// pushRemoteExclude returns the rev-list arguments that leave out what the
+// target remote of st already holds: "--not --remotes=NAME". The target is
+// the remote the command names, the configured remote whose URL it names,
+// or, when it names none, the push remote of the current branch, else
+// origin. It returns nil when the target is not known. A name with no
+// remote-tracking refs excludes nothing.
+func (s *publishScanner) pushRemoteExclude(dir string, st engine.PublishStep) []string {
+	name := s.pushRemoteName(dir, st)
+	// A remote name with a glob character would match other remotes.
+	if name == "" || strings.ContainsAny(name, "*?[\\") {
+		return nil
+	}
+	return []string{"--not", "--remotes=" + name}
+}
+
+// pushRemoteName returns the name of the remote git push sends to: the
+// remote the command names, the configured remote whose URL it names, or,
+// when it names none, the push remote of the current branch, else origin.
+// It returns "" when the target is not known.
+func (s *publishScanner) pushRemoteName(dir string, st engine.PublishStep) string {
+	name := ""
+	switch {
+	case st.Remote == "" && st.RemoteUnknown:
+	case st.Remote == "":
+		heads, err := s.git(dir, "for-each-ref", "--format=%(HEAD)%(push:remotename)", "refs/heads")
+		if err != nil {
+			s.gitFailed(err)
+			return ""
+		}
+		for _, line := range strings.Split(string(heads), "\n") {
+			if r, ok := strings.CutPrefix(line, "*"); ok {
+				name = r
+			}
+		}
+		if name == "" {
+			name = "origin" // the default of git push
+		}
+	case st.RemoteUnknown:
+		// A URL or path: the remote configured with that URL, if any.
+		out, err := s.git(dir, "remote", "-v")
+		if err != nil {
+			s.gitFailed(err)
+			return ""
+		}
+		for _, line := range strings.Split(string(out), "\n") {
+			n, rest, _ := strings.Cut(line, "\t")
+			if url, _, ok := strings.Cut(rest, " ("); ok && url == st.Remote && name == "" {
+				name = n
+			}
+		}
+	default:
+		name = st.Remote
+	}
+	return name
+}
+
+// pushConfigRefs returns the rev-list options for the refs a git push with
+// no refspec sends by the repository and user configuration:
+// "--branches --tags" when the target remote has remote.NAME.push
+// refspecs, which may name any branch or tag, and "--branches" with
+// push.default=matching, which sends every branch the remote also has.
+// Otherwise git sends the current branch, which pushed scans already.
+func (s *publishScanner) pushConfigRefs(dir string, st engine.PublishStep) []string {
+	if name := s.pushRemoteName(dir, st); name != "" && !st.RemoteUnknown {
+		if v, ok := s.userConfigValue(dir, "--get-all", "remote."+name+".push"); ok && strings.TrimSpace(v) != "" {
+			return []string{"--branches", "--tags"}
+		}
+	}
+	if v, ok := s.userConfigValue(dir, "--get", "push.default"); ok && strings.EqualFold(strings.TrimSpace(v), "matching") {
+		return []string{"--branches"}
+	}
+	return nil
+}
+
+// pushFollowsTags reports whether git push sends the annotated tags that
+// point into the commits it sends: --follow-tags, or push.followTags in
+// the repository or user configuration.
+func (s *publishScanner) pushFollowsTags(dir string, st engine.PublishStep) bool {
+	if st.FollowTags {
+		return true
+	}
+	v, ok := s.userConfigValue(dir, "--type=bool", "--get", "push.followTags")
+	return ok && strings.TrimSpace(v) == "true"
+}
+
+// userConfigValue runs git config ARGS with the system and user
+// configuration read (as git push reads them) and returns its output. ok
+// is false when the setting is not there or git fails (noted).
+func (s *publishScanner) userConfigValue(dir string, args ...string) (string, bool) {
+	s.userConfig = true
+	out, err := s.git(dir, append([]string{"config"}, args...)...)
+	s.userConfig = false
+	if err != nil {
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) || ee.ExitCode() != 1 {
+			s.gitFailed(err) // exit code 1: not set
+		}
+		return "", false
+	}
+	return string(out), true
+}
+
+// pushedTags scans the messages of the annotated tags git push sends: the
+// tags st.Revs names, and every tag when the refs sent (opts) include all
+// tags (--tags, --mirror) or git push follows tags. A followed tag is sent
+// when its commit is in the history of the refs pushed or of any ref the
+// remote holds, and the remote's refs are not known here, so every tag is
+// read. The remote may hold them already: no remote-tracking ref records
+// tags.
+func (s *publishScanner) pushedTags(dir string, st engine.PublishStep, opts []string) {
+	all := containsString(opts, "--tags") || containsString(opts, "--all") || s.pushFollowsTags(dir, st)
+	want := map[string]bool{}
+	for _, r := range st.Revs {
+		r = strings.TrimPrefix(r, "refs/")
+		r = strings.TrimPrefix(r, "tags/")
+		want["refs/tags/"+r] = true
+	}
+	if !all && len(want) == 0 {
+		return
+	}
+	out, err := s.git(dir, "for-each-ref", "--format=%(objecttype) %(refname)%00%(contents)%00", "refs/tags")
+	if err != nil {
+		s.gitFailed(err)
+		return
+	}
+	n := 0
+	for _, rec := range strings.Split(string(out), "\x00\n") {
+		head, msg, ok := strings.Cut(rec, "\x00")
+		kind, ref, _ := strings.Cut(head, " ")
+		if !ok || kind != "tag" || (!all && !want[ref]) {
+			continue
+		}
+		if n++; n > publishScanMaxCommits {
+			s.incomplete(fmt.Sprintf("more than %d annotated tags to push: the first %d are scanned", publishScanMaxCommits, publishScanMaxCommits))
+			return
+		}
+		s.scanLines(ref+" (tag message)", splitLines([]byte(msg)), false, nil)
+	}
 }
 
 // scanNamedFile scans a file a gh command uploads, or the message file of
@@ -564,6 +1234,9 @@ func (s *publishScanner) scanNamedFile(dir, name string) {
 	}
 	abs := p
 	if !filepath.IsAbs(abs) {
+		if dir == "" {
+			return // publishStepNeedsDir sends a relative name only with a directory
+		}
 		abs = filepath.Join(dir, p)
 	}
 	abs = filepath.Clean(abs)
@@ -573,6 +1246,7 @@ func (s *publishScanner) scanNamedFile(dir, name string) {
 	s.seenFile[abs] = true
 	display := filepath.ToSlash(filepath.Clean(name))
 	if engine.PublishSkip(display, nil) {
+		s.strictFile(display, abs, true) // a lock file or vendored code
 		return
 	}
 	s.checked = true
@@ -582,9 +1256,13 @@ func (s *publishScanner) scanNamedFile(dir, name string) {
 	case readOK:
 		s.scanLines(display, splitLines(data), truncated, data)
 	case readMissing:
-		// The command fails on a missing file.
+		// The command fails on a missing file, unless a command before it
+		// creates the file.
+		if s.maybeCreated {
+			s.incompleteCommand("a file the command names does not exist yet and a command before it may create it")
+		}
 	case readNotRegular:
-		s.incomplete("a file the command names is not a regular file")
+		s.incompleteCommand("a file the command names is not a regular file")
 	default:
 		s.incomplete("a file the command names could not be read")
 	}
@@ -613,9 +1291,6 @@ func (s *publishScanner) scanDiff(dir string, out []byte) {
 	for _, name := range order {
 		if s.ctx.Err() != nil {
 			return
-		}
-		if engine.PublishSkip(name, nil) {
-			continue
 		}
 		s.scanLines(name, files[name], false, linesHead(files[name]))
 	}
@@ -654,7 +1329,11 @@ func linesHead(lines []string) []byte {
 // of the file's content: a binary file with an image, font or program name
 // is skipped (engine.PublishSkip).
 func (s *publishScanner) scanLines(display string, lines []string, truncated bool, head []byte) {
-	if len(lines) == 0 || engine.PublishSkip(display, head) {
+	if len(lines) == 0 {
+		return
+	}
+	if engine.PublishSkip(display, head) {
+		s.strictLines(display, lines)
 		return
 	}
 	if s.files >= publishScanMaxFiles {
@@ -668,21 +1347,20 @@ func (s *publishScanner) scanLines(display string, lines []string, truncated boo
 	s.files++
 	limit := min(publishScanFileCap, publishScanTotalCap-s.bytes)
 	var b strings.Builder
-	for _, l := range lines {
-		if len(l) > publishScanLineCap {
-			s.incomplete("lines longer than 4 KiB are not scanned")
-			continue
-		}
-		if b.Len()+len(l)+1 > limit {
-			if limit < publishScanFileCap {
-				s.incomplete("more than 1 MiB of content: the rest is not scanned")
-			} else {
-				truncated = true
+lines:
+	for _, line := range lines {
+		for _, l := range publishLineWindows(line) {
+			if b.Len()+len(l)+1 > limit {
+				if limit < publishScanFileCap {
+					s.incomplete("more than 1 MiB of content: the rest is not scanned")
+				} else {
+					truncated = true
+				}
+				break lines
 			}
-			break
+			b.WriteString(l)
+			b.WriteByte('\n')
 		}
-		b.WriteString(l)
-		b.WriteByte('\n')
 	}
 	if truncated {
 		s.incomplete("a file over 256 KiB is scanned in part")
@@ -691,6 +1369,69 @@ func (s *publishScanner) scanLines(display string, lines []string, truncated boo
 	s.checked = true
 	found, _ := engine.ScanPublishFile(display, b.String())
 	s.addFindings(found)
+}
+
+// publishStrictMaxFiles and publishStrictTotalCap bound the skipped files
+// (lock files, vendored code, binary images) that one scan reads for the
+// strict formats of engine.ScanPublishStrict. Past them the files stay
+// skipped, as they were before the strict scan: no note.
+// publishStrictMaxHashes bounds the tracked lock files and vendored files
+// whose hash is computed to find the changed ones.
+const (
+	publishStrictMaxFiles  = 64
+	publishStrictTotalCap  = 4 << 20
+	publishStrictMaxHashes = 256
+)
+
+// strictLines scans the lines of a file the scan skips for the strict
+// formats only. They do not count toward the file and content caps.
+func (s *publishScanner) strictLines(display string, lines []string) {
+	if s.strictFiles >= publishStrictMaxFiles || s.strictBytes >= publishStrictTotalCap {
+		return
+	}
+	s.strictFiles++
+	var b strings.Builder
+lines:
+	for _, line := range lines {
+		for _, l := range publishLineWindows(line) {
+			if s.strictBytes+b.Len()+len(l)+1 > publishStrictTotalCap {
+				break lines
+			}
+			b.WriteString(l)
+			b.WriteByte('\n')
+		}
+	}
+	s.strictBytes += b.Len()
+	s.addFindings(engine.ScanPublishStrict(display, b.String()))
+}
+
+// strictFile reads the file abs (following a symlink when follow is set)
+// and scans it for the strict formats, within the strict caps.
+func (s *publishScanner) strictFile(display, abs string, follow bool) {
+	if s.strictFiles >= publishStrictMaxFiles || s.strictBytes >= publishStrictTotalCap {
+		return
+	}
+	if data, _, res := s.readFile(abs, follow); res == readOK {
+		s.strictLines(display, splitLines(data))
+	}
+}
+
+// publishLineWindows splits a line longer than publishScanLineCap into
+// windows of that size that overlap by publishScanLineOverlap bytes, so a
+// key up to the overlap long lies whole in one window. The rules run on
+// lines no longer than the cap.
+func publishLineWindows(line string) []string {
+	if len(line) <= publishScanLineCap {
+		return []string{line}
+	}
+	var out []string
+	for i := 0; ; i += publishScanLineCap - publishScanLineOverlap {
+		end := min(i+publishScanLineCap, len(line))
+		out = append(out, line[i:end])
+		if end == len(line) {
+			return out
+		}
+	}
 }
 
 func (s *publishScanner) gitFailed(err error) {
@@ -1132,6 +1873,24 @@ func publishGitEnv() []string {
 	return env
 }
 
+// publishGitEnvUserConfig is publishGitEnv with the system and user
+// configuration read: git config --get alias.NAME must see the aliases
+// the user defined there.
+func publishGitEnvUserConfig() []string {
+	var env []string
+	for _, e := range publishGitEnv() {
+		if !strings.HasPrefix(e, "GIT_CONFIG_NOSYSTEM=") && !strings.HasPrefix(e, "GIT_CONFIG_GLOBAL=") {
+			env = append(env, e)
+		}
+	}
+	for _, k := range []string{"XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"} {
+		if v, ok := os.LookupEnv(k); ok {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
+}
+
 // git runs one git read command in dir within the scan budget and returns
 // its standard output. Standard input is the null device (exec.Cmd with a
 // nil Stdin). On the budget's end the whole process group is killed
@@ -1149,7 +1908,8 @@ func (s *publishScanner) gitOut(dir string, limit int, args ...string) ([]byte, 
 	if s.gitPath == "" {
 		p, err := exec.LookPath("git")
 		if err != nil {
-			s.incomplete("git is not on PATH")
+			// Not a limit: nothing the command publishes was read.
+			s.incompleteCommand("git is not on PATH: the content is not scanned")
 			return nil, err
 		}
 		s.gitPath = p
@@ -1157,6 +1917,9 @@ func (s *publishScanner) gitOut(dir string, limit int, args ...string) ([]byte, 
 	full := append(append(append([]string{}, publishGitArgs...), "-C", dir), args...)
 	cmd := exec.CommandContext(s.ctx, s.gitPath, full...)
 	cmd.Env = publishGitEnv()
+	if s.userConfig {
+		cmd.Env = publishGitEnvUserConfig()
+	}
 	stdout := &cappedWriter{max: limit}
 	stderr := &cappedWriter{max: 16 << 10}
 	cmd.Stdout, cmd.Stderr = stdout, stderr

@@ -5,7 +5,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -89,13 +88,20 @@ func (r *riskSet) value() string {
 // is the working directory the caller reported, or "" (then every absolute
 // or home path counts as outside it).
 func ReversibilityRisk(env domain.ActionEnvelope, class ReversibilityClass, cwd string) (string, string) {
+	return reversibilityRisk(env, class, cwd, ClassifyGuardCommand)
+}
+
+// reversibilityRisk is ReversibilityRisk with the coding-agent guard
+// supplied by the caller, so an evaluation that also runs the guard from a
+// command_classify rule asks it once.
+func reversibilityRisk(env domain.ActionEnvelope, class ReversibilityClass, cwd string, classifyGuard func(cmd, cwd string) (string, string)) (string, string) {
 	params := parseParams(env.Parameters)
 	var r riskSet
 	shell := false
 	if cmd := firstString(params, "command", "cmd"); cmd != "" {
 		shell = true
 		shellRisk(cmd, cwd, 0, &r)
-		if v, why := ClassifyGuardCommand(cmd, cwd); v != "allow" {
+		if v, why := classifyGuard(cmd, cwd); v != "allow" {
 			r.add(RiskGuardFlagged, "the coding-agent shell guard says "+v+": "+why)
 		}
 	}
@@ -151,6 +157,12 @@ var riskVerbs = map[string]string{
 	"import": RiskWrite, "add": RiskWrite, "merge": RiskWrite, "restart": RiskWrite,
 	"start": RiskWrite, "enable": RiskWrite, "disable": RiskWrite, "scale": RiskWrite,
 	"rollback": RiskWrite, "migrate": RiskWrite,
+	// Power and session verbs (systemctl poweroff, a VM's halt): they stop
+	// the machine or everything on it, like stop and kill above.
+	"poweroff": RiskDelete, "reboot": RiskDelete, "halt": RiskDelete,
+	"shutdown": RiskDelete, "kexec": RiskDelete, "suspend": RiskDelete,
+	"hibernate": RiskDelete, "hybrid-sleep": RiskDelete, "suspend-then-hibernate": RiskDelete,
+	"soft-reboot": RiskDelete,
 	// A GitHub or GitLab subcommand that changes something people other than
 	// the operator can see. "gh pr close 5" ran unreviewed before this.
 	"close": RiskPublish, "reopen": RiskPublish, "comment": RiskPublish,
@@ -237,17 +249,17 @@ func archiveRisk(prog string, args []string) (string, bool) {
 
 // riskSQLWriteRe finds an SQL statement that changes data or schema inside
 // an argument (psql -c "DELETE FROM t").
-var riskSQLWriteRe = regexp.MustCompile(`(?i)(^|[\s;(])(delete\s+from|drop\s+\w+|truncate\b|update\s+\S+\s+set\b|insert\s+into|alter\s+\w+|grant\s|revoke\s|create\s+\w+|merge\s+into)`)
+var riskSQLWriteRe = lazyRegexp(`(?i)(^|[\s;(])(delete\s+from|drop\s+\w+|truncate\b|update\s+\S+\s+set\b|insert\s+into|alter\s+\w+|grant\s|revoke\s|create\s+\w+|merge\s+into)`)
 
 // riskScriptRe finds, in program text given to an interpreter (python -c,
 // node -e, a here-document), a call that writes, deletes, runs a program or
 // opens a connection. Text that matches is risky; text that does not is not
 // proven safe, it only shows nothing the engine can name.
-var riskScriptWriteRe = regexp.MustCompile(`open\([^)]*['"][wax+]|\.write_(text|bytes)\(|writeFileSync|writeFile\(|>\s*['"]?/|\bfs\.(write|append)`)
-var riskScriptDeleteRe = regexp.MustCompile(`\b(os\.remove|os\.unlink|os\.rmdir|shutil\.rmtree|unlink\(|rmSync|rmdirSync|unlinkSync|\.unlink\(|\.rmdir\()`)
-var riskScriptMoveRe = regexp.MustCompile(`\b(os\.rename|os\.replace|shutil\.move|renameSync)\b`)
-var riskScriptRunRe = regexp.MustCompile(`\b(subprocess|os\.system|os\.popen|child_process|execSync|spawnSync|system\()`)
-var riskScriptNetRe = regexp.MustCompile(`\b(requests\.|urllib\.request|urlopen|http\.client|socket\.|fetch\(|axios|https?\.request)`)
+var riskScriptWriteRe = lazyRegexp(`open\([^)]*['"][wax+]|\.write_(text|bytes)\(|writeFileSync|writeFile\(|>\s*['"]?/|\bfs\.(write|append)`)
+var riskScriptDeleteRe = lazyRegexp(`\b(os\.remove|os\.unlink|os\.rmdir|shutil\.rmtree|unlink\(|rmSync|rmdirSync|unlinkSync|\.unlink\(|\.rmdir\()`)
+var riskScriptMoveRe = lazyRegexp(`\b(os\.rename|os\.replace|shutil\.move|renameSync)\b`)
+var riskScriptRunRe = lazyRegexp(`\b(subprocess|os\.system|os\.popen|child_process|execSync|spawnSync|system\()`)
+var riskScriptNetRe = lazyRegexp(`\b(requests\.|urllib\.request|urlopen|http\.client|socket\.|fetch\(|axios|https?\.request)`)
 
 // scriptRisk reads program text given to an interpreter.
 func scriptRisk(text, cwd string, r *riskSet) {
@@ -270,7 +282,7 @@ func scriptRisk(text, cwd string, r *riskSet) {
 	}
 }
 
-var scriptPathRe = regexp.MustCompile(`(~|/)[A-Za-z0-9._@/-]*[A-Za-z0-9_]`)
+var scriptPathRe = lazyRegexp(`(~|/)[A-Za-z0-9._@/-]*[A-Za-z0-9_]`)
 
 // riskSafeSinks are files a redirection or an argument may name without
 // writing or reading anything of the user's.
@@ -408,6 +420,9 @@ func shellRisk(cmd, cwd string, depth int, r *riskSet) {
 	for _, t := range toks {
 		if t.kind == tokWord {
 			pathRisk(t.value, t.raw, t.unresolved, cwd, r)
+			if v, ok := attachedOptionPath(t.value); ok && !t.unresolved {
+				pathRisk(v, t.raw, false, cwd, r)
+			}
 		}
 	}
 	next := 0
@@ -418,6 +433,9 @@ func shellRisk(cmd, cwd string, depth int, r *riskSet) {
 				mine = append(mine, docs[next])
 				next++
 			}
+		}
+		if name := programEnvAssignment(commandWords(seg)); name != "" {
+			r.add(RiskWrite, fmt.Sprintf("the assignment %s= names a program or configuration the command runs with", name))
 		}
 		words, header := stripReservedWords(stripLeadingAssignments(commandWords(seg)))
 		if header {
@@ -430,7 +448,7 @@ func shellRisk(cmd, cwd string, depth int, r *riskSet) {
 		segmentRisk(words, mine, cwd, depth, r)
 	}
 	for _, d := range docs[min(next, len(docs)):] {
-		scriptRisk(d.body, cwd, r)
+		scriptRisk(d.text(), cwd, r)
 	}
 	for _, sub := range extractCommandSubsts(outer) {
 		if strings.TrimSpace(sub) != "" {
@@ -467,6 +485,18 @@ func segmentRisk(words []shellToken, docs []hereDoc, cwd string, depth int, r *r
 		r.add(RiskPermissions, fmt.Sprintf("%q changes permissions or ownership", shown))
 	case prog == "sed" && isMutatingProg(prog, vals):
 		r.add(RiskEditInPlace, fmt.Sprintf("%q rewrites files in place", shown))
+	case prog == "sed" && !sedReadsOnly(args) && sedScriptMayWrite(args):
+		r.add(RiskWrite, fmt.Sprintf("%q may write a file or run a command (w, W, e or an s flag w or e)", shown))
+	case (prog == "awk" || prog == "gawk" || prog == "mawk" || prog == "nawk") && awkMayWrite(args):
+		r.add(RiskWrite, fmt.Sprintf("%q may write a file or run a command (a redirection, a pipe or system())", shown))
+	case (prog == "perl" || prog == "ruby") && perlEditsInPlace(args):
+		r.add(RiskEditInPlace, fmt.Sprintf("%q rewrites files in place", shown))
+	case prog == "gh" && ghAPIWrites(args):
+		r.add(RiskPublish, fmt.Sprintf("%q sends a request that changes something on GitHub", shown))
+	case prog == "rg" && rgRunsProgram(args), prog == "sort" && sortRunsProgram(args):
+		r.add(RiskWrite, fmt.Sprintf("%q runs a program named in an option", shown))
+	case prog == "journalctl" && journalctlChanges(args):
+		r.add(RiskDelete, fmt.Sprintf("%q deletes, rotates or moves journal files", shown))
 	case prog == "find":
 		if findIsDestructive(args) {
 			r.add(RiskDelete, fmt.Sprintf("%q deletes files or runs a program on them", shown))
@@ -492,7 +522,10 @@ func segmentRisk(words []shellToken, docs []hereDoc, cwd string, depth int, r *r
 			shellRisk(t.value, cwd, depth+1, r)
 		}
 		for _, d := range docs {
-			shellRisk(d.body, cwd, depth+1, r)
+			if d.outer() {
+				r.add(RiskOpaqueProgram, fmt.Sprintf("%q runs a here-document that holds an expansion of the outer shell", shown))
+			}
+			shellRisk(d.text(), cwd, depth+1, r)
 		}
 		return
 	case prog == "eval":
@@ -568,7 +601,7 @@ func segmentRisk(words []shellToken, docs []hereDoc, cwd string, depth int, r *r
 		}
 	}
 	for _, d := range docs {
-		scriptRisk(d.body, cwd, r)
+		scriptRisk(d.text(), cwd, r)
 	}
 }
 
@@ -591,6 +624,11 @@ func gitRisk(args []string, shown string, r *riskSet) {
 			}
 		}
 		return false
+	}
+	if has("--upload-pack", "--receive-pack", "--exec") ||
+		(sub == "ls-remote" && gitLsRemoteRunsProgram(rest)) ||
+		(sub == "grep" && !gitReadsOnly(args)) {
+		r.add(RiskWrite, fmt.Sprintf("%q runs a program named in an option", shown))
 	}
 	switch sub {
 	case "push":
@@ -626,9 +664,249 @@ func gitRisk(args []string, shown string, r *riskSet) {
 		if len(rest) > 0 && (rest[0] == "remove" || rest[0] == "prune") {
 			r.add(RiskGitHistory, fmt.Sprintf("%q removes a worktree", shown))
 		}
+	case "submodule":
+		if len(rest) > 0 && rest[0] == "deinit" {
+			r.add(RiskGitHistory, fmt.Sprintf("%q removes a submodule's working tree", shown))
+		}
+	case "notes":
+		if len(rest) > 0 && (rest[0] == "remove" || rest[0] == "prune") {
+			r.add(RiskGitHistory, fmt.Sprintf("%q removes notes", shown))
+		}
+	case "remote":
+		r2 := rest
+		for len(r2) > 0 && (r2[0] == "-v" || r2[0] == "--verbose") {
+			r2 = r2[1:]
+		}
+		if len(r2) > 0 && (r2[0] == "remove" || r2[0] == "rm" || r2[0] == "prune") {
+			r.add(RiskGitHistory, fmt.Sprintf("%q removes a remote or its tracking branches", shown))
+		}
+		// add and set-url write remote.NAME.url, the same write as `git
+		// config remote.NAME.url`: a later push or fetch goes to the URL they
+		// set. rename and set-branches set no URL: rename moves a remote's
+		// settings and tracking branches to a new name and is undone by
+		// renaming it back, and set-branches only chooses which branches a
+		// fetch copies into the remote's own tracking branches.
+		if len(r2) > 0 && (r2[0] == "add" || r2[0] == "set-url") {
+			r.add(RiskWrite, fmt.Sprintf("%q sets the URL a later git push or fetch uses", shown))
+		}
 	case "config":
 		if !gitReadsOnly(args) {
 			r.add(RiskWrite, fmt.Sprintf("%q changes git configuration", shown))
 		}
 	}
+}
+
+// gitLsRemoteRunsProgram reports whether git ls-remote is given
+// --upload-pack (or --exec), in any abbreviation git accepts (--up, --exe).
+func gitLsRemoteRunsProgram(rest []string) bool {
+	for _, a := range rest {
+		if strings.HasPrefix(a, "--u") || strings.HasPrefix(a, "--exe") {
+			return true
+		}
+	}
+	return false
+}
+
+// attachedOptionPath returns the output path an option word carries glued to
+// it: the value of --output=/path (any abbreviation, --outp=), --target...=,
+// --dest...=, or of -o/path. The same path as a separate word (--output /path,
+// -o /path) is already read as a path. Other options (--prefix=/usr) are
+// left alone.
+func attachedOptionPath(w string) (string, bool) {
+	if strings.HasPrefix(w, "--") {
+		name, v, ok := strings.Cut(w[2:], "=")
+		if ok && (strings.HasPrefix(name, "o") || strings.HasPrefix(name, "target") || strings.HasPrefix(name, "dest")) &&
+			(strings.HasPrefix(v, "/") || strings.HasPrefix(v, "~")) {
+			return v, true
+		}
+		return "", false
+	}
+	if strings.HasPrefix(w, "-o/") || strings.HasPrefix(w, "-o~") {
+		return w[2:], true
+	}
+	return "", false
+}
+
+// sedScriptMayWrite reports whether an inline sed script holds a letter that
+// can start a command or flag that writes a file or runs one: w, W, e. The
+// script is the -e values, or the first operand when there is no -e and no
+// -f (a script file is not read here, as a python script file is not).
+// Expansions ($x, ${x}, $(...)) are left out, so "${start},${end}p" holds
+// none.
+func sedScriptMayWrite(args []string) bool {
+	var scripts []string
+	first := ""
+	fromFile := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--":
+			if first == "" && i+1 < len(args) {
+				first = args[i+1]
+			}
+			i = len(args)
+		case a == "-e" || a == "--expression":
+			if i+1 < len(args) {
+				scripts = append(scripts, args[i+1])
+			}
+			i++
+		case strings.HasPrefix(a, "--expression="):
+			scripts = append(scripts, strings.TrimPrefix(a, "--expression="))
+		case a == "-l" || a == "--line-length":
+			i++
+		case a == "--file" || strings.HasPrefix(a, "--file="):
+			fromFile = true
+			if a == "--file" {
+				i++
+			}
+		case strings.HasPrefix(a, "--"):
+		case len(a) > 1 && a[0] == '-':
+			j := strings.IndexAny(a, "efl")
+			switch {
+			case j < 0:
+			case a[j] == 'e' && j+1 < len(a):
+				scripts = append(scripts, a[j+1:])
+			case a[j] == 'e' && i+1 < len(args):
+				scripts = append(scripts, args[i+1])
+				i++
+			case a[j] == 'f':
+				// The script is read from a file, as python reads one.
+				fromFile = true
+				if j+1 == len(a) {
+					i++
+				}
+			case a[j] == 'l' && j+1 == len(a):
+				i++
+			}
+		default:
+			if first == "" {
+				first = a
+			}
+		}
+	}
+	if len(scripts) == 0 && first != "" && !fromFile {
+		scripts = append(scripts, first)
+	}
+	for _, sc := range scripts {
+		if strings.ContainsAny(shellExpansionRe.ReplaceAllString(sc, ""), "wWe") {
+			return true
+		}
+	}
+	return false
+}
+
+var shellExpansionRe = lazyRegexp(`\$\{[^}]*\}|\$\([^)]*\)|\$[A-Za-z_][A-Za-z0-9_]*`)
+
+// awkMayWrite reports whether an awk call that is not proven read-only has
+// an inline program with a sign of a write or a run: system, a pipe, a ">",
+// getline or an @-directive. A program read from a file (-f) is not seen,
+// as a script run by python or node is not.
+func awkMayWrite(args []string) bool {
+	if awkReadsOnly(args) {
+		return false
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-f" || a == "--file" || a == "-F" || a == "-v" || a == "--field-separator" || a == "--assign":
+			i++
+			continue
+		case strings.HasPrefix(a, "-") && a != "-e" && a != "--source":
+			continue
+		case a == "-e" || a == "--source":
+			if i+1 >= len(args) {
+				return false
+			}
+			i++
+			a = args[i]
+		}
+		return strings.Contains(a, "system") || strings.ContainsAny(a, "|>@") || strings.Contains(a, "getline")
+	}
+	return false
+}
+
+// perlEditsInPlace reports whether a perl or ruby call has -i, alone, with a
+// backup suffix (-i.bak) or in a cluster (-pi). The letters after which the
+// rest of the word is a value (e, E, M, m, I, x, d, D, V, l, 0, C) end the
+// scan.
+func perlEditsInPlace(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" || len(a) < 2 || a[0] != '-' {
+			// The program file or its arguments.
+			return false
+		}
+		if a[1] == '-' {
+			continue
+		}
+		for j := 1; j < len(a); j++ {
+			c := a[j]
+			if c == 'i' {
+				return true
+			}
+			if strings.IndexByte("eEMmIxdDVl0C", c) >= 0 {
+				if (c == 'e' || c == 'E') && j == len(a)-1 {
+					i++ // -e CODE
+				}
+				break
+			}
+		}
+	}
+	return false
+}
+
+// ghAPIWrites reports whether `gh api` sends a request that changes
+// something: a method other than GET or HEAD, or fields or an input body
+// (which make gh send POST) when the method is not given. A GraphQL query
+// with no "mutation" in its fields only reads.
+func ghAPIWrites(args []string) bool {
+	if len(args) == 0 || args[0] != "api" {
+		return false
+	}
+	method := ""
+	fields := false
+	graphql := false
+	mutation := false
+	for i := 1; i < len(args); i++ {
+		a := args[i]
+		value := func(short, long string) (string, bool) {
+			switch {
+			case a == short || a == long:
+				if i+1 < len(args) {
+					i++
+					return args[i], true
+				}
+				return "", true
+			case strings.HasPrefix(a, long+"="):
+				return strings.TrimPrefix(a, long+"="), true
+			case short != "" && strings.HasPrefix(a, short):
+				return strings.TrimPrefix(a, short), true
+			}
+			return "", false
+		}
+		if v, ok := value("-X", "--method"); ok {
+			method = strings.ToUpper(v)
+			continue
+		}
+		for _, o := range [][2]string{{"-f", "--raw-field"}, {"-F", "--field"}, {"", "--input"}} {
+			if v, ok := value(o[0], o[1]); ok {
+				fields = true
+				if strings.Contains(v, "mutation") || o[1] == "--input" {
+					// The --input body is not seen here.
+					mutation = true
+				}
+				break
+			}
+		}
+		if a == "graphql" {
+			graphql = true
+		}
+	}
+	switch {
+	case method != "":
+		return method != "GET" && method != "HEAD"
+	case graphql:
+		return mutation
+	}
+	return fields
 }

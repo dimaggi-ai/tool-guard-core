@@ -32,7 +32,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -461,7 +460,7 @@ func (p *netPattern) anyPart(b *netBudget, set []int32) []int32 {
 // directory of a process when top is false), can name a directory of a
 // process: any name, then cwd, root, exe, fd or map_files.
 func (p *netPattern) procMagic(b *netBudget, set []int32, top bool) bool {
-	after := p.step(p.anyPart(b, set), '/', true)
+	after := p.skipEmptyParts(b, p.step(p.anyPart(b, p.skipEmptyParts(b, set)), '/', true))
 	if len(after) == 0 {
 		return false
 	}
@@ -476,6 +475,56 @@ func (p *netPattern) procMagic(b *netBudget, set []int32, top bool) bool {
 		}
 	}
 	return false
+}
+
+// devFdMagic reports whether the pattern, read from /dev, can name a
+// descriptor link or a name under one: fd/N, a name under stdin, stdout or
+// stderr, and stdin, stdout or stderr themselves unless the command leaves
+// that descriptor where it came from (stdFd), as a system with /dev reads
+// them.
+func (p *netPattern) devFdMagic(b *netBudget, fs *netFS, set []int32) bool {
+	set = p.skipEmptyParts(b, set)
+	if fd := p.step(p.steps(b, set, "fd"), '/', false); len(fd) > 0 && len(p.anyPart(b, p.skipEmptyParts(b, fd))) > 0 {
+		return true
+	}
+	for _, name := range []string{"stdin", "stdout", "stderr"} {
+		e := p.steps(b, set, name)
+		if len(e) > 0 && (len(p.step(e, '/', false)) > 0 || p.accepts(e) && !fs.stdFd("/dev/"+name)) {
+			return true
+		}
+	}
+	return false
+}
+
+// skipEmptyParts returns the set with the positions after any number of
+// empty and "." parts added ("/proc//self", "/proc/./self"). The system
+// reads them as nothing. Where /proc can be listed the walk steps over them
+// itself; procMagic reads /proc also on a system that has none (macOS), and
+// there only this text reading sees them.
+func (p *netPattern) skipEmptyParts(b *netBudget, set []int32) []int32 {
+	seen := map[int32]bool{}
+	out := append([]int32(nil), set...)
+	for _, x := range set {
+		seen[x] = true
+	}
+	for cur := set; len(cur) > 0; {
+		if !b.charge(len(cur) + 1) {
+			break
+		}
+		var nxt []int32
+		for _, s := range [][]int32{p.step(cur, '/', false), p.step(p.steps(b, cur, "."), '/', false)} {
+			for _, y := range s {
+				if !seen[y] {
+					seen[y] = true
+					out = append(out, y)
+					nxt = append(nxt, y)
+				}
+			}
+		}
+		cur = nxt
+	}
+	slices.Sort(out)
+	return out
 }
 
 // roamsTree reports whether the pattern, read from a directory, names
@@ -505,7 +554,16 @@ func (p *netPattern) hasName() bool {
 // literal returns the text of a pattern that is one fixed word with one
 // start and one end.
 func (p *netPattern) literal() (string, bool) {
-	if len(p.starts) != 1 || p.fold {
+	if p.fold {
+		return "", false
+	}
+	return p.literalText()
+}
+
+// literalText returns the one text the pattern reads, with letter case as
+// written, whether or not the pattern also reads it in another case.
+func (p *netPattern) literalText() (string, bool) {
+	if len(p.starts) != 1 {
 		return "", false
 	}
 	var sb strings.Builder
@@ -899,8 +957,8 @@ func parseBraces(b *netBudget, ms []mchar, i int, inGroup bool) ([][]bitem, int)
 	return append(alts, cur), i
 }
 
-var braceIntSeqRe = regexp.MustCompile(`^([-+]?[0-9]+)\.\.([-+]?[0-9]+)(\.\.([-+]?[0-9]+))?$`)
-var braceCharSeqRe = regexp.MustCompile(`^([A-Za-z])\.\.([A-Za-z])(\.\.([-+]?[0-9]+))?$`)
+var braceIntSeqRe = lazyRegexp(`^([-+]?[0-9]+)\.\.([-+]?[0-9]+)(\.\.([-+]?[0-9]+))?$`)
+var braceCharSeqRe = lazyRegexp(`^([A-Za-z])\.\.([A-Za-z])(\.\.([-+]?[0-9]+))?$`)
 
 // braceSeqItems returns the words of a sequence body, or ok false. A
 // sequence of more than netMaxList+1 words returns a nil list with ok.
@@ -1474,7 +1532,7 @@ func isNetMeta(c byte) bool { return strings.IndexByte("{},*?[]", c) >= 0 }
 
 // netJoinRe matches a backslash, the quotes after it and a newline (or the
 // \n escape of $'...'): a line continuation once the quotes are read.
-var netJoinRe = regexp.MustCompile(`\\(?:['"]|\$')*(?:\n|\\n)`)
+var netJoinRe = lazyRegexp(`\\(?:['"]|\$')*(?:\n|\\n)`)
 
 // sigmaText deletes every backslash-newline pair, then every quote and
 // backslash.
@@ -1874,7 +1932,7 @@ func readingChars(s, home string) (ms []mchar, magic bool) {
 }
 
 // assignPrefixRe matches a word that starts with NAME=.
-var assignPrefixRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+var assignPrefixRe = lazyRegexp(`^[A-Za-z_][A-Za-z0-9_]*=`)
 
 // levelOneChars reads one shell word with its quotes: quoted characters
 // are literal, unquoted { } , * ? [ ] are meta, expansions are dyn and
@@ -2092,6 +2150,9 @@ type netFS struct {
 	b    *netBudget
 	ent  map[string]netEntry
 	dirs map[string]*netDir
+	// stdFree: the command leaves standard descriptor N where it came
+	// from (netStdFdsFree).
+	stdFree [3]bool
 }
 
 // netRemoteMounts holds the mount points of FUSE and network file systems.
@@ -2263,12 +2324,7 @@ func (f *netFS) readDir(p string) *netDir {
 		}
 		return d
 	}
-	fh, err := sysOpen(osp)
-	if err != nil {
-		return d
-	}
-	entries, err := fh.ReadDir(-1)
-	fh.Close()
+	entries, err := sysListDir(osp)
 	if err != nil && len(entries) == 0 {
 		return d
 	}
@@ -2318,12 +2374,82 @@ func (f *netFS) readDir(p string) *netDir {
 // opens it: the directories and open files of a process.
 // netProcRe matches a path under a directory of a process, whether that
 // process is there or not.
-var netProcRe = regexp.MustCompile(`^/proc/[^/]+/(task/[^/]+/)?(cwd|root|exe|fd|map_files)(/|$)`)
+var netProcRe = lazyRegexp(`^/proc/[^/]+/(task/[^/]+/)?(cwd|root|exe|fd|map_files)(/|$)`)
+
+// netDevFdRe matches a path under the descriptor links of /dev: /dev/fd/N,
+// /dev/stdin, /dev/stdout, /dev/stderr and names under them. On Windows
+// Git Bash shows them as on a POSIX system, but the system has no /dev
+// to look into, so the path is read as text.
+var netDevFdRe = lazyRegexp(`^/dev/(fd/[^/]|(stdin|stdout|stderr)(/|$))`)
 
 // netProcTaskRe matches the task directory of a process.
-var netProcTaskRe = regexp.MustCompile(`^/proc/[^/]+/task$`)
+var netProcTaskRe = lazyRegexp(`^/proc/[^/]+/task$`)
 
-var netMagicRe = regexp.MustCompile(`^/proc/[^/]+/(task/[^/]+/)?(cwd|root|exe|fd/[^/]+|map_files/[^/]+)$|^/dev/fd/[^/]+$|^/dev/(stdin|stdout|stderr)$`)
+// netStdFdRe matches the standard input, output and error of the process
+// that opens the path: /dev/stdin, /dev/fd/0, /proc/self/fd/0 and the same
+// for 1 and 2. Opening one opens again the file the descriptor is open on.
+// When the command line redirects none of them, that is a pipe, the
+// terminal, or what the agent's shell gave the command, never a file the
+// command names (netStdFdsFree). The other descriptors stay unknown (exec
+// 3< key; cat /dev/fd/3).
+var netStdFdRe = lazyRegexp(`^/dev/(stdin|stdout|stderr)$|^/dev/fd/[012]$|^/proc/(self|thread-self)/fd/[012]$`)
+
+// netStdFdRedirRe matches, for each standard descriptor, a redirection
+// that can open it on a file: < (not << or <(...)), <>, <&, 0> for 0; >
+// with no other number, >>, >|, >&, &> for 1; 2>, 2<, >&, &> for 2. It
+// reads the raw text: one in quotes counts too.
+var netStdFdRedirRe = [3]*lazyRegexpType{
+	lazyRegexp(`(^|[^<])0?<([^<(]|$)|0>`),
+	lazyRegexp(`(^|[^0-9<>&])>|1>|&>|>&`),
+	lazyRegexp(`2>|2<|&>|>&`),
+}
+
+// netExecEvalRe matches exec, which can open a standard descriptor for the
+// rest of the line, and eval, which can build a redirection from a value.
+var netExecEvalRe = lazyRegexp(`(^|[^A-Za-z0-9_.-])(exec|eval)([^A-Za-z0-9_.-]|$)`)
+
+// netStdFdsFree reports, for each standard descriptor, whether the command
+// leaves it where it came from: no redirection in its text or in a decoded
+// reading of it can name the descriptor, and it has no exec or eval.
+// `tee /dev/stdin < key` writes key, and `cp f /dev/stderr/x 2< dir`
+// writes into dir, so a redirected descriptor stays unknown.
+func netStdFdsFree(cmd string) [3]bool {
+	free := [3]bool{true, true, true}
+	for _, t := range append([]string{cmd}, decodedTexts(cmd)...) {
+		if netExecEvalRe.MatchString(t) {
+			return [3]bool{}
+		}
+		for n, re := range netStdFdRedirRe {
+			if re.MatchString(t) {
+				free[n] = false
+			}
+		}
+	}
+	return free
+}
+
+// stdFd reports whether p names a standard descriptor the command leaves
+// where it came from.
+func (f *netFS) stdFd(p string) bool {
+	// Each path the check enters comes here: the prefix test spares the
+	// regular expression for the paths that cannot match it.
+	if !strings.HasPrefix(p, "/dev/") && !strings.HasPrefix(p, "/proc/") {
+		return false
+	}
+	if !netStdFdRe.MatchString(p) {
+		return false
+	}
+	n := 0
+	switch {
+	case strings.HasSuffix(p, "stdout") || strings.HasSuffix(p, "1"):
+		n = 1
+	case strings.HasSuffix(p, "stderr") || strings.HasSuffix(p, "2"):
+		n = 2
+	}
+	return f.stdFree[n]
+}
+
+var netMagicRe = lazyRegexp(`^/proc/[^/]+/(task/[^/]+/)?(cwd|root|exe|fd/[^/]+|map_files/[^/]+)$|^/dev/fd/[^/]+$|^/dev/(stdin|stdout|stderr)$`)
 
 func parentDir(d string) string {
 	if d == "/" {
@@ -2347,6 +2473,12 @@ func (f *netFS) enter(dir, name string, hops int) (string, uint8, bool) {
 		return parentDir(dir), kDir, false
 	}
 	p := joinDir(dir, name)
+	if f.stdFd(p) {
+		// Read as a file: the pipe, terminal or file the shell was given.
+		// A name under it stays unknown (resolve, walk): the process that
+		// started the shell can have given it a directory.
+		return p, kFile, false
+	}
 	if (strings.HasPrefix(p, "/proc/") || strings.HasPrefix(p, "/dev/")) && netMagicRe.MatchString(p) {
 		return p, kMissing, true
 	}
@@ -2396,6 +2528,11 @@ func (f *netFS) resolve(dir, text string, hops int) (string, uint8, bool) {
 	if hops > maxLinkFollows || f.b.over {
 		return dir, kMissing, true
 	}
+	if hops == 0 && f.stdFd(text) {
+		// /dev/fd and /proc/self are links to the directories of the
+		// process that opens the path: the whole name is read here.
+		return text, kFile, false
+	}
 	cur, kind := dir, kDir
 	if strings.HasPrefix(text, "/") {
 		cur = "/"
@@ -2406,7 +2543,10 @@ func (f *netFS) resolve(dir, text string, hops int) (string, uint8, bool) {
 			continue
 		}
 		if kind != kDir {
-			return joinDir(cur, strings.Join(parts[i:], "/")), kMissing, false
+			// Under a standard descriptor is the directory it was opened
+			// on in the process that started the shell, which the check
+			// cannot know.
+			return joinDir(cur, strings.Join(parts[i:], "/")), kMissing, f.stdFd(cur)
 		}
 		var magic bool
 		cur, kind, magic = f.enter(cur, part, hops)
@@ -2418,7 +2558,7 @@ func (f *netFS) resolve(dir, text string, hops int) (string, uint8, bool) {
 			if rest != "" {
 				cur = joinDir(cur, rest)
 			}
-			if netProcRe.MatchString(cur) {
+			if netProcRe.MatchString(cur) || netWindows && netDevFdRe.MatchString(cur) {
 				return cur, kMissing, true
 			}
 			return cur, kMissing, false
@@ -2465,11 +2605,41 @@ type netCtx struct {
 	// read from a base on another drive is read from each of them that is
 	// on drive C: too.
 	bases []string
+	// noGlob: the text being checked is run by a shell with no zsh glob
+	// groups (netShellTexts).
+	noGlob bool
 }
 
 func newNetCtx(cmd string, prefixes []string) *netCtx {
 	b := &netBudget{}
-	c := &netCtx{b: b, fs: &netFS{b: b, ent: map[string]netEntry{}, dirs: map[string]*netDir{}}}
+	c := &netCtx{b: b, fs: &netFS{b: b, ent: map[string]netEntry{}, dirs: map[string]*netDir{}, stdFree: netStdFdsFree(cmd)}}
+	key := netTemplateKey(prefixes, c.fs.stdFree)
+	if t := netTemplateGet(key); t != nil {
+		t.apply(c)
+	} else {
+		c.addTargets(prefixes)
+		netTemplatePut(key, c)
+	}
+	if netOptionNamed(cmd, "caseglob") {
+		c.fold = true
+	} else if strings.ContainsAny(cmd, "\\$") {
+		for _, d := range decodedTexts(cmd) {
+			if netOptionNamed(d, "caseglob") {
+				c.fold = true
+				break
+			}
+		}
+	}
+	if home, err := shellHomeDir(); err == nil && home != "" {
+		c.homes = append(c.homes, strings.TrimRight(netInternal(home), "/"))
+	}
+	return c
+}
+
+// addTargets finds the protected paths on the file system: the paths as
+// written and as the links lead, and the names in those that are
+// directories. It reads nothing of the command.
+func (c *netCtx) addTargets(prefixes []string) {
 	seen := map[string]bool{}
 	for _, raw := range expandPrefixes(prefixes) {
 		raw = strings.TrimRight(netInternal(filepath.ToSlash(raw)), "/")
@@ -2498,13 +2668,6 @@ func newNetCtx(cmd string, prefixes []string) *netCtx {
 			c.targets = append(c.targets, t)
 		}
 	}
-	if strings.Contains(strings.ToLower(cmd), "nocaseglob") {
-		c.fold = true
-	}
-	if home, err := shellHomeDir(); err == nil && home != "" {
-		c.homes = append(c.homes, strings.TrimRight(netInternal(home), "/"))
-	}
-	return c
 }
 
 func (c *netCtx) atOrUnder(dir, t string) bool {
@@ -2552,6 +2715,15 @@ func (c *netCtx) walk(p *netPattern, base string, collect, strict bool) (names, 
 	// automaton reads (netDriveStarts).
 	if lit, ok := p.literal(); ok && !(netWindows && strings.Contains(lit, ":")) {
 		return c.walkLiteral(lit, base, collect, strict)
+	}
+	// A standard descriptor the command leaves where it came from, read
+	// without letter case (a protected path on a file system that ignores
+	// case: macOS, Windows). The walk below steps through it one name at a
+	// time and finds /proc/self/fd or the /dev/fd link unknown; the word as
+	// written is the pipe, terminal or file the shell was given, as resolve
+	// reads it for a word with letter case.
+	if lit, ok := p.literalText(); ok && c.fs.stdFd(lit) {
+		return false, false, nil
 	}
 	init := p.closureOf(p.starts)
 	var stack []netWalkState
@@ -2604,6 +2776,10 @@ func (c *netCtx) walk(p *netPattern, base string, collect, strict bool) (names, 
 	seen := map[string]bool{}
 	child := func(dir, name string, set []int32) bool {
 		path, kind, mg := c.fs.enter(dir, name, 0)
+		if !mg && c.fs.stdFd(path) && len(p.step(set, '/', false)) > 0 {
+			// A name under a standard descriptor (see resolve).
+			mg = true
+		}
 		if mg {
 			magic = true
 			if collect && remote(path) {
@@ -2665,6 +2841,12 @@ func (c *netCtx) walk(p *netPattern, base string, collect, strict bool) (names, 
 			// no /proc to list (a process can still open such a path
 			// through a link or a mount of its own).
 			if s := p.step(p.steps(c.b, st.set, "proc"), '/', false); len(s) > 0 && p.procMagic(c.b, s, true) {
+				magic = true
+				return
+			}
+			// The descriptor links of /dev, which Windows has no
+			// directory to list (netDevFdRe).
+			if s := p.step(p.steps(c.b, st.set, "dev"), '/', false); netWindows && len(s) > 0 && p.devFdMagic(c.b, c.fs, s) {
 				magic = true
 				return
 			}
@@ -3324,10 +3506,12 @@ func dirIndicators(toks []shellToken) netDirInfo {
 			switch filepath.Base(v) {
 			case "cd", "pushd", "chdir":
 				var operand *shellToken
+				more := false // a word after the operand
 				for k := i + 1; k < len(words); k++ {
 					if words[k].value == "--" {
 						if k+1 < len(words) {
 							operand = &words[k+1]
+							more = k+2 < len(words)
 						}
 						break
 					}
@@ -3335,9 +3519,15 @@ func dirIndicators(toks []shellToken) netDirInfo {
 						continue
 					}
 					operand = &words[k]
+					more = k+1 < len(words)
 					break
 				}
-				if operand == nil {
+				if operand != nil && more && i == len(words)-len(stripCommandPrefix(words)) {
+					// zsh cd OLD NEW (and pushd, chdir) goes to the
+					// current directory with OLD replaced by NEW: a
+					// directory no word names.
+					shellUnc(path)
+				} else if operand == nil {
 					d.bareCd = append(d.bareCd, path)
 				} else if operand.unresolved {
 					shellUnc(path)
@@ -3481,16 +3671,21 @@ func netWriteTargets(toks []shellToken) []netWriteTarget {
 
 // netShellTexts returns the texts that shells in the command run, and
 // whether one of them starts with a program name the check cannot know.
-func netShellTexts(toks []shellToken) (texts []string, unknownProg bool) {
+// noGlob[i] is true when texts[i] is run by a new shell that has no zsh or
+// ksh glob groups (sh -c, bash -c, the operands of bash script.sh): the
+// zsh glob rewrite of netZshGlobText does not apply to it.
+func netShellTexts(toks []shellToken) (texts []string, noGlob []bool, unknownProg bool) {
+	plain := false
 	addText := func(text string) {
 		texts = append(texts, text)
+		noGlob = append(noGlob, plain)
 		for _, s := range splitShellSegments(tokenizeShellZsh(text)) {
 			if w := stripCommandPrefix(commandWords(s)); len(w) > 0 && w[0].unresolved {
 				unknownProg = true
 			}
 		}
 	}
-	stdinShell := false
+	stdinShell, stdinPlain := false, true
 	for _, seg := range splitShellSegments(toks) {
 		words := stripCommandPrefix(commandWords(seg))
 		if len(words) == 0 || words[0].unresolved {
@@ -3507,21 +3702,26 @@ func netShellTexts(toks []shellToken) (texts []string, unknownProg bool) {
 				// An eval text whose words the check cannot read is the
 				// old check's case: here only its writes are read.
 				texts = append(texts, strings.Join(parts, " "))
+				noGlob = append(noGlob, false)
 			}
 			continue
 		case "trap":
 			// trap runs its first operand later.
 			for _, w := range words[1:] {
 				texts = append(texts, w.marked)
+				noGlob = append(noGlob, false)
 			}
 			continue
 		}
-		if !shellInterpreters[filepath.Base(words[0].value)] {
+		prog := filepath.Base(words[0].value)
+		if !shellInterpreters[prog] {
 			continue
 		}
-		call := parseShellCall(filepath.Base(words[0].value), words[1:])
+		plain = !netGlobGroupShells[prog]
+		call := parseShellCall(prog, words[1:])
 		if call.stdin || !call.known {
 			stdinShell = true
+			stdinPlain = stdinPlain && plain
 		}
 		if len(words) < 2 {
 			continue
@@ -3532,6 +3732,7 @@ func netShellTexts(toks []shellToken) (texts []string, unknownProg bool) {
 		for _, arg := range words[1:] {
 			if strings.ContainsAny(arg.value, " \t\n;|&<>()`") || strings.Contains(arg.raw, "$(") || strings.Contains(arg.raw, "`") {
 				texts = append(texts, arg.marked)
+				noGlob = append(noGlob, plain)
 			}
 		}
 	}
@@ -3543,11 +3744,17 @@ func netShellTexts(toks []shellToken) (texts []string, unknownProg bool) {
 		for _, t := range toks {
 			if t.kind == tokWord && strings.ContainsAny(t.marked, " \t\n;|&<>()`") {
 				texts = append(texts, t.marked)
+				noGlob = append(noGlob, stdinPlain)
 			}
 		}
 	}
-	return texts, unknownProg
+	return texts, noGlob, unknownProg
 }
+
+// netGlobGroupShells are the shells whose patterns have the glob groups
+// netZshGlobText reads (zsh alternation, ksh @(...)) without an option set
+// first.
+var netGlobGroupShells = map[string]bool{"zsh": true, "ksh": true, "mksh": true}
 
 // netCheck is the check of one top-level command text. work are the
 // directories the tool call says it runs in.
@@ -3555,13 +3762,21 @@ func netCheck(cmd string, prefixes, work []string) (bool, string) {
 	// Native Windows shells keep backslashes as path separators: the text
 	// is also read with them as slashes (shellTouchesProtectedRec).
 	if netWindows && strings.Contains(cmd, `\`) {
-		for _, text := range []string{cmd, decodeWindowsShellEscapes(cmd)} {
-			if hit, why := netCheckText(strings.ReplaceAll(text, `\`, "/"), prefixes, work); hit {
+		for _, text := range windowsNativeTexts(cmd) {
+			if hit, why := netCheckText(text, prefixes, work); hit {
 				return true, why
 			}
 		}
 	}
-	return netCheckText(cmd, prefixes, work)
+	if hit, why := netCheckText(cmd, prefixes, work); hit {
+		return true, why
+	}
+	for _, text := range curlTemplateTexts(cmd) {
+		if hit, why := netCheckText(text, prefixes, work); hit {
+			return true, why
+		}
+	}
+	return false, ""
 }
 
 func netCheckText(cmd string, prefixes, work []string) (bool, string) {
@@ -3583,8 +3798,8 @@ const netOverReason = "a command too large to check"
 // directories the text is also read under.
 func netNames(cmd string, prefixes, inherited []string) string {
 	if netWindows && strings.Contains(cmd, `\`) {
-		for _, text := range []string{cmd, decodeWindowsShellEscapes(cmd)} {
-			if why := netNamesText(strings.ReplaceAll(text, `\`, "/"), prefixes, inherited); why != "" {
+		for _, text := range windowsNativeTexts(cmd) {
+			if why := netNamesText(text, prefixes, inherited); why != "" {
 				return why
 			}
 		}
@@ -3729,6 +3944,16 @@ func (c *netCtx) check(cmd string, depth int, inherited []string, inhUncertain b
 		streams = append(streams, joinToks)
 	}
 	streams = append(streams, decToks...)
+	// An option name the check cannot read (shopt -s ${o}glob) can be
+	// nocaseglob: the patterns of the command then match in any letter
+	// case.
+	optDyn := false
+	for _, st := range streams {
+		if netOptionDyn(st) {
+			c.fold = true
+			optDyn = true
+		}
+	}
 	var infos []netDirInfo
 	var ops []string
 	var globs []netGlob
@@ -3979,12 +4204,30 @@ func (c *netCtx) check(cmd string, depth int, inherited []string, inhUncertain b
 	}
 
 	// Texts the command runs.
-	shellTexts, unknownProg := netShellTexts(toks)
+	shellTexts, shellNoGlob, unknownProg := netShellTexts(toks)
 	if unknownProg && !c.noReads {
 		return true, "a shell command whose program the check cannot know"
 	}
-	for _, text := range append(shellTexts, extractCommandSubsts(cmd)...) {
-		if hit, why := c.check(text, depth+1, bases, uncertain); hit {
+	nested := append(append([]string(nil), shellTexts...), extractCommandSubsts(cmd)...)
+	// The zsh glob syntax the tokens do not show (.gi(t|x)/config), read
+	// as patterns, and the code of e:...: glob qualifiers.
+	// A command of reads only writes nothing through a pattern (the
+	// expansion it holds stands for a name, not for code).
+	if z, code, ok := netZshGlobText(cmd, optDyn || netOptionNamed(cmd, "extendedglob")); ok && !c.noGlob {
+		nested = append(nested, code...)
+		zr := strings.ReplaceAll(z, netGlobDyn, "z")
+		if c.noReads || !shellOnlyReads(zr, 0) || !redirectOperatorsAreOrdinary(zr) || len(netWriteTargets(tokenizeShellZsh(zr))) > 0 {
+			nested = append(nested, z)
+		}
+	}
+	for k, text := range nested {
+		saved := c.noGlob
+		if k < len(shellNoGlob) {
+			c.noGlob = shellNoGlob[k]
+		}
+		hit, why := c.check(text, depth+1, bases, uncertain)
+		c.noGlob = saved
+		if hit {
 			return true, why
 		}
 	}
@@ -4005,14 +4248,21 @@ func (c *netCtx) check(cmd string, depth int, inherited []string, inhUncertain b
 		return false, ""
 	}
 
-	// The shell options nocaseglob and interactive_comments change how the
-	// shell matches patterns or parses # comments.
-	lowerCmd := strings.ToLower(cmd)
-	if strings.Contains(lowerCmd, "nocaseglob") {
-		return true, "nocaseglob"
+	// The shell options nocaseglob (zsh CASE_GLOB) and interactive_comments
+	// change how the shell matches patterns or parses # comments. zsh reads
+	// an option name with its case and underscores ignored, and an option
+	// name can come from a quote, an escape or an expansion.
+	optTexts := append([]string{cmd, joined, sigmaText(cmd)}, decTexts...)
+	for _, st := range streams {
+		optTexts = append(optTexts, strings.Join(wordValues(st), " "))
 	}
-	if strings.Contains(lowerCmd, "interactive_comments") {
-		return true, "interactive_comments"
+	for _, s := range optTexts {
+		if netOptionNamed(s, "caseglob") {
+			return true, "nocaseglob"
+		}
+		if netOptionNamed(s, "interactivecomments") {
+			return true, "interactive_comments"
+		}
 	}
 
 	// Rule 1: a reading of any run or word.
@@ -4035,6 +4285,339 @@ func (c *netCtx) check(cmd string, depth int, inherited []string, inhUncertain b
 		}
 	}
 	return false, ""
+}
+
+// netOptionNamed reports whether the text holds the option name name (in
+// lower case, with no underscores) as zsh reads option names: with the case
+// and the underscores ignored (setopt NO_CASE_GLOB is nocaseglob).
+func netOptionNamed(s, name string) bool {
+	return strings.Contains(strings.ReplaceAll(strings.ToLower(s), "_", ""), name)
+}
+
+// netOptionDyn reports whether a command of the stream sets or unsets a
+// shell option the check cannot read: shopt, setopt or unsetopt with an
+// operand from an expansion (shopt -s ${o}glob), or set with one after -o
+// or +o.
+func netOptionDyn(toks []shellToken) bool {
+	segs, _ := netSegments(toks)
+	for _, seg := range segs {
+		words := stripCommandPrefix(commandWords(seg))
+		if len(words) == 0 {
+			continue
+		}
+		switch filepath.Base(words[0].value) {
+		case "shopt", "setopt", "unsetopt":
+			for _, w := range words[1:] {
+				if w.unresolved {
+					return true
+				}
+			}
+		case "set":
+			for k := 1; k+1 < len(words); k++ {
+				if (words[k].value == "-o" || words[k].value == "+o") && words[k+1].unresolved {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// netGlobDyn is the expansion netZshGlobText writes for a part of a word
+// the check cannot read: a command substitution, which no reading resolves.
+const netGlobDyn = "$(:)"
+
+// netGlobWordByte reports whether c can stand in a word of the shell.
+func netGlobWordByte(c byte) bool {
+	switch c {
+	case ' ', '\t', '\n', ';', '|', '&', '<', '>', '(', ')', '`':
+		return false
+	}
+	return true
+}
+
+// netSkipQuoted returns the index after the quoted text, the expansion or
+// the group that starts at i (a ' or " quote, a backquote, $( or ${, or a
+// parenthesis), or -1 when it does not end.
+func netSkipQuoted(s string, i int) int {
+	switch s[i] {
+	case '\'':
+		if k := strings.IndexByte(s[i+1:], '\''); k >= 0 {
+			return i + k + 2
+		}
+		return -1
+	case '"', '`':
+		q := s[i]
+		for k := i + 1; k < len(s); k++ {
+			if s[k] == '\\' {
+				k++
+				continue
+			}
+			if s[k] == q {
+				return k + 1
+			}
+		}
+		return -1
+	}
+	open := s[i]
+	if open == '$' {
+		i++
+		open = s[i]
+	}
+	end := byte(')')
+	if open == '{' {
+		end = '}'
+	}
+	depth := 0
+	for k := i; k < len(s); k++ {
+		switch c := s[k]; {
+		case c == '\\':
+			k++
+		case c == '\'' || c == '"' || c == '`':
+			e := netSkipQuoted(s, k)
+			if e < 0 {
+				return -1
+			}
+			k = e - 1
+		case c == open:
+			depth++
+		case c == end:
+			depth--
+			if depth == 0 {
+				return k + 1
+			}
+		}
+	}
+	return -1
+}
+
+// netZshGlobText returns the command with the zsh glob syntax the token
+// reading does not see written as patterns and expansions it reads, and
+// whether there was any:
+//
+//   - a group glued to a word, .gi(t|x)/config or bash/ksh .gi@(t)/config,
+//     is * (zsh alternation; a group can match no /);
+//   - a group with a / ((x/)#), a flags group ((#i), (#a1)) or a glob
+//     qualifier that changes the path or runs code (*(:h), *(e:...:)) makes
+//     the rest of the word an expansion the check cannot read;
+//   - with extendedglob: x# and x## are *, ^x up to the next / is *, and
+//     ~x (an exclusion, mid-word) is cut.
+//
+// It also returns the code of the e:...: qualifiers, which zsh runs.
+//
+// Here-document bodies and arithmetic (( )) are copied as they are: zsh
+// does not glob them.
+func netZshGlobText(s string, ext bool) (string, []string, bool) {
+	if !strings.ContainsAny(s, "(#^~") {
+		return s, nil, false
+	}
+	var sb strings.Builder
+	var code []string
+	changed := false
+	wordStart := true
+	var docs []netHereDoc
+	arithEnd := 0
+	// dynRest: the rest of the word is an expansion.
+	dynRest := func(i int) int {
+		sb.WriteString(netGlobDyn)
+		changed = true
+		for i < len(s) && netGlobWordByte(s[i]) {
+			if s[i] == '\'' || s[i] == '"' || s[i] == '$' && i+1 < len(s) && (s[i+1] == '(' || s[i+1] == '{') {
+				if e := netSkipQuoted(s, i); e > 0 {
+					i = e
+					continue
+				}
+			}
+			i++
+		}
+		return i
+	}
+	for i := 0; i < len(s); {
+		c := s[i]
+		switch {
+		case c == '\n' && len(docs) > 0:
+			sb.WriteByte(c)
+			i = netCopyHereDocBodies(s, i+1, docs, &sb)
+			docs = nil
+			wordStart = true
+			continue
+		case c == '<' && strings.HasPrefix(s[i:], "<<<"):
+			sb.WriteString("<<<")
+			i += 3
+			wordStart = true
+			continue
+		case c == '<' && i >= arithEnd && strings.HasPrefix(s[i:], "<<"):
+			d, end := netHereDocOp(s, i+2)
+			sb.WriteString(s[i:end])
+			i = end
+			if d.delim != "" {
+				docs = append(docs, d)
+			}
+			wordStart = true
+			continue
+		case c == '\\':
+			end := i + 2
+			if end > len(s) {
+				end = len(s)
+			}
+			sb.WriteString(s[i:end])
+			i = end
+			wordStart = false
+			continue
+		case c == '\'' || c == '"' || c == '`' || c == '$' && i+1 < len(s) && (s[i+1] == '(' || s[i+1] == '{'):
+			e := netSkipQuoted(s, i)
+			if e < 0 {
+				sb.WriteString(s[i:])
+				return sb.String(), code, changed
+			}
+			sb.WriteString(s[i:e])
+			i = e
+			wordStart = false
+			continue
+		case c == '(':
+			glued := !wordStart && i > 0 && !strings.ContainsRune("<>=$", rune(s[i-1]))
+			e := netSkipQuoted(s, i)
+			if e < 0 {
+				sb.WriteString(s[i:])
+				return sb.String(), code, changed
+			}
+			inner := s[i+1 : e-1]
+			after := e < len(s) && netGlobWordByte(s[e])
+			if strings.HasPrefix(inner, "(") && e > arithEnd {
+				arithEnd = e
+			}
+			if inner == "" || strings.HasPrefix(inner, "(") || !glued && !(wordStart && after) {
+				sb.WriteByte(c)
+				i++
+				wordStart = true
+				continue
+			}
+			if !after {
+				// A glob qualifier: e:CODE: and +NAME run code.
+				if k := strings.IndexByte(inner, 'e'); k >= 0 && k+1 < len(inner) {
+					d := inner[k+1]
+					if m := strings.IndexByte(inner[k+2:], d); m >= 0 {
+						code = append(code, sigmaText(inner[k+2:k+2+m]))
+					}
+				}
+			}
+			if strings.HasPrefix(inner, "#") || strings.Contains(inner, "/") ||
+				!after && strings.ContainsAny(inner, ":e+'\"$") {
+				i = dynRest(e)
+				wordStart = false
+				continue
+			}
+			if glued && strings.ContainsRune("@+!?", rune(s[i-1])) {
+				str := sb.String()
+				sb.Reset()
+				sb.WriteString(str[:len(str)-1])
+			}
+			sb.WriteByte('*')
+			changed = true
+			i = e
+			for i < len(s) && s[i] == '#' {
+				i++
+			}
+			wordStart = false
+			continue
+		case ext && c == '#' && !wordStart:
+			sb.WriteByte('*')
+			changed = true
+			i++
+			continue
+		case ext && c == '^' && (wordStart || i > 0 && s[i-1] != '[' && s[i-1] != '{'):
+			sb.WriteByte('*')
+			changed = true
+			for i < len(s) && netGlobWordByte(s[i]) && s[i] != '/' {
+				i++
+			}
+			wordStart = false
+			continue
+		case ext && c == '~' && !wordStart && i+1 < len(s) && netGlobWordByte(s[i+1]):
+			changed = true
+			for i < len(s) && netGlobWordByte(s[i]) {
+				i++
+			}
+			continue
+		}
+		sb.WriteByte(c)
+		wordStart = !netGlobWordByte(c)
+		i++
+	}
+	return sb.String(), code, changed
+}
+
+// netHereDoc is a here-document the glob rewrite skips: its delimiter
+// without quotes, and whether leading tabs are cut (<<-).
+type netHereDoc struct {
+	delim     string
+	stripTabs bool
+}
+
+// netHereDocOp reads the delimiter word of a here-document operator whose
+// "<<" ends just before j. It returns the document and the index after the
+// word; the delimiter is "" when the check does not read the word, and the
+// body is then rewritten like other text.
+func netHereDocOp(s string, j int) (netHereDoc, int) {
+	var d netHereDoc
+	if j < len(s) && s[j] == '-' {
+		d.stripTabs = true
+		j++
+	}
+	for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
+		j++
+	}
+	var w strings.Builder
+	for j < len(s) && netGlobWordByte(s[j]) {
+		switch s[j] {
+		case '\'', '"':
+			e := netSkipQuoted(s, j)
+			if e < 0 {
+				return netHereDoc{}, j
+			}
+			w.WriteString(s[j+1 : e-1])
+			j = e
+		case '\\':
+			if j+1 < len(s) {
+				w.WriteByte(s[j+1])
+			}
+			j += 2
+		case '$':
+			return netHereDoc{}, j
+		default:
+			w.WriteByte(s[j])
+			j++
+		}
+	}
+	if j > len(s) {
+		j = len(s)
+	}
+	d.delim = w.String()
+	return d, j
+}
+
+// netCopyHereDocBodies writes the bodies of docs, which start at i, as they
+// are, each up to and with its closing line, and returns the index after
+// them. A body with no closing line runs to the end of the text.
+func netCopyHereDocBodies(s string, i int, docs []netHereDoc, sb *strings.Builder) int {
+	for _, d := range docs {
+		for i < len(s) {
+			end := len(s)
+			if k := strings.IndexByte(s[i:], '\n'); k >= 0 {
+				end = i + k + 1
+			}
+			line := strings.TrimSuffix(s[i:end], "\n")
+			if d.stripTabs {
+				line = strings.TrimLeft(line, "\t")
+			}
+			sb.WriteString(s[i:end])
+			i = end
+			if line == d.delim {
+				break
+			}
+		}
+	}
+	return i
 }
 
 // homesOr returns the homes, or one empty home when there is none.

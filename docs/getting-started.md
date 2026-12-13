@@ -111,6 +111,17 @@ Output:
 Flip one byte in the file and re-verify - `tg verify` reports the
 exact line where the chain broke and exits 5.
 
+Deleting the last records leaves a shorter chain that still verifies. To
+detect that, keep `tail_hash` somewhere the agent cannot write, and pass it
+to the next check:
+
+```sh
+./bin/tg verify -file /tmp/decisions.jsonl -expect-hash sha256:...
+```
+
+If no record in the log has that hash, the report is `intact: false` and
+the exit code is 5.
+
 ## 6. Dry-run a policy set over a batch of calls
 
 Before deploying a policy change, see what it would do to real traffic.
@@ -262,17 +273,16 @@ policy authority inside whatever directory envelope the harness sets; it does
 not widen that envelope, and it does not rely on the envelope to stop a shell
 command from opening any file on the host.
 
-> **Recommended default for enforcing deployments: set `-fail-closed-tools`
-> (or `-fail-closed`).** Without either flag, `tg hook` fails OPEN on any
-> internal error (unparseable stdin, a policy that fails to load, an
-> evaluator panic) — an unattributable tooling glitch never wedges the
-> agent, but it also means an error waves the call through with no deny
-> decision at all (as of 0.7.0 the load error is at least reported on
-> stderr — visible, not prevented). That default exists so a transient hiccup on a dev
-> machine doesn't block work; a deployment that's actually meant to enforce
-> policy should not run without one of these flags. The example above
-> already sets `-fail-closed-tools` for exactly this reason — treat it as
-> the baseline for any real deployment, not an optional extra.
+> **What `tg hook` does on an internal error** (unparseable stdin, a policy
+> that fails to load, an empty policy directory, an evaluator panic). Since
+> 0.9.0, with no fail flag, it denies calls in the tool groups `shell`,
+> `filesystem_writes` and `network_egress` and a payload it cannot parse,
+> and allows the rest, such as reads. It prints the reason on stderr.
+> `-fail-open` restores the 0.8 behaviour of allowing every call.
+> `-fail-closed` denies every call. `-fail-closed-tools` and
+> `-fail-closed-groups` replace the default lists with your own, so a tool
+> or group you leave out of them fails open. The example above sets
+> `-fail-closed-groups` to the same three groups as the default.
 
 See `examples/coding-agent-guard/README.md` for the full wiring guide
 covering Claude Code, OpenAI Codex, and Google Antigravity.

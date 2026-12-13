@@ -1,7 +1,7 @@
 package engine
 
 import (
-	"regexp"
+	"path/filepath"
 	"strings"
 )
 
@@ -42,17 +42,16 @@ func readOnlyProgram(prog string, args []string) (ReversibilityClass, bool) {
 		}
 		return Unknown, true
 	case prog == "rg":
-		// --pre runs a program on every file it searches.
-		for _, a := range args {
-			if a == "--pre" || strings.HasPrefix(a, "--pre=") || strings.HasPrefix(a, "--pre-glob") {
-				return Unknown, true
-			}
+		// --pre runs a program on every file it searches; --hostname-bin
+		// runs one to name the host in hyperlinks.
+		if rgRunsProgram(args) {
+			return Unknown, true
 		}
 		return Reversible, true
 	case prog == "fd" || prog == "fdfind":
-		// -x/-X run a program on every match.
+		// -x/-X run a program on every match, also inside a cluster (-Hx).
 		for _, a := range args {
-			if a == "-x" || a == "-X" || strings.HasPrefix(a, "--exec") {
+			if shortClusterHas(a, "xX", "") || strings.HasPrefix(a, "--exec") {
 				return Unknown, true
 			}
 		}
@@ -70,26 +69,24 @@ func readOnlyProgram(prog string, args []string) (ReversibilityClass, bool) {
 		}
 		return Unknown, true
 	case prog == "journalctl":
-		for _, a := range args {
-			if strings.HasPrefix(a, "--vacuum") || a == "--rotate" || a == "--flush" ||
-				a == "--sync" || strings.HasSuffix(a, "relinquish-var") || a == "--setup-keys" ||
-				a == "--update-catalog" {
-				return Unknown, true
-			}
+		if journalctlChanges(args) {
+			return Unknown, true
 		}
 		return Reversible, true
 	case prog == "tree":
-		// tree -o FILE writes its listing to FILE.
+		// tree -o FILE writes its listing to FILE, also inside a cluster
+		// (-ao FILE).
 		for _, a := range args {
-			if strings.HasPrefix(a, "-o") || strings.HasPrefix(a, "--output") {
+			if shortClusterHas(a, "o", "") || strings.HasPrefix(a, "--output") {
 				return Recoverable, true
 			}
 		}
 		return Reversible, true
 	case prog == "file":
-		// file -C compiles a magic file and writes the result.
+		// file -C compiles a magic file and writes the result, also inside a
+		// cluster (-bC). e, f, F, m and P take a value.
 		for _, a := range args {
-			if a == "-C" || a == "--compile" {
+			if shortClusterHas(a, "C", "efFmP") || a == "--compile" {
 				return Recoverable, true
 			}
 		}
@@ -98,13 +95,111 @@ func readOnlyProgram(prog string, args []string) (ReversibilityClass, bool) {
 	return "", false
 }
 
+// rgRunsProgram reports whether an rg call names a program to run: --pre
+// runs one on every file it searches, --hostname-bin runs one to name the
+// host in hyperlinks.
+func rgRunsProgram(args []string) bool {
+	for _, a := range args {
+		if a == "--pre" || strings.HasPrefix(a, "--pre=") || strings.HasPrefix(a, "--hostname-bin") {
+			return true
+		}
+	}
+	return false
+}
+
+// programEnvAssignments are environment variables that name a program, a
+// library or a configuration the command then runs or loads:
+// GIT_EXTERNAL_DIFF=prog git diff runs prog, LD_PRELOAD loads code into any
+// program.
+var programEnvAssignments = map[string]bool{
+	"LD_PRELOAD": true, "LD_AUDIT": true, "BASH_ENV": true,
+	"GIT_EXTERNAL_DIFF": true, "GIT_SSH_COMMAND": true, "GIT_SSH": true,
+	"GIT_PROXY_COMMAND": true, "GIT_ASKPASS": true, "SSH_ASKPASS": true,
+	"GIT_EXEC_PATH": true, "GIT_CONFIG_PARAMETERS": true, "GIT_CONFIG_COUNT": true,
+	"GIT_CONFIG": true, "GIT_CONFIG_GLOBAL": true, "GIT_CONFIG_SYSTEM": true,
+}
+
+// programEnvAssignment returns the name of the first programEnvAssignments
+// variable a command sets, or "" when it sets none. An assignment before the
+// command counts. After a command wrapper (env, sudo, nice, timeout, command,
+// exec: shellWrapperProgs) every word that sets one counts, also a field of
+// a word (env -S "LD_PRELOAD=x ls"): the options of a wrapper are not read
+// here, so `sudo -Eu root LD_PRELOAD=x ls` and `nice env LD_PRELOAD=x ls`
+// are found. A word after the wrapped program that looks like such an
+// assignment also counts, which can only escalate.
+func programEnvAssignment(words []shellToken) string {
+	words, _ = stripReservedWords(words)
+	i := 0
+	for ; i < len(words) && isAssignmentWord(words[i]); i++ {
+		if name := words[i].raw[:strings.IndexByte(words[i].raw, '=')]; programEnvAssignments[name] {
+			return name
+		}
+	}
+	if i >= len(words) || words[i].unresolved || !shellWrapperProgs[filepath.Base(words[i].value)] {
+		return ""
+	}
+	for _, w := range words[i+1:] {
+		for _, field := range strings.Fields(w.value) {
+			if name, _, ok := strings.Cut(field, "="); ok && programEnvAssignments[name] {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+// shortClusterHas reports whether a is a cluster of short options (-abc)
+// holding one of the letters in want before the first letter in valueOpts,
+// which takes the rest of the word as its value.
+func shortClusterHas(a, want, valueOpts string) bool {
+	if len(a) < 2 || a[0] != '-' || a[1] == '-' {
+		return false
+	}
+	for j := 1; j < len(a); j++ {
+		if strings.IndexByte(want, a[j]) >= 0 {
+			return true
+		}
+		if strings.IndexByte(valueOpts, a[j]) >= 0 {
+			return false
+		}
+	}
+	return false
+}
+
+// journalctlMutating are the journalctl long options that delete, rotate,
+// move or write journal files or keys.
+var journalctlMutating = []string{
+	"vacuum-size", "vacuum-time", "vacuum-files", "rotate", "flush", "sync",
+	"relinquish-var", "smart-relinquish-var", "setup-keys", "update-catalog",
+}
+
+// journalctlChanges reports whether a journalctl call names a mutating long
+// option, spelled out or abbreviated as getopt_long accepts (--rot, --flu).
+func journalctlChanges(args []string) bool {
+	for _, a := range args {
+		if !strings.HasPrefix(a, "--") {
+			continue
+		}
+		name, _, _ := strings.Cut(a[2:], "=")
+		if len(name) < 3 {
+			continue
+		}
+		for _, m := range journalctlMutating {
+			if strings.HasPrefix(m, name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // isPythonProg reports whether prog is a Python interpreter name.
 func isPythonProg(prog string) bool {
 	return prog == "python" || prog == "python3" || prog == "python2" ||
 		pythonVersionedRe.MatchString(prog)
 }
 
-var pythonVersionedRe = regexp.MustCompile(`^python[23]\.[0-9]+$`)
+var pythonVersionedRe = lazyRegexp(`^python[23]\.[0-9]+$`)
 
 // shellReservedPrefix are the reserved words that can stand before the
 // command of a segment once the tokenizer has split the text on ; & | and
@@ -229,6 +324,12 @@ func splitGitArgs(args []string) (sub string, rest []string, ok bool) {
 	return args[i], args[i+1:], true
 }
 
+// gitConfigWriteSubcommands are the git config subcommands that change the
+// configuration or open it in an editor.
+var gitConfigWriteSubcommands = map[string]bool{
+	"set": true, "unset": true, "edit": true, "rename-section": true, "remove-section": true,
+}
+
 // gitReadsOnly reports whether a git command line (the words after "git")
 // only reads the repository.
 func gitReadsOnly(args []string) bool {
@@ -238,7 +339,11 @@ func gitReadsOnly(args []string) bool {
 	}
 	for _, a := range rest {
 		if strings.HasPrefix(a, "--output") || a == "--ext-diff" ||
-			(sub == "grep" && (strings.HasPrefix(a, "-O") || strings.HasPrefix(a, "--open-files-in-pager"))) {
+			(sub == "grep" && (shortClusterHas(a, "O", "efABCm") || strings.HasPrefix(a, "--op"))) ||
+			(sub == "ls-remote" && (strings.HasPrefix(a, "--u") || strings.HasPrefix(a, "--exe"))) {
+			// git grep -O runs a pager program on the matching files; git
+			// ls-remote --upload-pack (--exec) runs a program, and git
+			// accepts both abbreviated (--ope, --up).
 			return false
 		}
 	}
@@ -278,6 +383,10 @@ func gitReadsOnly(args []string) bool {
 			return !has("--add", "--unset", "--unset-all", "--replace-all", "--edit", "-e", "--rename-section", "--remove-section")
 		}
 		writes := has("--add", "--unset", "--unset-all", "--replace-all", "--edit", "-e", "--rename-section", "--remove-section")
+		if pos := positional(); len(pos) > 0 && gitConfigWriteSubcommands[pos[0]] {
+			// git config edit, set, unset: the subcommand form (git 2.46).
+			return false
+		}
 		if !has("--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l", "--get-color", "--get-colorbool") {
 			// `git config KEY` with one operand prints the value.
 			return !writes && len(positional()) == 1
@@ -287,11 +396,13 @@ func gitReadsOnly(args []string) bool {
 		if len(rest) == 0 {
 			return true
 		}
-		switch rest[0] {
-		case "-v", "--verbose", "get-url", "show":
-			return true
+		r := rest
+		for len(r) > 0 && (r[0] == "-v" || r[0] == "--verbose") {
+			r = r[1:]
 		}
-		return false
+		// git remote -v lists; git remote -v add (remove, set-url) still
+		// runs the subcommand after it.
+		return len(r) == 0 || r[0] == "get-url" || r[0] == "show"
 	case "branch":
 		// A listing: no positional, or a pattern after --list, and no
 		// option that creates, deletes, moves, copies or sets upstream.
@@ -405,6 +516,37 @@ func sedReadsOnly(args []string) bool {
 	return true
 }
 
+// sedBracketEnd returns the index after the bracket expression that starts
+// at s[i] == '[', read as GNU sed 4.10 reads it: a ] right after [ or [^
+// is a member, [:class:], [.coll.] and [=equiv=] are skipped whole, and a
+// backslash is a plain member. It returns false when the expression does
+// not close before a line break or the end of s.
+func sedBracketEnd(s string, i int) (int, bool) {
+	n := len(s)
+	j := i + 1
+	if j < n && s[j] == '^' {
+		j++
+	}
+	if j < n && s[j] == ']' {
+		j++
+	}
+	for j < n && s[j] != '\n' {
+		switch {
+		case s[j] == ']':
+			return j + 1, true
+		case s[j] == '[' && j+1 < n && strings.IndexByte(":.=", s[j+1]) >= 0:
+			end := strings.Index(s[j+2:], string(s[j+1])+"]")
+			if end < 0 {
+				return 0, false
+			}
+			j += 2 + end + 2
+		default:
+			j++
+		}
+	}
+	return 0, false
+}
+
 // sedScriptReadsOnly parses a sed script conservatively. It accepts
 // addresses (line numbers, $, /regex/, \cregexc, first~step, addr,+N) and the
 // commands p P d D q Q = l n N g G h H x z F { } b t T : a i c y s r R, with s
@@ -417,16 +559,39 @@ func sedScriptReadsOnly(s string) bool {
 		}
 	}
 	// delimited reads a delimited part starting after the delimiter d and
-	// returns false when it does not close.
-	delimited := func(d byte) bool {
+	// returns false when it does not close. In a regex (an address, the
+	// pattern of s) GNU sed does not end the part at a d inside a bracket
+	// expression: in '/[/c]/ e CMD' the regex is [/c] and e runs CMD.
+	delimited := func(d byte, regex bool) bool {
+		if regex && d == '[' {
+			return false
+		}
 		for i < n {
 			c := s[i]
 			if c == '\\' {
+				// In a regex \cX is the control character X and takes
+				// the X even when it is d: '/\c//w FILE' writes FILE.
+				// GNU sed refuses \c followed by a backslash.
+				if regex && i+1 < n && s[i+1] == 'c' {
+					if i+2 >= n || s[i+2] == '\\' {
+						return false
+					}
+					i += 3
+					continue
+				}
 				i += 2
 				continue
 			}
 			if c == '\n' && d != '\n' {
 				return false
+			}
+			if regex && c == '[' {
+				j, ok := sedBracketEnd(s, i)
+				if !ok {
+					return false
+				}
+				i = j
+				continue
 			}
 			i++
 			if c == d {
@@ -445,7 +610,7 @@ func sedScriptReadsOnly(s string) bool {
 			i++
 		case i < n && s[i] == '/':
 			i++
-			if !delimited('/') {
+			if !delimited('/', true) {
 				return false
 			}
 			for i < n && (s[i] == 'I' || s[i] == 'M') {
@@ -454,14 +619,18 @@ func sedScriptReadsOnly(s string) bool {
 		case i+1 < n && s[i] == '\\':
 			d := s[i+1]
 			i += 2
-			if !delimited(d) {
+			if !delimited(d, true) {
 				return false
 			}
 		}
 		return true
 	}
+	// label reads a label after b, t, T or :. GNU sed skips the blanks
+	// before it and ends it at a blank or a semicolon, so in ":a w FILE"
+	// the w is a command.
 	label := func() {
-		for i < n && s[i] != ';' && s[i] != '\n' && s[i] != '}' {
+		skipSpace()
+		for i < n && s[i] != ';' && s[i] != '\n' && s[i] != '}' && s[i] != ' ' && s[i] != '\t' {
 			i++
 		}
 	}
@@ -524,7 +693,9 @@ func sedScriptReadsOnly(s string) bool {
 			}
 			d := s[i]
 			i++
-			if !delimited(d) || !delimited(d) {
+			// The pattern of s is a regex; its replacement and both
+			// parts of y are not.
+			if !delimited(d, c == 's') || !delimited(d, false) {
 				return false
 			}
 			if c == 's' {
@@ -579,28 +750,183 @@ func awkReadsOnly(args []string) bool {
 			}
 		}
 	}
-	if !have {
-		return false
-	}
-	if strings.ContainsAny(program, "|@") || awkSystemRe.MatchString(program) {
-		return false
-	}
-	for _, loc := range awkPrintRe.FindAllStringIndex(program, -1) {
-		end := loc[1]
-		for end < len(program) && strings.IndexByte(";}\n", program[end]) < 0 {
-			if program[end] == '>' {
+	return have && awkProgramReadsOnly(program)
+}
+
+// awkProgramReadsOnly reads an awk program as tokens: it skips string
+// literals, regular expression literals and comments, so a "}" or ";" in a
+// string cannot end a print statement early and a "|" in /a|b/ is not a
+// pipe. It refuses a pipe, system(), an @-directive, and any ">" inside a
+// print or printf statement, which runs to a ";", a "}" or a newline that
+// does not continue the statement (one after a comma, "{", "&&", "||", "do",
+// "else" or a backslash). A "/" it cannot tell apart from division, after
+// "++" or "--", is refused too.
+func awkProgramReadsOnly(prog string) bool {
+	n := len(prog)
+	inPrint := false
+	operand := false // the last token ends an operand: a "/" after it divides
+	cont := false    // the last token lets the statement go on past a newline
+	depth := 0       // parentheses open inside the current print statement
+	header := false  // the last token is if, while or for: its "(" opens a condition
+	var heads []bool // per open parenthesis: does it close a condition?
+	for i := 0; i < n; {
+		c := prog[i]
+		switch {
+		case c == ' ' || c == '\t' || c == '\r':
+			i++
+			continue
+		case c == '\\' && i+1 < n && prog[i+1] == '\n':
+			i += 2
+			continue
+		case c == '\n':
+			if !cont {
+				inPrint = false
+				operand = false
+			}
+			i++
+			continue
+		case c == '#':
+			for i < n && prog[i] != '\n' {
+				i++
+			}
+			continue
+		case c == '"':
+			i++
+			for i < n && prog[i] != '"' {
+				if prog[i] == '\\' {
+					i++
+				}
+				i++
+			}
+			if i >= n {
 				return false
 			}
-			end++
+			i++
+			operand, cont, header = true, false, false
+			continue
+		case c == '/' && !operand:
+			i++
+			for i < n && prog[i] != '/' {
+				if prog[i] == '\n' {
+					return false
+				}
+				if prog[i] == '\\' {
+					i++
+				} else if prog[i] == '[' {
+					// A bracket expression may hold a "/": [^/].
+					i++
+					if i < n && prog[i] == '^' {
+						i++
+					}
+					if i < n && prog[i] == ']' {
+						i++
+					}
+					for i < n && prog[i] != ']' && prog[i] != '\n' {
+						i++
+					}
+					if i < n && prog[i] == ']' {
+						i++
+					}
+					continue
+				}
+				i++
+			}
+			if i >= n {
+				return false
+			}
+			i++
+			operand, cont, header = true, false, false
+			continue
+		case c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'):
+			j := i
+			for j < n && (prog[j] == '_' || (prog[j] >= 'a' && prog[j] <= 'z') ||
+				(prog[j] >= 'A' && prog[j] <= 'Z') || (prog[j] >= '0' && prog[j] <= '9')) {
+				j++
+			}
+			word := prog[i:j]
+			header = false
+			i = j
+			switch word {
+			case "system":
+				return false
+			case "print", "printf":
+				inPrint, depth = true, 0
+				operand, cont = false, false
+			case "do", "else":
+				operand, cont = false, true
+			case "if", "while", "for":
+				// After the ")" of the condition a statement starts, and a
+				// "/" there opens a regular expression.
+				operand, cont, header = false, false, true
+				continue
+			case "return", "in", "case", "delete", "exit":
+				operand, cont = false, false
+			default: // getline too: getline / 2 divides
+				operand, cont = true, false
+			}
+			continue
+		case (c >= '0' && c <= '9') || c == '.':
+			for i < n && ((prog[i] >= '0' && prog[i] <= '9') || prog[i] == '.' ||
+				prog[i] == 'e' || prog[i] == 'E' || prog[i] == 'x' || prog[i] == 'X' ||
+				(prog[i] >= 'a' && prog[i] <= 'f') || (prog[i] >= 'A' && prog[i] <= 'F')) {
+				i++
+			}
+			operand, cont, header = true, false, false
+			continue
 		}
+		two := ""
+		if i+1 < n {
+			two = prog[i : i+2]
+		}
+		switch {
+		case c == '@':
+			return false
+		case two == "||" || two == "&&":
+			i += 2
+			operand, cont, header = false, true, false
+			continue
+		case c == '|':
+			return false
+		case two == "++" || two == "--":
+			// x++ / 2 divides, ++ /re/ would match: not told apart here.
+			if i+2 < n && strings.TrimLeft(prog[i+2:], " \t") != "" &&
+				strings.TrimLeft(prog[i+2:], " \t")[0] == '/' {
+				return false
+			}
+			header = false
+			i += 2
+			continue
+		case c == '>':
+			if inPrint && depth == 0 {
+				// print x > FILE; inside parentheses ">" compares.
+				return false
+			}
+		case c == '(':
+			depth++
+			heads = append(heads, header)
+		case c == ')':
+			if depth > 0 {
+				depth--
+			}
+			if k := len(heads) - 1; k >= 0 {
+				closes := heads[k]
+				heads = heads[:k]
+				if closes {
+					i++
+					header, operand, cont = false, false, true
+					continue
+				}
+			}
+		case c == ';' || c == '}':
+			inPrint = false
+		}
+		i++
+		header = false
+		operand = c == ')' || c == ']'
+		cont = c == ',' || c == '{'
 	}
 	return true
 }
-
-var (
-	awkSystemRe = regexp.MustCompile(`\bsystem\b`)
-	awkPrintRe  = regexp.MustCompile(`\bprintf?\b`)
-)
 
 // ── python ──────────────────────────────────────────────────────────────
 
@@ -663,12 +989,19 @@ var pythonRefusedNames = map[string]bool{
 	"import_module": true, "attrgetter": true, "methodcaller": true, "ctypes": true,
 	"pickle": true, "marshal": true, "kill": true, "fork": true, "putenv": true,
 	"setattr": true, "delattr": true, "spawn": true, "startfile": true,
-	"tempfile": true, "shutil": true, "io": true, "codecs": true,
+	"tempfile": true, "shutil": true, "io": true, "codecs": true, "remote_exec": true,
+}
+
+// pythonPathlibWriters are pathlib.Path methods (Python 3.14) that copy or
+// move files. Their names are common elsewhere (dict.copy), so they are
+// refused only when the code imports pathlib.
+var pythonPathlibWriters = map[string]bool{
+	"replace": true, "open": true, "copy": true, "copy_into": true, "move": true, "move_into": true,
 }
 
 var (
-	pyIdentRe = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
-	pyOpenRe  = regexp.MustCompile(`\bopen\b`)
+	pyIdentRe = lazyRegexp(`[A-Za-z_][A-Za-z0-9_]*`)
+	pyOpenRe  = lazyRegexp(`\bopen\b`)
 )
 
 // pythonCodeReadsOnly reports whether Python source, read conservatively as
@@ -681,13 +1014,21 @@ func pythonCodeReadsOnly(code string) bool {
 	if strings.TrimSpace(code) == "" || strings.Contains(code, "__") || pyPrivateAttrRe.MatchString(code) {
 		return false
 	}
+	for i := 0; i < len(code); i++ {
+		if code[i] >= 0x80 {
+			// Python folds identifiers to NFKC, so a fullwidth name runs as
+			// the ASCII one (an "open" or "exec" spelled in fullwidth
+			// letters) and the name checks below cannot see it.
+			return false
+		}
+	}
 	pathlib, ok := pythonImportsReadOnly(code)
 	if !ok {
 		return false
 	}
 	for _, id := range pyIdentRe.FindAllString(code, -1) {
 		if pythonRefusedNames[id] || strings.Contains(id, "getattr") ||
-			(pathlib && (id == "replace" || id == "open")) {
+			(pathlib && pythonPathlibWriters[id]) {
 			return false
 		}
 	}
@@ -747,7 +1088,7 @@ func pythonStripComments(code string) string {
 	return b.String()
 }
 
-var pyPrivateAttrRe = regexp.MustCompile(`\.\s*_`)
+var pyPrivateAttrRe = lazyRegexp(`\.\s*_`)
 
 // pythonImportsReadOnly checks every import statement: each must stand at
 // the start of a statement (after a newline or ;), import only
@@ -801,7 +1142,7 @@ func pythonImportsReadOnly(code string) (pathlib, ok bool) {
 	return pathlib, true
 }
 
-var pyImportWordRe = regexp.MustCompile(`\bimport\b`)
+var pyImportWordRe = lazyRegexp(`\bimport\b`)
 
 // pythonOpenReads reads the text after the name open: it must be a call
 // whose arguments are a path and, at most, a read mode ('r', 'rb', 'rt')

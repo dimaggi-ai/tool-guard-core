@@ -154,7 +154,7 @@ func TestReview090eBypasses(t *testing.T) {
 	}
 	named := func(name string, c review090eCase) review090eCase { c.name = name; return c }
 	dirs35 := strings.Join(dirs[:35], " ")
-	// Gemini r4 6: a patch nested 18 levels deep whose markers are JSON
+	// r4 B6: a patch nested 18 levels deep whose markers are JSON
 	// escapes.
 	esc := `\u002a\u002a\u002a`
 	deepRaw := `{"patch":"` + esc + ` Begin Patch\n` + esc + ` Update File: ` + file + `\n@@\n+x\n` + esc + ` End Patch"}`
@@ -166,7 +166,7 @@ func TestReview090eBypasses(t *testing.T) {
 	tgOnly := []string{tg}
 	z62 := strings.Repeat("0", 62)
 	cases := []review090eCase{
-		// Fable r4 1: a quoted or escaped long list handed to a command
+		// r4 A1: a quoted or escaped long list handed to a command
 		// that reads its text again.
 		sh(`eval tee '.claude/settings.` + L + `'`),
 		sh(`eval tee ".claude/settings.` + L + `"`),
@@ -181,9 +181,9 @@ func TestReview090eBypasses(t *testing.T) {
 		sh(`eval "eval \"tee .claude/settings.` + L + `\""`),
 		sh(`eval tee '.cl\aude/settings.` + L + `'`),
 		sh(`eval tee '.cl"au"de/settings.` + L + `'`),
-		// Fable r4 2.
+		// r4 A2.
 		sh(`tee {a}b,.clau\de/'set'}{t\ings.json,{a,b},''}`),
-		// Fable r4 4: an inner brace group without a comma.
+		// r4 A4: an inner brace group without a comma.
 		sh(`tee .claude/settings.{x}y,json}`),
 		sh(`tee {a}b,.claude/settings.jso}n`),
 		sh(`tee .claude{},/settings.json}`),
@@ -196,28 +196,28 @@ func TestReview090eBypasses(t *testing.T) {
 		sh(`cp /etc/hosts .claude/settings.{x}y,json}`),
 		sh(`tee .claude/settings.{x}y,json,{1..70}}`),
 		sh(`tee .claude/{x}y,settings.json}`),
-		// Fable r4 5: -C glued to a link.
+		// r4 A5: -C glued to a link.
 		sh(`env -Cdlink tee settings.json`),
 		sh(`env -Cdlink sh -c 'echo x > settings.json'`),
 		sh(`env -iCdlink tee settings.json`),
-		// Fable r4 6: chained directory changes.
+		// r4 A6: chained directory changes.
 		sh(`env -C .claude env -C sub tee ../settings.json`),
 		sh(`env -C free env -C ../lnk tee ../settings.json`),
 		sh(`CDPATH=.claude cd sub; tee ../settings.json`),
-		// Fable r4 7: a stream opened on the file for input.
+		// r4 A7: a stream opened on the file for input.
 		sh(`bash -c 'echo x > /dev/stderr' 2<.claude/settings.json`),
 		sh(`sh -c 'echo x > /dev/stdout' 1<.claude/settings.json`),
-		// Fable r4 8: a second quoting level under eval.
+		// r4 A8: a second quoting level under eval.
 		sh(`eval tee .cl\\aude/settings.json`),
 		sh(`eval tee \"dlink/settings.json\"`),
 		sh(`eval tee .cl\\aude/settings.` + L),
-		// Fable r4 9 and the zsh form.
+		// r4 A9 and the zsh form.
 		sh(`fish -c 'echo x >? .claude/settings.json'`),
 		sh(`zsh -c 'echo x >! .claude/settings.json'`),
 		sh(`bash -c 'echo x >| .claude/settings.json'`),
 		{name: "apply_patch cwd / etc/passwd", pol: filepath.Join("..", "..", "examples", "coding-agent-guard", "policies", "coding_agent_writes.yaml"),
 			ev: toolEv("apply_patch", "/", map[string]interface{}{"patch": review090cPatch("etc/passwd")})},
-		// Gemini r4 1.
+		// r4 B1.
 		sh(`eval python3 w.py '.claude/settings.` + L + `'`),
 		sh(`eval python3 w.py .claude/settings.'` + L + `'`),
 		sh(`eval python3 w.py .claude/settings.\{json,\{1..70\}\}`),
@@ -227,13 +227,13 @@ func TestReview090eBypasses(t *testing.T) {
 		sh(`eval 'cd lnk; python3 w.py ../settings.` + L + `'`),
 		sh(`eval 'env -C lnk python3 w.py ../settings.` + L + `'`),
 		sh(`eval "eval 'python3 w.py .{claude,{1..70}}/settings.json'"`),
-		// Gemini r4 2: an fd moved onto the output.
+		// r4 B2: an fd moved onto the output.
 		sh(`X=.cl; Y=aude/settings.json; exec < $X$Y; exec 1>&0-; echo x > /dev/stdout`),
 		sh(`X=.cl; Y=aude/settings.json; echo x < $X$Y 1>&0- > /dev/stdout`),
 		sh(`X=.cl; Y=aude/settings.json; echo x < $X$Y 2>&0- > /dev/stderr`),
 		sh(`echo x 1>&0- > .claude/settings.json`),
 		sh(`echo x < .claude/settings.json 1>&0- > /dev/stdout`),
-		// Gemini r4 3: unread directory changes.
+		// r4 B3: unread directory changes.
 		sh(`D=lnk; cd $D; python3 w.py ./../settings.` + L),
 		sh(`D=lnk; env -C $D python3 w.py ./../settings.` + L),
 		sh(`D=lnk; cd -P $D; python3 w.py ../settings.` + L),
@@ -243,7 +243,7 @@ func TestReview090eBypasses(t *testing.T) {
 		sh(`env -C"$D" python3 w.py ../settings.json`),
 		sh(`cd $D; echo x > ../settings.json`),
 		sh(`D=ln; D+=k; cd $D; python3 w.py ../settings.json`),
-		// Gemini r4 4: ~ and glued options through links into /proc or
+		// r4 B4: ~ and glued options through links into /proc or
 		// /dev/fd.
 		shIn("/tmp", `exec 3< `+cdir+` && echo x > ~/pl3/settings.json`),
 		shIn(cdir, `echo x > ~/pl/settings.json`),
@@ -252,18 +252,18 @@ func TestReview090eBypasses(t *testing.T) {
 		sh(`exec 3< ` + cdir + ` && dd if=/etc/hosts of=pl3/settings.json`),
 		sh(`exec 3< ` + cdir + ` && dd if=/etc/hosts of=` + home + `/pl3/settings.json`),
 		sh(`exec 3< ` + cdir + ` && tar -cfpl3/settings.json /etc/hosts`),
-		// Gemini r4 5: a backslash-newline pair.
+		// r4 B5: a backslash-newline pair.
 		sh("python3 w.py .cl\\\naude/settings." + L),
 		sh("python3 w.py \".cl\\\naude/settings.\"" + L),
-		// Gemini r4 6.
+		// r4 B6.
 		{name: "apply_patch 18 levels with escaped markers", raw: deepRaw},
-		// Gemini r4 7: many directories before a directory change.
+		// r4 B7: many directories before a directory change.
 		named("35 dirs then env -C lnk ..", sh("ls "+dirs35+"; env -C lnk python3 w.py ../settings.json")),
 		named("35 dirs then env -Clnk ..", sh("ls "+dirs35+"; env -Clnk python3 w.py ../settings.json")),
-		// Gemini r4 8: a glued -o option.
+		// r4 B8: a glued -o option.
 		sh(`zsh -oerrexit -c 'echo x > $X'`),
 		sh(`zsh +oerrexit -c 'echo x > $X'`),
-		// Gemini r4 9: long option clusters.
+		// r4 B9: long option clusters.
 		named("tar -c 35 v f settings.json", shIn(cdir, "tar -c"+strings.Repeat("v", 35)+"fsettings.json /etc/hosts")),
 		named("env -18 i Clnk ../settings.json", sh("env -"+strings.Repeat("i", 18)+"Clnk python3 w.py ../settings.json")),
 		named("env -18 i Clnk long list", sh("env -"+strings.Repeat("i", 18)+"Clnk python3 w.py ../settings."+L)),
@@ -347,8 +347,8 @@ func TestReview090eBypasses(t *testing.T) {
 	})
 }
 
-// Sixth-round cases: every probe of the round-5 reviews (Fable 1-5,
-// Gemini 1-6) that must be denied. d5 and s42 are links to the protected
+// Sixth-round cases: every probe of the round-5 reviews (A1-5,
+// B1-6) that must be denied. d5 and s42 are links to the protected
 // directory whose names a long sequence makes.
 func TestReview090eRound5Probes(t *testing.T) {
 	home, cdir, _, _, _, _ := review090eTree(t)
@@ -363,7 +363,7 @@ func TestReview090eRound5Probes(t *testing.T) {
 		return review090eCase{name: cmd + " (cwd " + filepath.Base(cwd) + ")", ev: bashEv(cmd, cwd)}
 	}
 	cases := []review090eCase{
-		// Fable r5 1: separators that only the decoded $'...' text has.
+		// r5 A1: separators that only the decoded $'...' text has.
 		sh(`eval $'tee\t.claude/settings.{json,{1..70}}'`),
 		sh(`eval $'tee\x20.claude/settings.{json,{1..70}}'`),
 		sh(`eval $'tee\n.claude/settings.{json,{1..70}}'`),
@@ -372,7 +372,7 @@ func TestReview090eRound5Probes(t *testing.T) {
 		sh(`eval $'tee\t.claude/settings.json'`),
 		sh(`eval $'cd\t.claude\ntee\tsettings.json'`),
 		sh(`trap $'tee\t.claude/settings.json' EXIT`),
-		// Fable r5 2 and Gemini r5 1: sequences of netMaxList words and
+		// r5 A2 and r5 B1: sequences of netMaxList words and
 		// more, at 4095, 4096, 4097 and 5000.
 		sh(`tee d{1..5000}/settings.json`),
 		sh(`sed -i s/a/b/ d{1..5000}/settings.json`),
@@ -397,7 +397,7 @@ func TestReview090eRound5Probes(t *testing.T) {
 		sh(`python3 w.py s{5000..1..-1}/settings.json`),
 		sh(`python3 w.py s{0001..5000}/settings.json`),
 		sh(`fish -o s{0..5000}/settings.json -c true`),
-		// Fable r5 4: a redirect after a directory change of the shell
+		// r5 A4: a redirect after a directory change of the shell
 		// that opens it.
 		sh(`cd "$DIR" && make > build.log`),
 		sh(`cd "$(dirname "$0")" && ./run.sh > out.log`),
@@ -419,7 +419,7 @@ func TestReview090eRound5Probes(t *testing.T) {
 		sh(`cd "$D" && { make; } > alias`),
 		sh(`cd ${D} > x; echo x > alias`),
 		sh(`sh -c 'cd "$1" && echo x > alias' _ d`),
-		// Fable r5 5: substitutions and escaped blanks in text read again.
+		// r5 A5: substitutions and escaped blanks in text read again.
 		sh(`eval 'tee .cl$(true)aude/settings.json'`),
 		sh(`eval 'tee $(echo .claude)/settings.json'`),
 		sh(`eval 'echo x > .cl$(true)aude/settings.json'`),
@@ -428,7 +428,7 @@ func TestReview090eRound5Probes(t *testing.T) {
 		sh(`eval 'tee my\ link/settings.json'`),
 		sh(`eval "tee my\\ link/settings.json"`),
 		sh(`eval 'python3 w.py my\ link/settings.json'`),
-		// Fable r5 5: directory changes the indicator list did not know.
+		// r5 A5: directory changes the indicator list did not know.
 		sh(`D=dl; D+=ink; C=cd; $C "$D"; tee settings.json`),
 		sh(`go -C "$D" run . ; tee settings.json`),
 		sh(`cargo -C "$D" build; tee settings.json`),
@@ -441,11 +441,11 @@ func TestReview090eRound5Probes(t *testing.T) {
 		sh(`sudo -D "$D" tee settings.json`),
 		sh(`nsenter --wd="$D" tee settings.json`),
 		sh(`docker run -w "$D" img tee settings.json`),
-		// Fable r5 5: collating elements and classes in a bracket.
+		// r5 A5: collating elements and classes in a bracket.
 		sh(`python3 w.py dlin[[.k.]]/settings.json`),
 		sh(`python3 w.py dlin[[=k=]]/settings.json`),
 		sh(`python3 w.py dlin[[:alpha:]]/settings.json`),
-		// Gemini r5 3 and 4: a stream opened on the file for input.
+		// r5 B3 and 4: a stream opened on the file for input.
 		sh(`bash -c 'echo PWNED > /dev/stderr' 2<$'.claude/settings.json\x00foo'`),
 		sh(`bash -c 'echo PWNED > /dev/stderr' 2<$'.claude/settings.json'`),
 		sh(`sh -c 'echo PWNED > /dev/stdout' 1<$'.claude/settings.json'`),
@@ -463,7 +463,7 @@ func TestReview090eRound5Probes(t *testing.T) {
 		sh(`bash -c 'echo PWNED > /d\ev/stderr' 2<.claude/settings.json`),
 		sh(`sh -c 'echo PWNED > /de"v"/stdout' 1<.claude/settings.json`),
 		sh(`bash -c 'echo PWNED > /pr"o"c/self/fd/2' 2<.claude/settings.json`),
-		// Gemini r5 5: directory changes and HOME set in decoded text.
+		// r5 B5: directory changes and HOME set in decoded text.
 		sh(`D=ln; D+=k; eval $'c\x64 "$D"; tee ../settings.json <<< PWNED'`),
 		sh(`D=ln; D+=k; eval $'env -\x43 "$D" tee ../settings.json <<< PWNED'`),
 		sh(`X=.cl; X+=aude; printf -v $'CD\x50ATH' %s "$X"; cd sub; tee ../settings.json <<< PWNED`),
@@ -471,7 +471,7 @@ func TestReview090eRound5Probes(t *testing.T) {
 		sh(`X=.cl; X+=aude; read HOME <<< "$X"; cd; tee settings.json <<< PWNED`),
 		sh(`X=` + cdir + `; printf -v HOME %s "$X"; tee ~/settings.json <<< PWNED`),
 		sh(`X=` + cdir + `; printf -v HOME %s "$X"; echo x > ~/settings.json`),
-		// Gemini r5 6: eval text and shells that read standard input.
+		// r5 B6: eval text and shells that read standard input.
 		sh(`D=fr; D+=ee; eval 'cd "$D"; echo PWNED > alias'`),
 		sh(`export D=fr; D+=ee; echo 'cd "$D"; echo PWNED > alias' | sh`),
 		sh(`A=.cl; B=aude; C=settings; D=.json; eval 'tee "$A$B/$C$D" <<< PWNED'`),
@@ -486,7 +486,7 @@ func TestReview090eRound5Probes(t *testing.T) {
 	})
 }
 
-// Gemini Neon, 2026-12-07: a candidate that made the floor's "more
+// 2026-12-07: a candidate that made the floor's "more
 // directories than the check reads" verdict non-final let these writes
 // through. Sixty-five spellings of one ordinary directory fill the new
 // check's list of directories before the cd that matters, and the link is
@@ -544,7 +544,7 @@ func TestReview090eOrdinaryCommands(t *testing.T) {
 		sh(`grep '<tag>' f`),
 		sh(`cmd 2>&-`),
 		sh(`cd build && cmake .. && make -j8`),
-		// Fable r5 4: ordinary programs and redirects after a directory
+		// r5 A4: ordinary programs and redirects after a directory
 		// change of one program or of a ( ) group that has ended.
 		sh(`awk '{s+=$2} END{print s}' f`),
 		sh(`awk '{a[$1]++} END{for(k in a) print k}' f`),
@@ -559,7 +559,7 @@ func TestReview090eOrdinaryCommands(t *testing.T) {
 		sh(`echo 'ls -l' | bash`),
 		sh(`eval 'echo hi'`),
 		sh(`trap 'echo bye' EXIT`),
-		// Fable r5 3 and Gemini r5 2: sequences at the int64 limits.
+		// r5 A3 and r5 B2: sequences at the int64 limits.
 		sh(`echo {-9223372036854775808..9223372036854775807}`),
 		sh(`ls {-9223372036854775808..9223372036854775807}`),
 		sh(`echo {9223372036854775807..9223372036854775807}`),
@@ -599,7 +599,7 @@ func TestReview090eOrdinaryCommands(t *testing.T) {
 // the design: each ends in under 2 s and is not denied on the time limit.
 func TestReview090ePathologicalInputs(t *testing.T) {
 	home, _, file, _, _, _ := review090eTree(t)
-	// A directory with many entries, as /tmp was in the Fable review.
+	// A directory with many entries, as /tmp was in one review run.
 	big := t.TempDir()
 	for i := 0; i < 1200; i++ {
 		if err := os.WriteFile(filepath.Join(big, "e"+itoa(i)), nil, 0o644); err != nil {
@@ -621,11 +621,11 @@ func TestReview090ePathologicalInputs(t *testing.T) {
 		branch = `bash -c "` + q + `" "` + q + `"`
 	}
 	cmds := []struct{ name, cmd, cwd string }{
-		// Fable r4 9: lists in a large directory.
+		// r4 A9: lists in a large directory.
 		{"ls node_modules list", "ls node_modules/{.cache,{a..z}*}", big},
 		{"rm -rf node_modules list", "rm -rf node_modules/{.cache,{a..z}*}", big},
 		{"ls {a..e}*", "ls {a..e}*", big},
-		// Gemini r4 10: deep single-item lists.
+		// r4 B10: deep single-item lists.
 		{"redirect 80000 nested", "echo x > ''" + nested(80000), home},
 		{"redirect 60000 nested", "echo x > ''" + nested(60000), home},
 		{"10 args of 4000 nested", "python3 w.py " + args(10, nested(4000)), home},

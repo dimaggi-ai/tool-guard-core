@@ -118,8 +118,13 @@ func EvalConditionWithDetail(cond domain.Condition, fields map[string]interface{
 const reversibilityReasonKey = "\x00reversibility_reason"
 
 // reversibilityDetail is the detail of a matched reversibility leaf: the
-// class and what in the call set it.
+// class and what in the call set it. For the two classes the floor
+// escalates only together with a risk, the risk comes first: it is what the
+// rule protects (the URL a later push uses, a file outside the working
+// directory, data sent over the network), and the class says only that the
+// classifier could not show the call to be harmless.
 func reversibilityDetail(fields map[string]interface{}) string {
+	ensureReversibility(fields, false)
 	class, _ := fields["reversibility"].(string)
 	why, _ := fields[reversibilityReasonKey].(string)
 	detail := ""
@@ -131,15 +136,14 @@ func reversibilityDetail(fields map[string]interface{}) string {
 	default:
 		detail = "classified " + class + ": " + why
 	}
-	// For the two classes the floor escalates only together with a risk,
-	// name the risk too.
 	if class == string(Unknown) || class == string(Recoverable) {
+		ensureReversibility(fields, true)
 		if risk, _ := fields["reversibility_risk"].(string); risk != "" && risk != RiskNone {
-			riskWhy, _ := fields[reversibilityRiskReasonKey].(string)
-			detail += "; risk " + risk
-			if riskWhy != "" {
-				detail += ": " + riskWhy
+			lead := "risk " + risk
+			if riskWhy, _ := fields[reversibilityRiskReasonKey].(string); riskWhy != "" {
+				lead += ": " + riskWhy
 			}
+			detail = lead + "; " + detail
 		}
 	}
 	return detail
@@ -361,6 +365,9 @@ func evalLeaf(field string, op domain.Operator, value interface{}, fields map[st
 
 // resolveField resolves a dot-notation field path against the fields map.
 func resolveField(path string, fields map[string]interface{}) (interface{}, bool) {
+	if strings.HasPrefix(path, "reversibility") {
+		ensureReversibility(fields, strings.HasPrefix(path, "reversibility_risk"))
+	}
 	// Try exact match first
 	if v, ok := fields[path]; ok {
 		return v, true
@@ -541,6 +548,17 @@ func toFloat64(v interface{}) *float64 {
 
 // FlattenEnvelope converts an ActionEnvelope into a flat field map for condition evaluation.
 func FlattenEnvelope(env *domain.ActionEnvelope) map[string]interface{} {
+	fields := flattenEnvelope(env)
+	ensureReversibility(fields, true)
+	return fields
+}
+
+// flattenEnvelope is FlattenEnvelope with the reversibility fields left
+// pending: "reversibility" and "reversibility_risk" are computed the first
+// time a condition reads them (see ensureReversibility). The risk runs the
+// whole coding-agent shell guard over the command, so a policy set that never
+// reads these fields does not pay for it on every call.
+func flattenEnvelope(env *domain.ActionEnvelope) map[string]interface{} {
 	fields := make(map[string]interface{})
 
 	// Identity
@@ -556,12 +574,9 @@ func FlattenEnvelope(env *domain.ActionEnvelope) map[string]interface{} {
 	// derived from the tool name/group and parameter shape. Exposed as the
 	// "reversibility" leaf field so a policy can gate on it, e.g.
 	// {field: reversibility, operator: eq, value: irreversible}. See
-	// reversibility.go and policies/irreversibility_floor.yaml.
-	class, why := ExplainReversibility(*env)
-	fields["reversibility"] = string(class)
-	if why != "" {
-		fields[reversibilityReasonKey] = why
-	}
+	// reversibility.go and policies/irreversibility_floor.yaml. It and
+	// "reversibility_risk" are computed on first read.
+	fields[pendingReversibilityKey] = &pendingReversibility{env: *env}
 
 	// Extract amount from parameters. If the envelope sends a
 	// malformed amount (`"amount": "abc"`, `"amount": {}`, negative
@@ -582,14 +597,6 @@ func FlattenEnvelope(env *domain.ActionEnvelope) map[string]interface{} {
 				fields["parameters."+k] = v
 			}
 		}
-	}
-
-	// Reversibility risk: what else makes the call risky (reversibility_risk.go).
-	// The floor escalates an unknown call only when this is not "none".
-	risk, riskWhy := ReversibilityRisk(*env, class, guardCwd(fields))
-	fields["reversibility_risk"] = risk
-	if riskWhy != "" {
-		fields[reversibilityRiskReasonKey] = riskWhy
 	}
 
 	// Agent metadata

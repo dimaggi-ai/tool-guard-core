@@ -4,7 +4,6 @@ import (
 	"os"
 	stdpath "path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -92,14 +91,14 @@ var shellClosers = map[string]bool{"fi": true, "done": true}
 // comment, a here-document or here-string, a ${…} expansion, arithmetic
 // expansion and a case command. With one of them present the segments the
 // tokenizer returns are not trusted.
-var shellAnomalyRe = regexp.MustCompile(`(^|[\s;|&(){}])#|<<|\$\{|\$\(\(|(^|[\s;|&(])case\s`)
+var shellAnomalyRe = lazyRegexp(`(^|[\s;|&(){}])#|<<|\$\{|\$\(\(|(^|[\s;|&(])case\s`)
 
 // homeVarRe matches $HOME and ${HOME} where the name ends.
-var homeVarRe = regexp.MustCompile(`\$\{HOME\}|\$HOME\b`)
+var homeVarRe = lazyRegexp(`\$\{HOME\}|\$HOME\b`)
 
 // extglobRe matches one innermost extended-glob group: @(a|b), ?(a), +(a),
 // *(a), !(a).
-var extglobRe = regexp.MustCompile(`[@?+*!]\([^()]*\)`)
+var extglobRe = lazyRegexp(`[@?+*!]\([^()]*\)`)
 
 // maxShellFragments bounds the fragments of one command. A command with more
 // is not checked and is denied.
@@ -130,6 +129,13 @@ func shellFragments(cmd string) (frags, homeAlts []string, over bool) {
 	if decoded := decodeShellEscapes(cmd); decoded != cmd {
 		texts = append(texts, decoded)
 	}
+	// The same texts with the zsh flag groups of ${(FLAGS)X:-WORD} taken
+	// out, so WORD is read (zshParamFlags).
+	for _, text := range texts {
+		if flat := zshParamFlags(text); flat != text {
+			texts = append(texts, flat)
+		}
+	}
 	for _, text := range texts {
 		var alts []string
 		frags, alts, over = appendShellFragments(frags, seen, text)
@@ -142,7 +148,7 @@ func shellFragments(cmd string) (frags, homeAlts []string, over bool) {
 }
 
 // shellEscapeRe matches one \xHH, \uHHHH, \UHHHHHHHH or octal escape.
-var shellEscapeRe = regexp.MustCompile(`\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,4})`)
+var shellEscapeRe = lazyRegexp(`\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,4})`)
 
 // decodeShellEscapes replaces each escape shellEscapeRe matches with the
 // character it names.
@@ -175,6 +181,83 @@ func decodeWindowsShellEscapes(s string) string {
 		start = loc[1]
 	}
 	b.WriteString(s[start:])
+	return b.String()
+}
+
+// windowsNativeTexts are the readings of a command text by a native
+// Windows shell, which keeps a backslash as a path separator: the text and
+// its decoded escapes, each with backslashes as slashes.
+//
+// Native shells have no here-documents. A body after << is input to a
+// program, and there a backslash before $ or ` keeps the expansion from
+// happening (`echo \$HOME` prints $HOME). Those backslashes stay, so the
+// body is not read as the path /$HOME.
+func windowsNativeTexts(cmd string) []string {
+	texts := []string{cmd, decodeWindowsShellEscapes(cmd)}
+	for i, text := range texts {
+		texts[i] = windowsNativeSlashes(text)
+	}
+	return texts
+}
+
+func windowsNativeSlashes(s string) string {
+	var b strings.Builder
+	var due []hereDocDue
+	single, double := false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '\\':
+			// Outside single quotes the next byte is escaped for a POSIX
+			// shell: it neither opens nor closes a quote.
+			b.WriteByte('/')
+			if !single && i+1 < len(s) && s[i+1] != '\\' {
+				i++
+				b.WriteByte(s[i])
+			}
+			continue
+		case single:
+			single = c != '\''
+		case double:
+			double = c != '"'
+		case c == '\'':
+			single = true
+		case c == '"':
+			double = true
+		case strings.HasPrefix(s[i:], "<<<"):
+			b.WriteString("<<<")
+			i += 2
+			continue
+		case strings.HasPrefix(s[i:], "<<"):
+			if d, next, ok := readHereDocOp(s, i); ok {
+				due = append(due, d)
+				b.WriteString(strings.ReplaceAll(s[i:next], `\`, "/"))
+				i = next - 1
+				continue
+			}
+		case c == '\n' && len(due) > 0:
+			b.WriteByte(c)
+			for _, d := range due {
+				end, next := hereDocBodyAt(s, i+1, d)
+				body := s[i+1 : end]
+				for k := 0; k < len(body); k++ {
+					if body[k] != '\\' {
+						b.WriteByte(body[k])
+					} else if k+1 < len(body) && (body[k+1] == '$' || body[k+1] == '`') {
+						b.WriteString(body[k : k+2])
+						k++
+					} else {
+						b.WriteByte('/')
+					}
+				}
+				b.WriteString(strings.ReplaceAll(s[end:next], `\`, "/"))
+				i = next - 1
+			}
+			due = nil
+			continue
+		}
+		b.WriteByte(c)
+	}
 	return b.String()
 }
 
@@ -223,7 +306,7 @@ func isShellSplit(r rune) bool {
 // otherTildeRe matches a word that bash reads under a directory this check
 // does not know: ~+ and ~- (the current and the previous directory, also
 // with a number), and ~NAME (the home directory of a user).
-var otherTildeRe = regexp.MustCompile(`^~([+-][0-9]*|[A-Za-z0-9._][A-Za-z0-9._-]*)(/|$)`)
+var otherTildeRe = lazyRegexp(`^~([+-][0-9]*|[A-Za-z0-9._][A-Za-z0-9._-]*)(/|$)`)
 
 // procCwdRe matches a path through the working directory of a process, and
 // a path under an open file descriptor (/dev/fd/3/x, /proc/self/fd/3/x). A
@@ -234,7 +317,7 @@ var otherTildeRe = regexp.MustCompile(`^~([+-][0-9]*|[A-Za-z0-9._][A-Za-z0-9._-]
 // well: the command can open it on the protected file (exec 3<FILE). The
 // standard output and error (/dev/stdout, /dev/stderr, /dev/fd/1, /dev/fd/2)
 // are not; otherTildeWord and knownStream read those.
-var procCwdRe = regexp.MustCompile(`/proc/[^/]+/(task/[^/]+/)?((cwd|root)(/|$)|fd/[^/]+/[^/]|fd/(0|[3-9]|[1-9][0-9]+)$)|/dev/fd/[^/]+/[^/]|/dev/(stdin|stdout|stderr)/[^/]|/dev/fd/(0|[3-9]|[1-9][0-9]+)$|/dev/stdin$`)
+var procCwdRe = lazyRegexp(`/proc/[^/]+/(task/[^/]+/)?((cwd|root)(/|$)|fd/[^/]+/[^/]|fd/(0|[3-9]|[1-9][0-9]+)$)|/dev/fd/[^/]+/[^/]|/dev/(stdin|stdout|stderr)/[^/]|/dev/fd/(0|[3-9]|[1-9][0-9]+)$|/dev/stdin$`)
 
 // collapseSlashDots removes the empty and "." components of a path, which
 // the kernel skips: /proc/self//cwd and /proc/self/./cwd are /proc/self/cwd.
@@ -303,11 +386,11 @@ func procDirUnknown(p string) bool {
 // its working directory, its root, its program, and its open descriptors.
 // Other files of /proc (/proc/sys/vm/drop_caches, /proc/self/oom_score_adj)
 // are plain files of the kernel.
-var procLinkRe = regexp.MustCompile(`^/proc/[^/]+/(task/[^/]+/)?(cwd|root|exe|fd|fd/[^/]+|map_files|map_files/[^/]+)$`)
+var procLinkRe = lazyRegexp(`^/proc/[^/]+/(task/[^/]+/)?(cwd|root|exe|fd|fd/[^/]+|map_files|map_files/[^/]+)$`)
 
 // streamTargetRe matches the standard output and error of the shell under
 // their device names.
-var streamTargetRe = regexp.MustCompile(`^/dev/(stdout|stderr|fd/[12])$|^/proc/(self|thread-self)/fd/[12]$`)
+var streamTargetRe = lazyRegexp(`^/dev/(stdout|stderr|fd/[12])$|^/proc/(self|thread-self)/fd/[12]$`)
 
 // knownStream reports whether a redirection target is the standard output
 // or error of the shell, in a command that puts no other file on those
@@ -463,7 +546,184 @@ func holdsUnknownDir(word string) bool {
 // networkURLRe matches a word that holds a network address. The text after
 // the scheme starts with a host name, so it is not a path on this machine.
 // A file:// address is not matched: it names a local path.
-var networkURLRe = regexp.MustCompile(`(^|[^A-Za-z0-9+.-])(https?|ftp|ssh|git|wss?)://[^/]`)
+var networkURLRe = lazyRegexp(`(^|[^A-Za-z0-9+.-])(https?|ftp|ssh|git|wss?)://[^/]`)
+
+// paramOpRe matches the head of the body of a ${…} expansion whose value can
+// be text written in it: an optional zsh flag group (or the mark
+// zshParamFlags leaves for one) and modifiers, the name (a name, a number or
+// a special parameter) with an optional subscript, and the operator. Group 1
+// is the operator.
+var paramOpRe = lazyRegexp(`^(?:\([^)]*\)|\x01)?[!#=~^+]*(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?!$-])(?:\[[^\]]*\])?(:?[-=+?]|/[/#%]?)`)
+
+// paramTailOpRe matches the operator after a nested expansion that zsh reads
+// in place of the name, as in ${${X}:-WORD}. Group 1 is the operator.
+var paramTailOpRe = lazyRegexp(`^(:?[-=+?]|/[/#%]?)`)
+
+// zshParamFlagRe matches the start of a zsh ${(FLAGS)…} expansion.
+var zshParamFlagRe = lazyRegexp(`\$\{\(([^()]*)\)`)
+
+// zshParamFlags returns the text with each zsh flag group ${(FLAGS) written
+// as ${, so the plain text is not split at its parentheses. A group with a
+// case flag (L, U or C) leaves the mark \x01: zsh changes the letter case of
+// WORD in ${(L)X:-WORD}.
+func zshParamFlags(s string) string {
+	return zshParamFlagRe.ReplaceAllStringFunc(s, func(m string) string {
+		if strings.ContainsAny(m[3:len(m)-1], "LUC") {
+			return "${\x01"
+		}
+		return "${"
+	})
+}
+
+// maxParamDepth bounds the nesting of ${…} expansions paramWordForms reads.
+const maxParamDepth = 8
+
+// maxParamForms bounds the forms paramWordForms returns for one word.
+const maxParamForms = 256
+
+// paramWordForms returns the forms of a word of the plain text: the word as
+// written, in which a ${…} expansion is any text, and the word with an
+// expansion replaced by text written in it. bash 5.3 and zsh give WORD for
+// ${X:-WORD} and ${X-WORD} when X is unset (or empty), and for ${X:=WORD} and
+// ${X=WORD}; they give WORD for ${X:+WORD} and ${X+WORD} when X is set, and
+// print WORD for ${X?WORD}. zsh gives REP for ${X/pat/REP}, ${X//pat/REP},
+// ${X/#pat/REP} and ${X/%pat/REP} when X is unset and the pattern matches the
+// empty text (bash gives the empty text); a / can be in the pattern, so the
+// text after each / is read as REP. zsh also reads a nested expansion in place
+// of the name (${${X:-WORD}}), and changes the letter case of the text with
+// the flags L, U and C and the modifiers :l and :u; such a text is read in
+// lower, upper and capitalized case too. WORD and REP are read the same way,
+// so a nested expansion is followed. bash ends the expansion at the first }
+// that no inner ${ opened and zsh counts each {; both ends are read. over is
+// true when the word has more than maxParamForms forms or more than
+// maxParamDepth nested expansions: the caller fails closed.
+func paramWordForms(word string) (forms []string, over bool) {
+	if !strings.Contains(word, "${") {
+		return []string{word}, false
+	}
+	return paramForms(word, 0)
+}
+
+func paramForms(s string, depth int) ([]string, bool) {
+	i := strings.Index(s, "${")
+	if i < 0 {
+		return []string{s}, false
+	}
+	if depth > maxParamDepth {
+		return nil, true
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, end := range paramEnds(s, i+1) {
+		body := s[i+2 : end]
+		if end < len(s) && s[end] == '}' {
+			end++
+		}
+		choices := []string{s[i:end]}
+		words, fold := paramWords(body)
+		for _, w := range words {
+			sub, over := paramForms(w, depth+1)
+			if over {
+				return nil, true
+			}
+			for _, f := range sub {
+				choices = append(choices, f)
+				if fold {
+					choices = append(choices, strings.ToLower(f), strings.ToUpper(f), capitalizeWords(f))
+				}
+			}
+		}
+		rest, over := paramForms(s[end:], depth)
+		if over || len(out)+len(choices)*len(rest) > maxParamForms {
+			return nil, true
+		}
+		for _, c := range choices {
+			for _, r := range rest {
+				if f := s[:i] + c + r; !seen[f] {
+					seen[f] = true
+					out = append(out, f)
+				}
+			}
+		}
+	}
+	return out, false
+}
+
+// paramEnds returns the index of the } that closes the ${ whose { is at
+// s[open], as bash and as zsh read it, or len(s) when none does.
+func paramEnds(s string, open int) []int {
+	var ends []int
+	for _, plain := range []bool{false, true} {
+		depth, end := 1, len(s)
+		for k := open + 1; k < len(s); k++ {
+			if s[k] == '{' && (plain || s[k-1] == '$') {
+				depth++
+			} else if s[k] == '}' {
+				if depth--; depth == 0 {
+					end = k
+					break
+				}
+			}
+		}
+		if len(ends) == 0 || ends[0] != end {
+			ends = append(ends, end)
+		}
+	}
+	return ends
+}
+
+// paramWords returns the texts the body of a ${…} expansion can give, and
+// whether zsh can change their letter case.
+func paramWords(body string) (words []string, fold bool) {
+	op, rest := "", ""
+	head := strings.TrimPrefix(body, "\x01")
+	fold = len(head) < len(body)
+	if strings.HasPrefix(head, "${") {
+		// zsh: a nested expansion in place of the name gives its text.
+		inner := paramEnds(head, 1)[0]
+		if inner < len(head) {
+			inner++
+		}
+		words = append(words, head[:inner])
+		tail := head[inner:]
+		fold = fold || strings.Contains(tail, ":l") || strings.Contains(tail, ":u")
+		if m := paramTailOpRe.FindStringSubmatchIndex(tail); m != nil {
+			op, rest = tail[m[2]:m[3]], tail[m[1]:]
+		}
+	} else if m := paramOpRe.FindStringSubmatchIndex(body); m != nil {
+		op, rest = body[m[2]:m[3]], body[m[1]:]
+	}
+	switch {
+	case op == "":
+	case op[0] != '/':
+		words = append(words, rest)
+	default:
+		for k := 0; k < len(rest); k++ {
+			if rest[k] == '/' {
+				words = append(words, rest[k+1:])
+			}
+		}
+	}
+	return words, fold
+}
+
+// capitalizeWords returns s with the first letter of each run of letters and
+// digits in upper case and the others in lower case, as the zsh C flag does.
+func capitalizeWords(s string) string {
+	b := []byte(s)
+	start := true
+	for k, c := range b {
+		alnum := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+		switch {
+		case alnum && start && c >= 'a' && c <= 'z':
+			b[k] = c - 'a' + 'A'
+		case alnum && !start && c >= 'A' && c <= 'Z':
+			b[k] = c - 'A' + 'a'
+		}
+		start = !alnum
+	}
+	return string(b)
+}
 
 func appendShellFragments(frags []string, seen map[string]bool, cmd string) (out, homeAlts []string, over bool) {
 	add := func(f string) {
@@ -476,20 +736,34 @@ func appendShellFragments(frags []string, seen map[string]bool, cmd string) (out
 		if strings.HasPrefix(word, "HOME=") {
 			homeAlts = append(homeAlts, word[len("HOME="):])
 		}
-		variants := []string{word}
-		if strings.ContainsRune(word, '{') {
-			if expanded, ok := expandBraces(word); ok {
-				variants = append(variants, expanded...)
+		// The word is also read with the text a ${X:-WORD} expansion
+		// can give in place of the expansion (paramWordForms).
+		forms, formsOver := paramWordForms(word)
+		if formsOver {
+			return nil, nil, true
+		}
+		var variants []string
+		for _, f := range forms {
+			variants = append(variants, f)
+			if strings.ContainsRune(f, '{') {
+				if expanded, ok := expandBraces(f); ok {
+					variants = append(variants, expanded...)
+				}
 			}
 		}
 		for _, v := range variants {
 			add(v)
 			// A drive colon belongs to the path, including inside an option
 			// or ${X:-PATH}. The generic punctuation split below drops it.
+			// The drive path starts only where the rules below start a
+			// path: at the start of a part, after a sign or a colon, after
+			// a glue character (a@PATH), or inside a short option cluster.
+			// A drive word after other text (x[C:/f], aC:/f) is no more a
+			// path than x[/f] is.
 			if runtime.GOOS == "windows" {
 				for _, part := range strings.FieldsFunc(v, func(r rune) bool { return strings.ContainsRune("=,{}", r) }) {
 					for i := 0; i+2 < len(part); i++ {
-						if isWindowsDriveLetterPath(part[i:]) {
+						if driveFragmentStart(part, i) && isWindowsDriveLetterPath(part[i:]) {
 							add(part[i:])
 							break
 						}
@@ -500,7 +774,7 @@ func appendShellFragments(frags []string, seen map[string]bool, cmd string) (out
 				add(stripped)
 			}
 			if strings.ContainsAny(v, "=:,{}") {
-				for _, part := range strings.FieldsFunc(v, func(r rune) bool { return strings.ContainsRune("=:,{}", r) }) {
+				for _, part := range splitFragmentPunct(v) {
 					if strings.HasPrefix(part, "//") && networkURLRe.MatchString(v) {
 						continue // the host and path of a network address
 					}
@@ -548,6 +822,55 @@ func appendShellFragments(frags []string, seen map[string]bool, cmd string) (out
 	return frags, homeAlts, false
 }
 
+// splitFragmentPunct splits a word at = : , { and }. On Windows the colon
+// of a drive path (C:/x, after a character that is not a letter or a
+// digit) is part of the path and does not split it: x[C:/f] is no more a
+// path than x[/f] is, and the drive path itself is read whole above.
+func splitFragmentPunct(v string) []string {
+	var out []string
+	start := 0
+	for i := 0; i <= len(v); i++ {
+		if i < len(v) {
+			c := v[i]
+			if strings.IndexByte("=:,{}", c) < 0 || c == ':' && driveColonAt(v, i) {
+				continue
+			}
+		}
+		if i > start {
+			out = append(out, v[start:i])
+		}
+		start = i + 1
+	}
+	return out
+}
+
+// driveColonAt reports whether the colon at v[i] is the colon of a drive
+// path on Windows: one letter before it that does not end a longer name,
+// and a slash after it.
+func driveColonAt(v string, i int) bool {
+	if !netWindows || i < 1 || i+1 >= len(v) || !isDriveLetter(v[i-1]) || v[i+1] != '/' && v[i+1] != '\\' {
+		return false
+	}
+	if i >= 2 {
+		c := v[i-2]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' {
+			return false
+		}
+	}
+	return true
+}
+
+// driveFragmentStart reports whether a path can start at byte i of part, a
+// piece of a word between = , { and }: at its start, after a sign, a colon
+// or a glue character, or after the letters of a short option cluster
+// (-oC:/x).
+func driveFragmentStart(part string, i int) bool {
+	if i == 0 || strings.IndexByte("-+?:@%", part[i-1]) >= 0 {
+		return true
+	}
+	return len(part) > 2 && part[0] == '-' && part[1] != '-' && i <= 32
+}
+
 // fragmentForms returns the paths one fragment may name: the fragment, the
 // fragment under each directory in bases when it is relative, and, for a
 // tilde form, the fragment under each value the command assigns to HOME.
@@ -571,7 +894,7 @@ func fragmentForms(frag string, bases, homeAlts []string) []string {
 	if frag[0] == '-' || frag[0] == '+' {
 		return nil // an option; the value of a glued path option is its own fragment
 	}
-	if frag[0] != '/' {
+	if frag[0] != '/' && !windowsVolumeWord(frag) {
 		for _, base := range bases {
 			out = append(out, fragmentForms(strings.TrimRight(base, "/")+"/"+frag, nil, homeAlts)...)
 		}
@@ -953,8 +1276,8 @@ const (
 )
 
 var (
-	numberSeqRe = regexp.MustCompile(`^-?[0-9]+\.\.-?[0-9]+(\.\.-?[0-9]+)?$`)
-	letterSeqRe = regexp.MustCompile(`^[A-Za-z]\.\.[A-Za-z](\.\.-?[0-9]+)?$`)
+	numberSeqRe = lazyRegexp(`^-?[0-9]+\.\.-?[0-9]+(\.\.-?[0-9]+)?$`)
+	letterSeqRe = lazyRegexp(`^[A-Za-z]\.\.[A-Za-z](\.\.-?[0-9]+)?$`)
 )
 
 // unquoteWord removes the quote characters of a word and the backslash

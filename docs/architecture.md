@@ -186,13 +186,19 @@ and diagnostics), primary citations, suggested response, agent identity,
 exact evaluated amount (as IEEE-754 bits) and its parse status, chain links,
 signer, engine version, normalized policy-set hash, and schema version.
 Mutating any of those fields breaks
-`tg verify`. Escalation-resolution fields, `parameters_redacted`,
-`context_snapshot`, and the top-level agent token/cost counters are recorded
-but are not part of the canonical hash. Deep-evaluation `tokens_in` and
-`tokens_out` remain hash-bearing. The exact hashed sets are the immutable versioned
-structs in `pkg/audit/canonical.go`; records without `_canonical_v` use v1,
-while new records carry `_canonical_v: "v3"` (v2 plus the `llm_classify`
-judge records, `judge_evaluations`). Escalation approvals are
+`tg verify`. In v1 and v2, the escalation-resolution fields,
+`parameters_redacted`, `context_snapshot`, and the top-level agent token/cost
+counters are recorded but are not part of the canonical hash; the
+`tg verify` report's `note` names such fields and keys it does not know.
+Deep-evaluation `tokens_in` and `tokens_out` remain
+hash-bearing. The exact hashed sets are the immutable versioned structs in
+`pkg/audit/canonical.go`; records without `_canonical_v` use v1, while new
+records carry `_canonical_v: "v3"`. v3 is v2 plus the `llm_classify` judge
+records (`judge_evaluations`) and every field v2 left out, so every field of
+a v3 record is hashed. `tg verify` rejects a v3 record with a key it does
+not know, and rejects a record of any version with a duplicate key (also a
+key repeated in another letter case), because the JSON decoder keeps only
+one of the values. Escalation approvals are
 written as their own chained entries, so the approval record is itself
 tamper-evident. The v2 writer transition is a coordinated upgrade: 0.8 can
 verify a monotonic v1-to-v2 chain and rejects any later v1 record. A 0.7

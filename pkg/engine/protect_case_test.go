@@ -10,6 +10,18 @@ import (
 	"github.com/dimaggi-ai/tool-guard-core/pkg/domain"
 )
 
+// setCaseProbe replaces the case probe and returns the one it replaced. It
+// writes under the cache lock that ignoresCase reads the probe under: a
+// protected-path check that an earlier test left running after its time
+// limit (TestProtectedPathCheckHasATimeLimit) can still be reading it.
+func setCaseProbe(probe func(string) bool) func(string) bool {
+	caseProbeCache.Lock()
+	defer caseProbeCache.Unlock()
+	old := caseProbe
+	caseProbe = probe
+	return old
+}
+
 // withCaseProbe sets the answer of ignoresCase for the test and clears the
 // cache before and after.
 func withCaseProbe(t *testing.T, answer bool) {
@@ -19,10 +31,9 @@ func withCaseProbe(t *testing.T, answer bool) {
 		caseProbeCache.m = map[string]bool{}
 		caseProbeCache.Unlock()
 	}
-	old := caseProbe
-	caseProbe = func(string) bool { return answer }
+	old := setCaseProbe(func(string) bool { return answer })
 	reset()
-	t.Cleanup(func() { caseProbe = old; reset() })
+	t.Cleanup(func() { setCaseProbe(old); reset() })
 }
 
 // otherCaseCommands name a protected path in another letter case.

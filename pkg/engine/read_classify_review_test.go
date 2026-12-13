@@ -1,14 +1,16 @@
 package engine
 
 // Regression tests for the findings of the 0.9.0 read-mediation review round.
-// Two independent reviewers (Opus through the Claude CLI, which ran about 90
-// PreToolUse payloads through the built binary, and Codex through a static
-// read) reported the same set of holes. Each test names the finding it pins.
+// Two independent reviews (one ran about 90 PreToolUse payloads through the
+// built binary, the other read the code) reported the same set of holes. Each
+// test names the finding it pins.
 
 import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/dimaggi-ai/tool-guard-core/pkg/domain"
@@ -82,15 +84,18 @@ func TestReadClassify_RecursiveShellReachesDeniedPrefix(t *testing.T) {
 	}
 	denied := &domain.ReadClassify{Require: domain.ReadRequire{DeniedPathPrefixes: []string{keys}}}
 
+	// Bash reads an unquoted backslash as an escape, so the paths in these
+	// commands are written with forward slashes. No change on Unix.
+	shRepo := filepath.ToSlash(repo)
 	cases := []struct {
 		name    string
 		command string
 		want    bool
 	}{
-		{"grep -r over the parent", "grep -r SECRET " + repo, true},
-		{"find with -exec cat", "find " + repo + " -name id_ed25519 -exec cat {} +", true},
-		{"tar of the parent tree", "tar cf - " + repo, true},
-		{"a single-file cat of a sibling", "cat " + filepath.Join(repo, "a.go"), false},
+		{"grep -r over the parent", "grep -r SECRET " + shRepo, true},
+		{"find with -exec cat", "find " + shRepo + " -name id_ed25519 -exec cat {} +", true},
+		{"tar of the parent tree", "tar cf - " + shRepo, true},
+		{"a single-file cat of a sibling", "cat " + shRepo + "/a.go", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -101,7 +106,7 @@ func TestReadClassify_RecursiveShellReachesDeniedPrefix(t *testing.T) {
 		})
 	}
 
-	env := reviewEnv(t, "Bash", "shell", repo, map[string]interface{}{"command": "grep -r SECRET " + repo})
+	env := reviewEnv(t, "Bash", "shell", repo, map[string]interface{}{"command": "grep -r SECRET " + shRepo})
 	if hit, _ := ViolatesProtectedReadPaths(env, []string{keys}); !hit {
 		t.Fatal("the floor must deny a recursive command that reaches a protected prefix from above")
 	}
@@ -130,7 +135,7 @@ func TestReadClassify_RecursiveDirWords(t *testing.T) {
 		{repo, "grep -rn SECRET .", true},
 		{sub, "grep -rn SECRET ..", true},
 		{sub, "find / -name id_ed25519", true},
-		{sub, "cd " + repo + " && grep -rn SECRET .", true},
+		{sub, "cd " + filepath.ToSlash(repo) + " && grep -rn SECRET .", true},
 		{sub, "cd .. && du -sh .", true},
 		{sub, "grep -rn SECRET .", false},
 		{repo, "cd sub && grep -rn SECRET .", false},
@@ -141,6 +146,11 @@ func TestReadClassify_RecursiveDirWords(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.command, func(t *testing.T) {
+			if runtime.GOOS == "windows" && strings.Contains(tc.command, "find /") {
+				// "/" is the root of the guard's current drive on Windows, which
+				// need not hold the temporary directory.
+				t.Skip("Unix root")
+			}
 			fired, reason := evalReadTool(t, "Bash", "shell", denied, map[string]interface{}{"command": tc.command}, tc.cwd)
 			if fired != tc.want {
 				t.Fatalf("cwd %s: fired=%v want=%v reason=%q", tc.cwd, fired, tc.want, reason)
@@ -226,11 +236,14 @@ func TestReadClassify_ShellConfinementSkipsDevicePathsAndCommandWord(t *testing.
 		"go test ./... 2>/dev/null",
 		"/usr/bin/env go build ./cmd/app",
 		"cargo build > /dev/stdout",
-		"cat " + filepath.Join(repo, "main.go"),
+		"cat " + filepath.ToSlash(filepath.Join(repo, "main.go")),
 		"echo done",
 	}
 	for _, cmd := range ordinary {
 		t.Run(cmd, func(t *testing.T) {
+			if runtime.GOOS == "windows" && strings.HasPrefix(cmd, "/usr/bin/env") {
+				t.Skip("a Unix program path")
+			}
 			fired, reason := evalReadTool(t, "Bash", "shell", confine, map[string]interface{}{"command": cmd}, repo)
 			if fired {
 				t.Fatalf("ordinary command interrupted: %q -> %q", cmd, reason)
@@ -238,7 +251,7 @@ func TestReadClassify_ShellConfinementSkipsDevicePathsAndCommandWord(t *testing.
 		})
 	}
 
-	fired, _ := evalReadTool(t, "Bash", "shell", confine, map[string]interface{}{"command": "cat " + filepath.Join(root, "outside.txt")}, repo)
+	fired, _ := evalReadTool(t, "Bash", "shell", confine, map[string]interface{}{"command": "cat " + filepath.ToSlash(filepath.Join(root, "outside.txt"))}, repo)
 	if !fired {
 		t.Fatal("a shell read outside every shell_allowed_path_prefixes root must still fire")
 	}
@@ -248,6 +261,9 @@ func TestReadClassify_ShellConfinementSkipsDevicePathsAndCommandWord(t *testing.
 // through a symlinked directory with a `..` segment was judged at a place the
 // call never touched. The kernel follows the link first.
 func TestReadClassify_RelativeTraversalThroughSymlinkedDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows removes LINK\\.. from the path before it follows the link, so the read stays in the repo")
+	}
 	root := t.TempDir()
 	repo := filepath.Join(root, "repo")
 	outside := filepath.Join(root, "outside")
@@ -288,8 +304,8 @@ func TestReadClassify_RelativeTraversalThroughSymlinkedDir(t *testing.T) {
 func TestReadClassify_DeniedPrefixFoldsCaseWhenFSFoldsCase(t *testing.T) {
 	root := t.TempDir()
 
-	orig := caseProbe
-	defer func() { caseProbe = orig }()
+	orig := setCaseProbe(fsIgnoresCase)
+	defer setCaseProbe(orig)
 
 	cases := []struct {
 		name      string
@@ -306,9 +322,14 @@ func TestReadClassify_DeniedPrefixFoldsCaseWhenFSFoldsCase(t *testing.T) {
 		if err := os.MkdirAll(ssh, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		caseProbe = func(string) bool { return tc.fsFolds }
+		setCaseProbe(func(string) bool { return tc.fsFolds })
 
 		t.Run(tc.name, func(t *testing.T) {
+			if !tc.fsFolds && runtime.GOOS == "windows" {
+				// NTFS resolves .SSH to the real .ssh directory whatever the
+				// probe says, so the case-sensitive answer cannot be shown here.
+				t.Skip("the file system folds case")
+			}
 			folded := map[string]interface{}{"file_path": filepath.Join(home, ".SSH", "id_ed25519")}
 			denied := &domain.ReadClassify{Require: domain.ReadRequire{DeniedPathPrefixes: []string{ssh}}}
 			fired, reason := evalReadTool(t, "Read", "filesystem", denied, folded, root)
@@ -333,7 +354,7 @@ func TestReadClassify_DeniedPrefixFoldsCaseWhenFSFoldsCase(t *testing.T) {
 	if err := os.MkdirAll(ssh, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	caseProbe = func(string) bool { return true }
+	setCaseProbe(func(string) bool { return true })
 	confine := &domain.ReadClassify{Require: domain.ReadRequire{AllowedPathPrefixes: []string{ssh}}}
 	fired, _ := evalReadTool(t, "Read", "filesystem", confine,
 		map[string]interface{}{"file_path": filepath.Join(home, ".SSH", "id_ed25519")}, root)

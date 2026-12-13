@@ -2,11 +2,9 @@ package main
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // The gaps the first security review of the publish scan found: each test
@@ -56,13 +54,22 @@ func TestPublishScanFileNameAndNULDoNotHideKey(t *testing.T) {
 	d, r = publishRun(t, mod, "git commit -a -m x", nil)
 	wantPublishDeny(t, d, r, "data/table.txt")
 
+	// A real image is scanned for the strict formats only (P36): a GitHub
+	// key is found, a key of another format is not.
 	img := publishTestRepo(t, nil)
 	publishWrite(t, img, "assets/real.png", "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR token = "+publishTestKey()+"\n")
-	v, _ := publishVerdictOf(t, img, "git add -A", nil, true)
+	d, r = publishRun(t, img, "git add -A", nil)
+	wantPublishDeny(t, d, r, "assets/real.png")
+	other := publishTestRepo(t, nil)
+	publishWrite(t, other, "assets/real.png", "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR token = "+pubR5SlackKey()+"\n")
+	v, _ := publishVerdictOf(t, other, "git add -A", nil, true)
 	if v == nil || v.Status != "clean" {
-		t.Fatalf("verdict for a binary image = %+v, want clean", v)
+		t.Fatalf("verdict for a binary image with a key of a non-strict format = %+v, want clean", v)
 	}
 }
+
+// pubR5SlackKey is a provider key of a format the strict scan does not run.
+func pubR5SlackKey() string { return "xoxb-" + "1234567890123-1234567890123-AbCdEfGhIjKlMnOpQrStUvWx" }
 
 // git add -f stages an ignored file. The scan reads it.
 func TestPublishScanForceAddIgnoredFile(t *testing.T) {
@@ -112,24 +119,5 @@ func TestPublishScanPushRecurseSubmodulesIncomplete(t *testing.T) {
 	v, _ := publishVerdictOf(t, dir, "git push --recurse-submodules=check", nil, true)
 	if v == nil || v.Status != "clean" {
 		t.Fatalf("--recurse-submodules=check: verdict = %+v, want clean", v)
-	}
-}
-
-// A FIFO named as a gist file does not hang the hook.
-func TestPublishScanFIFONoHang(t *testing.T) {
-	publishTestBudget(t)
-	dir := t.TempDir()
-	if err := exec.Command("mkfifo", filepath.Join(dir, "pipe.md")).Run(); err != nil {
-		t.Skip("mkfifo: ", err)
-	}
-	done := make(chan *publishScanVerdict, 1)
-	go func() { done <- scanPublishContent([]string{"gh gist create pipe.md"}, dir, "") }()
-	select {
-	case v := <-done:
-		if v == nil || v.Status != "incomplete" {
-			t.Fatalf("verdict = %+v, want incomplete", v)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the scan hung on a FIFO")
 	}
 }

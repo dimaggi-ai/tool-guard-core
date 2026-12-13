@@ -83,7 +83,7 @@ func runExport(args []string, stdout, stderr io.Writer) int {
 	fs.Var(&actionSelectors, "action", "exact action_taken to include; repeat or comma-separate for OR")
 	verification := addAuditVerificationFlags(fs)
 	if err := fs.Parse(args); err != nil {
-		return 2
+		return flagParseExit(err)
 	}
 	if *filePath == "" {
 		fmt.Fprintln(stderr, "export: -file is required")
@@ -222,6 +222,10 @@ func openVerifiedAuditFileSet(activePath string, verification *auditVerification
 	}
 	if len(paths) > 1 {
 		report.Note = strings.TrimSpace(report.Note + " " + fmt.Sprintf("walked %d files (rotation set): %v", len(paths), paths))
+	}
+	if err := applyExpectedHash(report, fileSet.files, verification.expectHash); err != nil {
+		fileSet.close()
+		return nil, err
 	}
 	fileSet.report = report
 	return fileSet, nil

@@ -12,10 +12,12 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/dimaggi-ai/tool-guard-core/internal/shelltool"
 	"github.com/dimaggi-ai/tool-guard-core/pkg/domain"
@@ -54,6 +56,9 @@ import (
 // deny that tg-proxy applies, BEFORE policy evaluation. A policy cannot turn
 // it off (the point: the agent can edit the policy, but not these flags).
 func cmdHook(args []string) int {
+	// The process answers one call and exits: the checks of the call read
+	// one view of the file system, each path looked up once.
+	engine.RememberFileLookups()
 	// hookChildArg is internal: only the supervisor passes it.
 	if len(args) > 0 && args[0] == hookChildArg {
 		return runHook(args[1:], os.Stdin, os.Stdout)
@@ -75,11 +80,31 @@ var hookCallBudget = 9 * time.Second
 // decision and its audit record are dropped. written is set when the
 // decision of the call is written, so that runHook does not write a second
 // one when its timer fires before the call has returned.
+//
+// The other fields let runHook answer a call that ran past the budget as the
+// call itself would have: in its dialect, and with an audit record. The call
+// sets them, under mu, as it learns them.
 type hookGate struct {
 	mu        sync.Mutex
 	out       io.Writer
 	abandoned bool
 	written   bool
+	// deadline is when runHook stops waiting; zero when nothing waits.
+	deadline time.Time
+	dialect  string
+	agy      string // -antigravity-escalation
+	auditLog hookAuditLog
+	agentID  string
+	// env is a copy of the call's envelope, nil until the input is read.
+	env *domain.ActionEnvelope
+}
+
+// set updates the fields runHook needs to answer a call that ran past the
+// budget.
+func (g *hookGate) set(f func(g *hookGate)) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	f(g)
 }
 
 // runHook is the testable inner implementation of cmdHook. It accepts an
@@ -91,7 +116,7 @@ type hookGate struct {
 // denied. The evaluation is left to end on its own; its decision is not
 // written.
 func runHook(args []string, stdin io.Reader, stdout io.Writer) int {
-	g := &hookGate{out: stdout}
+	g := &hookGate{out: stdout, deadline: time.Now().Add(hookCallBudget), dialect: argsHookDialect(args), agy: "force_ask"}
 	done := make(chan int, 1)
 	go func() { done <- runHookCall(args, stdin, g) }()
 	timer := time.NewTimer(hookCallBudget)
@@ -116,13 +141,48 @@ func runHook(args []string, stdin io.Reader, stdout io.Writer) int {
 		return 0
 	}
 	g.abandoned = true
-	emitHookDecisionDialect(stdout, dialectBoth, "force_ask", "deny",
-		fmt.Sprintf("Tool Guard hook: the check did not end in %s, so the call is denied", hookCallBudget))
+	reason := fmt.Sprintf("Tool Guard hook: the check did not end in %s, so the call is denied", hookCallBudget)
+	emitHookDecisionDialect(stdout, g.dialect, g.agy, "deny", reason)
+	if g.auditLog.path != "" {
+		// The deny is written first: an audit write that is slow must not
+		// hold the answer. The record is best effort, as for any call
+		// without -dispatch.
+		env := g.env
+		if env == nil {
+			env = hookEnvelope("", hookInput{}, g.agentID)
+		}
+		g.auditLog.writtenAfterDecision(g.deadline).appendBestEffort(os.Stderr, env, nil, nil, "deny", reason)
+	}
 	return 0
+}
+
+// hookReviewerMargin is the time left for the hook after the escalation
+// reviewer is stopped: the decision and its audit record are written in it.
+const hookReviewerMargin = 500 * time.Millisecond
+
+// hookReviewerTimeout is the time limit of one -escalation-reviewer call:
+// the flag value, cut so the reviewer is stopped (with the programs it
+// started) before the budget of the call ends. Past the budget the hook
+// process exits, and a reviewer still running would be left behind.
+func hookReviewerTimeout(flagVal time.Duration, g *hookGate) time.Duration {
+	g.mu.Lock()
+	deadline := g.deadline
+	g.mu.Unlock()
+	if deadline.IsZero() {
+		return flagVal
+	}
+	if left := time.Until(deadline) - hookReviewerMargin; left < flagVal {
+		return max(left, 0)
+	}
+	return flagVal
 }
 
 // runHookCall evaluates one hook call and writes its decision through g.
 func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
+	// One decision: the protected paths are found on the file system once
+	// for all the checks of the call, not once for each reading of each
+	// parameter.
+	defer engine.BeginCallScope()()
 	fs := flag.NewFlagSet("hook", flag.ContinueOnError)
 	fs.SetOutput(io.Discard) // hooks stay quiet; we signal via JSON on stdout
 	policyDir := fs.String("policy-dir", "", "directory of *.yaml/*.yml policies (mutually exclusive with -policy)")
@@ -131,8 +191,8 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 	agentID := fs.String("agent-id", "coding-agent", "agent_id recorded on the synthesized envelope")
 	failClosed := fs.Bool("fail-closed", false, "on internal error, emit deny for every tool")
 	failOpen := fs.Bool("fail-open", false, "on internal error, emit allow for every tool (the default before 0.9.0). Without this flag and without a -fail-closed* flag, the hook fails closed for the groups shell, filesystem_writes and network_egress and for a payload it cannot parse. A -fail-closed* flag wins over -fail-open")
-	failClosedTools := fs.String("fail-closed-tools", "", "comma list of tool names to fail CLOSED for on internal error (others fail open); overrides -fail-closed's global behavior")
-	failClosedGroups := fs.String("fail-closed-groups", "", "comma list of tool groups (shell, filesystem_writes, filesystem, network_egress) to fail CLOSED for on internal error; a tool name the hook does not recognise is in group shell. A tool fails closed when its name is in -fail-closed-tools OR its group is listed here")
+	failClosedTools := fs.String("fail-closed-tools", "", "comma list of tool names to fail CLOSED for on internal error (others fail open); -fail-closed, when also given, still denies every tool")
+	failClosedGroups := fs.String("fail-closed-groups", "", "comma list of tool groups (shell, filesystem_writes, filesystem, network_egress) to fail CLOSED for on internal error; a tool name the hook does not recognise is in group shell. A tool fails closed when its name is in -fail-closed-tools OR its group is listed here. Any other group name is a flag error")
 	escalateAs := fs.String("escalate-as", "ask", "how a policy escalation is returned to the harness: ask (default) | deny. Use deny for a harness measured to run a call the hook answered ask to, or for an unattended run where nobody can answer a prompt. Any other value is treated as deny")
 	agyEscalation := fs.String("antigravity-escalation", "force_ask", "how an escalation is expressed to Antigravity: force_ask (default; the Antigravity hooks documentation says it prompts even where an \"Always Allow\" rule exists, which ask does not; not measured here) | ask (the harness's own value). Antigravity CLI 1.5.4 ran the call after either value when started with --dangerously-skip-permissions. See docs/support-matrix.md for the versions measured.")
 	dialectStr := fs.String("dialect", "auto", "hook payload and output dialect: auto | claude | antigravity. auto reads the input shape")
@@ -144,6 +204,8 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 	var protectReadPath repeatablePathFlag
 	fs.Var(&protectReadPath, "protect-read-path", "path prefix denied to reads as well as writes; repeat for multiple paths")
 	auditLog := fs.String("audit-log", "", "append each hook decision to this SHA-256 hash-chained JSONL log (tamper-evident, verify with `tg verify`); empty disables")
+	auditRotate := fs.Int64("audit-rotate-bytes", 0, "with -audit-log: before a record would make the log meet or exceed this many bytes, move it to the next numbered segment FILE.1, FILE.2, ... and start a new file, so each call checks only the current segment and its link to the previous one (tg verify still checks the whole set). 0 never rotates and checks the whole log on every call")
+	auditRequired := fs.Bool("audit-required", false, "with -audit-log: write the audit record before the decision is output, and deny an allowed or asked call whose record cannot be written (full disk, no permission, a lock wait over 2s, a broken or pruned chain). A deny keeps its own reason. Without this flag a failed write is reported on stderr and the decision stands. Ignored in -mode shadow; requires -audit-log")
 	unknownToolsDeny := fs.Bool("unknown-tools-deny", false, "deny any tool_name not declared in scope.tool_names of some loaded ENFORCEMENT policy (closes the tool-name-spoofing/new-tool-goes-ungoverned class); mirrors tg-proxy's -unknown-tools-deny")
 	dispatch := fs.String("dispatch", "", "gh_read: after policy evaluation allows a shell tool call (a known shell tool name, or a tool in group shell with a command parameter), allow verified gh reads; validated literal pwd/ls return no decision in the claude dialect and ask in other dialects; everything else asks and every internal error denies")
 
@@ -152,11 +214,33 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 	reviewerTimeout := fs.Duration("escalation-reviewer-timeout", 8*time.Second, "time limit for one -escalation-reviewer call; on timeout the escalation stands")
 	publishScan := fs.Bool("publish-scan", true, "before a shell call that runs git add, git commit, git push, gh gist create|edit, gh release create|upload|edit or gh api --input, scan the content it would publish for keys in a known provider format and set parameters.publish_scan to the verdict (status, files, rule ids; never the key). false turns the scan off; a publish_scan parameter the agent sends is removed either way. See cmd/tg/hook_publish_scan.go")
 	parseErr := fs.Parse(args)
+	if parseErr == nil {
+		parseErr = hookFlagError(fs, *policyDir, *policyFile, *failClosedGroups)
+	}
+	if parseErr == nil && *auditRequired && *auditLog == "" {
+		parseErr = errors.New("-audit-required requires -audit-log")
+	}
+	if parseErr == nil && *auditRotate < 0 {
+		parseErr = errors.New("-audit-rotate-bytes must be 0 or more")
+	}
+	if parseErr == nil && *auditRotate > 0 && *auditLog == "" {
+		parseErr = errors.New("-audit-rotate-bytes requires -audit-log")
+	}
+	hookLog := hookAuditLog{path: *auditLog, rotateBytes: *auditRotate}
+	// -audit-required writes the record before the decision is output, as
+	// -dispatch does, so a failed write can still change the decision.
+	// Shadow mode never denies, so the flag has no effect there.
+	auditFirst := *auditRequired && *modeStr != "shadow"
 	// Until input is decoded, auto has no known harness. Include both
 	// contracts on early errors so either harness receives the decision.
 	dialect := *dialectStr
 	if dialect != dialectClaude && dialect != dialectAntigravity {
 		dialect = dialectBoth
+	}
+	if parseErr == nil {
+		g.set(func(g *hookGate) {
+			g.dialect, g.agy, g.auditLog, g.agentID = dialect, *agyEscalation, hookLog, *agentID
+		})
 	}
 
 	failTools := csvSet(*failClosedTools)
@@ -182,54 +266,83 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 	// Other calls preserve the best-effort audit behavior.
 	emitAudited := func(dec, reason string, result *domain.EvaluationResult) {
 		g.mu.Lock()
-		defer g.mu.Unlock()
-		if g.abandoned {
+		stop := g.abandoned || g.written
+		g.mu.Unlock()
+		if stop {
+			// Past the budget runHook answered; a second decision (from
+			// the recover below, after a panic that followed the first
+			// one) is not written either.
 			return
 		}
-		stdout := g.out
+		// The record that is written before the decision is written
+		// without g.mu: a slow write (a queue at the audit lock, a long
+		// chain to verify) must not stop runHook from denying the call at
+		// the end of the budget. Only this goroutine writes the decision of
+		// the call, so the check above stays true until the lock is taken
+		// again below, unless runHook answered in the meantime.
 		if dispatching && *auditLog != "" {
 			auditEnv := env
 			if auditEnv == nil {
 				auditEnv = hookEnvelope("", hookInput{}, *agentID)
 			}
-			if err := appendHookAuditReviewed(*auditLog, auditEnv, result, review, dec, reason, auditPolicyHash); err != nil {
+			if err := hookLog.append(auditEnv, result, review, dec, reason, auditPolicyHash); err != nil {
 				fmt.Fprintf(os.Stderr, "tg hook: audit append failed under -dispatch; denying: %v\n", err)
 				dec, reason = "deny", "Tool Guard hook could not write its audit record; failing closed (-dispatch)"
 			}
-		}
-		emitHookDecisionDialect(stdout, dialect, *agyEscalation, dec, reason)
-		g.written = true
-		if !dispatching && env != nil && *auditLog != "" {
-			appendHookAuditReviewedBestEffort(os.Stderr, *auditLog, env, result, review, dec, reason, auditPolicyHash)
-		}
-	}
-	if dispatching {
-		// A panic outside evalHook (dispatch, audit) must still deny. If the
-		// supervisor is skipped, nothing else would turn it into a decision.
-		defer func() {
-			if r := recover(); r != nil {
-				fmt.Fprintf(os.Stderr, "tg hook: panic under -dispatch; denying: %v\n", r)
-				emitAudited("deny", "Tool Guard hook failed internally; failing closed (-dispatch)", nil)
+		} else if auditFirst && parseErr == nil && *auditLog != "" {
+			auditEnv := env
+			if auditEnv == nil {
+				auditEnv = hookEnvelope("", hookInput{}, *agentID)
 			}
-		}()
+			if err := hookLog.append(auditEnv, result, review, dec, reason, auditPolicyHash); err != nil {
+				if dec == "deny" {
+					fmt.Fprintf(os.Stderr, "tg hook: audit append failed under -audit-required; the call is denied anyway, record not written: %v\n", err)
+				} else {
+					fmt.Fprintf(os.Stderr, "tg hook: audit append failed under -audit-required; denying: %v\n", err)
+					dec, reason = "deny", fmt.Sprintf("Tool Guard hook could not write its audit record to %s (%v), and -audit-required is set, so the call is denied. The operator must fix this outside the agent session: free disk space, fix the file permissions, or move a broken log aside (tg verify names the failing line); or remove -audit-required", *auditLog, err)
+				}
+			}
+		}
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.abandoned || g.written {
+			return
+		}
+		emitHookDecisionDialect(g.out, dialect, *agyEscalation, dec, reason)
+		g.written = true
+		if !dispatching && !auditFirst && parseErr == nil && *auditLog != "" {
+			// A call the hook could not read (malformed stdin, no
+			// tool_name) is recorded too, under an empty tool name.
+			auditEnv := env
+			if auditEnv == nil {
+				auditEnv = hookEnvelope("", hookInput{}, *agentID)
+			}
+			hookLog.writtenAfterDecision(g.deadline).appendBestEffort(os.Stderr, auditEnv, result, review, dec, reason, auditPolicyHash)
+		}
 	}
 	// failDecide picks the on-error decision for a KNOWN tool name.
-	failDecide := func(tool string) (string, string) {
+	// -fail-closed wins over -fail-closed-tools and -fail-closed-groups: a
+	// list that does not name the tool must not turn the deny that
+	// -fail-closed asks for into an allow.
+	// cause says why the check could not run; the reason carries it, so the
+	// user does not have to find the hook's stderr to learn it.
+	failDecide := func(tool, cause string) (string, string) {
+		cause = hookFailCause(cause)
 		if dispatching {
-			return "deny", fmt.Sprintf("Tool Guard hook could not evaluate; failing closed for tool %q (-dispatch)", tool)
+			return "deny", fmt.Sprintf("Tool Guard could not check this call (%s); failing closed for tool %q (-dispatch)", cause, tool)
+		}
+		if *failClosed {
+			return "deny", fmt.Sprintf("Tool Guard could not check this call (%s); failing closed (-fail-closed)", cause)
 		}
 		if len(failTools) > 0 || len(failGroups) > 0 {
 			lt := strings.ToLower(tool)
 			if failTools[lt] {
-				return "deny", fmt.Sprintf("Tool Guard hook could not evaluate; failing closed for tool %q (-fail-closed-tools)", tool)
+				return "deny", fmt.Sprintf("Tool Guard could not check this call (%s); failing closed for tool %q (-fail-closed-tools)", cause, tool)
 			}
 			if group := hookToolGroup(lt); failGroups[group] {
-				return "deny", fmt.Sprintf("Tool Guard hook could not evaluate; failing closed for tool %q in group %q (%s)", tool, group, failGroupsFlag)
+				return "deny", fmt.Sprintf("Tool Guard could not check this call (%s); failing closed for tool %q in group %q (%s)", cause, tool, group, failGroupsFlag)
 			}
 			return "allow", ""
-		}
-		if *failClosed {
-			return "deny", "Tool Guard hook could not evaluate; failing closed (-fail-closed)"
 		}
 		return "allow", ""
 	}
@@ -244,13 +357,43 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 		}
 		return "allow", ""
 	}
+	// A panic outside evalHook (publish scan, envelope set, reviewer,
+	// dispatch, audit) must still give a decision: without one the hook
+	// exits 2 with an empty stdout, which a harness can read as allow. If
+	// the supervisor is skipped, nothing else would turn it into a decision.
+	defer func() {
+		r := recover()
+		if r == nil {
+			return
+		}
+		if dispatching {
+			fmt.Fprintf(os.Stderr, "tg hook: panic under -dispatch; denying: %v\n", r)
+			emitAudited("deny", "Tool Guard hook failed internally; failing closed (-dispatch)", nil)
+			return
+		}
+		fmt.Fprintf(os.Stderr, "tg hook: internal panic: %v\n", r)
+		d, reason := "deny", "Tool Guard hook failed internally; failing closed"
+		switch {
+		case parseErr != nil:
+			// The flags could not be read; deny.
+		case env != nil:
+			d, reason = failDecide(env.ToolName, fmt.Sprintf("internal error: %v", r))
+		default:
+			d, reason = failUnattributable("internal panic")
+		}
+		emitAudited(d, reason, nil)
+	}()
 
 	if parseErr != nil {
-		// A flag misconfiguration (or -h) can't be evaluated. -h prints a
-		// short usage; anything else is an unattributable error.
-		if errors.Is(parseErr, flag.ErrHelp) && !dispatching {
+		// A flag misconfiguration (or -h) can't be evaluated: the tool is not
+		// known yet, so it is an unattributable error. -h prints a short
+		// usage and is answered as any other flag error, so that an
+		// argument list with -h never gives a harness an empty stdout, which
+		// it reads as allow.
+		if errors.Is(parseErr, flag.ErrHelp) {
 			fmt.Fprint(os.Stderr, hookUsage)
-			return 0
+		} else {
+			fmt.Fprintf(os.Stderr, "tg hook: flag error: %v\n", parseErr)
 		}
 		// On a parse error the parsed flags cannot be trusted: Go's flag
 		// package stops at the FIRST unrecognised flag, so a fail-closed flag
@@ -259,14 +402,26 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 		// the raw argument list instead: a mistyped flag must not be able to
 		// disarm fail-closed.
 		dialect = argsHookDialect(args)
+		g.set(func(g *hookGate) { g.dialect = dialect })
+		if dispatching {
+			emitAudited("deny", "Tool Guard hook could not parse its command-line flags (flag error); failing closed (-dispatch)", nil)
+			return 0
+		}
 		if argsRequestFailClosed(args) {
-			emitAudited("deny", "Tool Guard hook could not parse its command-line flags (flag parse error); a -fail-closed flag appears in the argument list, so failing closed", nil)
+			emitAudited("deny", "Tool Guard hook could not parse its command-line flags (flag error); a -fail-closed flag appears in the argument list, so failing closed", nil)
+			return 0
+		}
+		// Protected paths are enforced in every mode, -mode shadow and
+		// -fail-open included. A flag error must not turn that floor off:
+		// with a protected path in the argument list, fail closed.
+		if argsNameProtectedPaths(args) {
+			emitAudited("deny", "Tool Guard hook could not parse its command-line flags (flag error); a protected-path flag appears in the argument list, so failing closed", nil)
 			return 0
 		}
 		// Same raw scan for the two ways to ask for allow-on-error: a
 		// -fail-open or a -mode shadow written after the bad flag was never
-		// parsed either.
-		if argsRequestFailOpen(args) {
+		// parsed either. Only an unambiguous request counts.
+		if argsRequestFailOpen(fs, args) {
 			emitAudited("allow", "", nil)
 			return 0
 		}
@@ -293,6 +448,16 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 	if len(raw) > maxHookStdin {
 		d, reason := failUnattributable("oversized stdin")
 		emitAudited(d, reason, nil)
+		return 0
+	}
+
+	// A key written twice in one object ({"command":"rm -rf /","command":
+	// "echo ok"}) is read by encoding/json as its last value; a harness that
+	// keeps the first value runs another call than the one checked. Which
+	// one the harness keeps is not known, so the call is denied in every
+	// mode.
+	if err := hookDuplicateKey(raw); err != nil && json.Valid(raw) {
+		emitAudited("deny", fmt.Sprintf("Tool Guard hook: the tool call holds %v; which value the harness uses is not known, so the call is denied", err), nil)
 		return 0
 	}
 
@@ -323,6 +488,7 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 	}
 
 	dialect = resolveHookDialect(*dialectStr, in.ToolCall != nil)
+	g.set(func(g *hookGate) { g.dialect = dialect })
 
 	tool := strings.ToLower(strings.TrimSpace(in.ToolName))
 	if tool == "" {
@@ -337,6 +503,11 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 	}
 
 	env = hookEnvelope(tool, in, *agentID)
+	// A copy, so that a record runHook writes past the budget does not read
+	// the envelope while this call still changes it.
+	envCopy := *env
+	envCopy.Parameters = append(json.RawMessage(nil), env.Parameters...)
+	g.set(func(g *hookGate) { g.env = &envCopy })
 	// The publish-content scan writes its verdict into the base parameters
 	// HERE, before newHookEnvelopeSet builds the alias variants below from
 	// env.Parameters: every variant copies those parameters, so each one
@@ -367,8 +538,8 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 	// goes on to the dispatch with such a command, as in 22ed838: another
 	// shell tool is denied here, as that version denied it.
 	if why := hookInputMalformed(in); why != "" && !(dispatching && tool == "bash" && dispatchCommandMalformed(in, tool)) {
-		if d, reason := failDecide(tool); d == "deny" {
-			emitAudited(d, reason+": "+why, nil)
+		if d, reason := failDecide(tool, why); d == "deny" {
+			emitAudited(d, reason, nil)
 			return 0
 		}
 	}
@@ -410,7 +581,7 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 	// config error, not a runtime error — treat it as internal-error so the
 	// fail-open/closed policy applies. (Protected paths above still ran.)
 	if *policyDir == "" && *policyFile == "" {
-		d, reason := failDecide(tool)
+		d, reason := failDecide(tool, "the hook has no -policy or -policy-dir")
 		emitAudited(d, reason, nil)
 		return 0
 	}
@@ -462,7 +633,7 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 			// the reviewer would see only one of them.
 			review = skippedReview(*reviewerMax, "multiple_parameter_variants")
 		default:
-			review = runEscalationReviewer(*reviewer, *reviewerTimeout, *reviewerMax, env, result, reason)
+			review = runEscalationReviewer(*reviewer, hookReviewerTimeout(*reviewerTimeout, g), *reviewerMax, env, result, reason)
 		}
 		dec, reason, result = applyReview(review, dec, reason, result)
 	}
@@ -617,15 +788,12 @@ func dispatchBash(env *domain.ActionEnvelope) (string, string) {
 // the strictest decision across all of them wins, and aliasLimitTruncated says
 // the candidate list was cut off by the reviewable limit, which must escalate
 // rather than allow.
-func evalHook(policyDir, policyFile string, env *domain.ActionEnvelope, envs iter.Seq[*domain.ActionEnvelope], aliasLimitTruncated bool, mode domain.PolicyMode, failDecide func(string) (string, string), unknownToolsDeny bool, judgeSecret []byte) (dec string, reason string, result *domain.EvaluationResult, policySetHash string) {
+func evalHook(policyDir, policyFile string, env *domain.ActionEnvelope, envs iter.Seq[*domain.ActionEnvelope], aliasLimitTruncated bool, mode domain.PolicyMode, failDecide func(tool, cause string) (string, string), unknownToolsDeny bool, judgeSecret []byte) (dec string, reason string, result *domain.EvaluationResult, policySetHash string) {
 	policySetHash, _ = policyload.PolicySetHash(nil)
 	defer func() {
 		if r := recover(); r != nil {
-			dec, reason = failDecide(env.ToolName)
+			dec, reason = failDecide(env.ToolName, fmt.Sprintf("internal error: %v", r))
 			result = nil
-			if reason == "" && dec == "deny" {
-				reason = fmt.Sprintf("Tool Guard hook panicked during evaluation: %v", r)
-			}
 		}
 	}()
 
@@ -642,13 +810,19 @@ func evalHook(policyDir, policyFile string, env *domain.ActionEnvelope, envs ite
 		} else {
 			fmt.Fprintln(os.Stderr, "tg hook: no policies loaded — no policy enforced for this call")
 		}
-		dec, reason = failDecide(env.ToolName)
+		// The error goes to stderr only: it can quote policy text, and the
+		// agent must not read the policy through the reason.
+		cause := "no policy loaded"
+		if err != nil {
+			cause = "the policy did not load"
+		}
+		dec, reason = failDecide(env.ToolName, cause)
 		return dec, reason, nil, policySetHash
 	}
 	policySetHash, err = policyload.PolicySetHash(policies)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "tg hook: policy-set hash failed — no policy enforced for this call: %v\n", err)
-		dec, reason = failDecide(env.ToolName)
+		dec, reason = failDecide(env.ToolName, "the policy set could not be hashed")
 		return dec, reason, nil, policySetHash
 	}
 
@@ -754,8 +928,9 @@ func ruleSuggestedResponse(policies []domain.Policy, rr domain.RuleResult) strin
 	return ""
 }
 
-// agentReason is the reason the agent reads for a rule that cites c. It is
-// the excerpt of the citation, unless the citation quotes legislation (a
+// agentReason is the reason the agent reads for a rule that cites c. A rule
+// matched by a guard finding is explained by that finding (findingReason).
+// Otherwise it is the excerpt of the citation, unless the citation quotes legislation (a
 // compliance mapping, such as the EU AI Act text the irreversibility floor
 // cites): such text tells the agent nothing about its call, and it stays in
 // the audit record only. The reason is then the rule id, the rule's own
@@ -764,6 +939,9 @@ func ruleSuggestedResponse(policies []domain.Policy, rr domain.RuleResult) strin
 // reversibility classifier could not place and the risk it saw). Without a
 // suggested response the detail, or else the rule name, follows the rule id.
 func agentReason(r *domain.EvaluationResult, results []domain.RuleResult, c domain.Citation, policies []domain.Policy) string {
+	if s, ok := findingReason(results, c); ok {
+		return s
+	}
 	if !citationQuotesLegislation(c) {
 		return c.Excerpt
 	}
@@ -829,10 +1007,37 @@ func argsHookDialect(args []string) string {
 	return dialect
 }
 
-// argsRequestFailClosed reports whether any fail-closed flag appears in the
-// raw argument list, with a single or double dash and with or without "=".
-// It exists for the flag-parse-error path only, where the parsed values
-// cannot be trusted because Go stops parsing at the first unknown flag.
+// hookFailClosedGroupNames are the groups hookToolGroup assigns; a
+// -fail-closed-groups list may name only these.
+var hookFailClosedGroupNames = map[string]bool{"shell": true, "filesystem_writes": true, "filesystem": true, "network_egress": true}
+
+// hookFlagError returns the errors that fs.Parse does not report. Go's flag
+// package stops at the first word that is not a flag and returns no error, so
+// `-fail-closed true -protect-path X` parsed as -fail-closed with every flag
+// after "true" dropped. A word left after the flags, both -policy and
+// -policy-dir, and a -fail-closed-groups name that is not a group (a misspelt
+// name used to switch the default groups off) are errors.
+func hookFlagError(fs *flag.FlagSet, policyDir, policyFile, failClosedGroups string) error {
+	if fs.NArg() != 0 {
+		return fmt.Errorf("unexpected argument %q: flags end there, and the flags after it are not read (give a boolean flag its value with =, as in -fail-closed=true)", fs.Arg(0))
+	}
+	if policyDir != "" && policyFile != "" {
+		return errors.New("-policy and -policy-dir are mutually exclusive")
+	}
+	for name := range csvSet(failClosedGroups) {
+		if !hookFailClosedGroupNames[name] {
+			return fmt.Errorf("-fail-closed-groups: unknown group %q (known: filesystem, filesystem_writes, network_egress, shell)", name)
+		}
+	}
+	return nil
+}
+
+// argsRequestFailClosed reports whether any fail-closed flag, or -dispatch,
+// appears in the raw argument list, with a single or double dash and with or
+// without "=". It exists for the flag-parse-error path only, where the parsed
+// values cannot be trusted because Go stops parsing at the first unknown
+// flag. It is broad on purpose: a word that only looks like such a flag
+// (the value of another flag) also counts, and the answer is then deny.
 func argsRequestFailClosed(args []string) bool {
 	for _, a := range args {
 		name := strings.TrimPrefix(strings.TrimPrefix(a, "--"), "-")
@@ -842,7 +1047,29 @@ func argsRequestFailClosed(args []string) bool {
 		if i := strings.IndexByte(name, '='); i >= 0 {
 			name = name[:i]
 		}
-		if name == "fail-closed" || name == "fail-closed-tools" || name == "fail-closed-groups" {
+		if name == "fail-closed" || name == "fail-closed-tools" || name == "fail-closed-groups" || name == "dispatch" || name == "audit-required" {
+			return true
+		}
+	}
+	return false
+}
+
+// argsNameProtectedPaths reports whether a protected-path flag
+// (-protect-path, -protect-paths, -protect-read-path, -protect-read-paths,
+// -protect-self) appears in the raw argument list, with a single or double
+// dash and with or without "=". Like argsRequestFailClosed it serves the
+// flag-parse-error path only and is broad on purpose.
+func argsNameProtectedPaths(args []string) bool {
+	for _, a := range args {
+		name := strings.TrimPrefix(strings.TrimPrefix(a, "--"), "-")
+		if name == a {
+			continue
+		}
+		if i := strings.IndexByte(name, '='); i >= 0 {
+			name = name[:i]
+		}
+		switch name {
+		case "protect-path", "protect-paths", "protect-read-path", "protect-read-paths", "protect-self":
 			return true
 		}
 	}
@@ -850,28 +1077,153 @@ func argsRequestFailClosed(args []string) bool {
 }
 
 // argsRequestFailOpen reports whether the raw argument list asks for
-// allow-on-error: -fail-open, or -mode shadow. Like argsRequestFailClosed it
-// serves the flag-parse-error path only.
-func argsRequestFailOpen(args []string) bool {
-	for i, a := range args {
-		name := strings.TrimPrefix(strings.TrimPrefix(a, "--"), "-")
-		if name == a || name == "" {
+// allow-on-error without doubt: -fail-open with a true value, or -mode
+// shadow. Like argsRequestFailClosed it serves the flag-parse-error path
+// only. It reads the list as the flag package would where it can: a boolean
+// value is read with strconv.ParseBool, the value of a flag that takes one
+// is skipped, "--" ends the flags, and the last occurrence wins. Where the
+// reading is in doubt it does not count: a bare -fail-open followed by a word
+// that is not a flag (-fail-open false), and a value that ParseBool does not
+// accept. The word after a flag fs does not know is read as its value when
+// it does not start with "-".
+func argsRequestFailOpen(fs *flag.FlagSet, args []string) bool {
+	isFlag := func(a string) bool { return len(a) > 1 && a[0] == '-' }
+	failOpen, shadow := false, false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			break
+		}
+		if !isFlag(a) {
 			continue
 		}
-		value := ""
-		if j := strings.IndexByte(name, '='); j >= 0 {
-			name, value = name[:j], name[j+1:]
-		} else if i+1 < len(args) {
-			value = args[i+1]
+		name := strings.TrimPrefix(strings.TrimPrefix(a, "-"), "-")
+		if name == "" || name[0] == '-' || name[0] == '=' {
+			continue
 		}
-		if name == "fail-open" && value != "false" {
-			return true
+		name, value, hasValue := strings.Cut(name, "=")
+		f := fs.Lookup(name)
+		isBool := false
+		if f != nil {
+			if b, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && b.IsBoolFlag() {
+				isBool = true
+			}
 		}
-		if name == "mode" && value == "shadow" {
-			return true
+		if !hasValue && !isBool && i+1 < len(args) && (f != nil || !isFlag(args[i+1])) {
+			i++
+			value, hasValue = args[i], true
+		}
+		switch name {
+		case "fail-open":
+			switch {
+			case hasValue:
+				b, err := strconv.ParseBool(value)
+				failOpen = err == nil && b
+			case i+1 < len(args) && !isFlag(args[i+1]):
+				// "-fail-open false": the flag package reads -fail-open
+				// as true and stops at "false". Which was meant is not
+				// known.
+				failOpen = false
+			default:
+				failOpen = true
+			}
+		case "mode":
+			shadow = hasValue && value == "shadow"
 		}
 	}
-	return false
+	return failOpen || shadow
+}
+
+// maxHookJSONDepth is the deepest nesting hookDuplicateKey reads; a deeper
+// payload is an error.
+const maxHookJSONDepth = 10000
+
+// hookDuplicateKey returns an error when one object of the hook input holds
+// a key two times, at any depth. In the top-level object and in toolCall,
+// which encoding/json decodes into struct fields, two keys equal in another
+// letter case (tool_name, Tool_Name) count too: both fill the same field.
+// The approach is the one of checkDuplicateKeys in pkg/audit.
+func hookDuplicateKey(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	return hookWalkJSON(dec, 0, true)
+}
+
+func hookWalkJSON(dec *json.Decoder, depth int, foldCase bool) error {
+	if depth > maxHookJSONDepth {
+		return fmt.Errorf("nesting deeper than %d", maxHookJSONDepth)
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '[':
+		for dec.More() {
+			if err := hookWalkJSON(dec, depth+1, false); err != nil {
+				return err
+			}
+		}
+	case '{':
+		seen := map[string]bool{}
+		folded := map[string]string{}
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, _ := keyTok.(string)
+			if seen[key] {
+				return fmt.Errorf("the key %q two times in one object", key)
+			}
+			seen[key] = true
+			if foldCase {
+				f := hookFoldKey(key)
+				if other, dup := folded[f]; dup {
+					return fmt.Errorf("the keys %q and %q, which are read as one field", other, key)
+				}
+				folded[f] = key
+			}
+			childFold := depth == 0 && strings.EqualFold(key, "toolCall")
+			if err := hookWalkJSON(dec, depth+1, childFold); err != nil {
+				return err
+			}
+		}
+	}
+	// The closing delimiter.
+	_, err = dec.Token()
+	return err
+}
+
+// hookFoldKey folds a key the way encoding/json compares a key with a struct
+// field name: ASCII letters in upper case, and every other letter as the
+// smallest rune of its Unicode fold orbit (the Kelvin sign K is "K", the long
+// s is "S"). A copy of foldJSONKey in pkg/audit.
+func hookFoldKey(key string) string {
+	var b strings.Builder
+	for _, r := range key {
+		if r < utf8.RuneSelf {
+			if 'a' <= r && r <= 'z' {
+				r -= 'a' - 'A'
+			}
+			b.WriteRune(r)
+			continue
+		}
+		for {
+			r2 := unicode.SimpleFold(r)
+			if r2 <= r {
+				r = r2
+				break
+			}
+			r = r2
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // hookInput is the PreToolUse stdin object. tool_input is kept raw so the
@@ -1145,26 +1497,38 @@ func normParamName(k string) string {
 }
 
 // withHarnessCwd returns the envelope for the protected-path check: a copy
-// with the working directory the harness reports as the parameter "cwd",
-// which the check reads a relative path under. The envelope is returned as
-// it is when the harness reports no absolute directory or the tool input
-// has a "cwd" of its own.
+// with the working directory the harness reports added as a parameter the
+// check reads as a working directory ("cwd", or "_cwd", "__cwd", ... when the
+// tool input has a "cwd" of its own). The check reads a relative path under
+// every such directory, so a call is checked in the directory the harness
+// runs it in and in the one its input names: Codex sends a real "workdir",
+// and Claude Code ignores a "cwd" key in the tool input. The envelope is
+// returned as it is when the harness reports no absolute directory or the
+// input already names it.
 func withHarnessCwd(e *domain.ActionEnvelope, cwd string) *domain.ActionEnvelope {
-	if e == nil || !strings.HasPrefix(cwd, "/") {
+	if e == nil || !hookAbsPath(cwd) {
 		return e
 	}
 	var m map[string]json.RawMessage
 	if json.Unmarshal(e.Parameters, &m) != nil {
 		return e
 	}
-	if _, has := m["cwd"]; has {
-		return e
-	}
 	if m == nil {
 		m = map[string]json.RawMessage{}
 	}
 	v, _ := json.Marshal(cwd)
-	m["cwd"] = v
+	key := "cwd"
+	for {
+		have, taken := m[key]
+		if !taken {
+			break
+		}
+		if bytes.Equal(bytes.TrimSpace(have), v) {
+			return e
+		}
+		key = "_" + key
+	}
+	m[key] = v
 	b, err := json.Marshal(m)
 	if err != nil {
 		return e
@@ -1172,6 +1536,16 @@ func withHarnessCwd(e *domain.ActionEnvelope, cwd string) *domain.ActionEnvelope
 	c := *e
 	c.Parameters = b
 	return &c
+}
+
+// hookAbsPath reports whether a path the harness or the tool input sends is
+// absolute: it starts with "/", or it is absolute for the host, such as
+// C:\work or \\server\share on Windows. A harness on Windows reports its
+// working directory in the native form, and a check that read only "/" as
+// absolute dropped that directory and checked a relative path in the other
+// one alone.
+func hookAbsPath(p string) bool {
+	return strings.HasPrefix(p, "/") || filepath.IsAbs(p)
 }
 
 // hookToolGroup is a small heuristic so tool_groups-scoped policies match.
@@ -1286,7 +1660,12 @@ func resolveAntigravityEscalation(flagVal, decision string) string {
 	return "force_ask"
 }
 
+// emitHookDecisionDialect writes every decision the hook gives. It is the one
+// place a deny or ask reason gets its next step (withNextStep).
 func emitHookDecisionDialect(w io.Writer, dialect, escalationDecision, decision, reason string) {
+	if decision == "deny" || decision == "ask" {
+		reason = withNextStep(reason)
+	}
 	if dialect == dialectAntigravity {
 		_ = json.NewEncoder(w).Encode(map[string]string{
 			"decision": resolveAntigravityEscalation(escalationDecision, decision),
@@ -1373,7 +1752,9 @@ Usage:
           [-protect-path PATH ...] [-protect-paths P1,P2]
           [-protect-self] [-protect-path PATH ...] [-protect-paths P1,P2]
           [-protect-read-path PATH ...] [-protect-read-paths P1,P2]
-          [-unknown-tools-deny] [-audit-log FILE] [-dispatch gh_read]
+          [-unknown-tools-deny]
+          [-audit-log FILE [-audit-required] [-audit-rotate-bytes N]]
+          [-dispatch gh_read]
           [-escalation-reviewer PROGRAM] [-escalation-reviewer-max-score 0.10]
           [-escalation-reviewer-timeout 8s] [-publish-scan=false]
 
@@ -1411,6 +1792,17 @@ decision to stdout. Always exits 0.
                         {status, findings: [{file, rule}], note}; the
                         keys themselves are never copied. A publish_scan
                         parameter the agent sends is always removed.
+  -audit-required       with -audit-log, write the record before the
+                        decision and deny an allowed or asked call whose
+                        record cannot be written (full disk, permissions,
+                        lock wait over 2s, broken or pruned chain).
+                        Without it a failed write is reported on stderr
+                        and the decision stands. No effect in -mode shadow.
+  -audit-rotate-bytes N with -audit-log, move the log to FILE.1, FILE.2, ...
+                        before a record would make it reach N bytes, so a
+                        call checks only the current segment and its link
+                        to the previous one; tg verify checks the whole
+                        set. 0 (the default) checks the whole log per call.
 
 On an internal error (unparseable stdin, a policy load failure, an evaluator
 panic) the hook fails CLOSED — deny — for a tool in the shell,

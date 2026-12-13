@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -17,8 +18,24 @@ func TestCodingAgentRegressionCorpus(t *testing.T) {
 	// The home and the project are names only: nothing in the corpus needs
 	// them to exist, and a project under the system temp directory would turn
 	// every recursive delete into the allowed /tmp/<dir> case.
+	//
+	// On macOS /home is an automount point: every lookup under it asks
+	// automountd and takes about 15 ms (measured on a Mac Studio, macOS 26),
+	// and one hook call looks up a few hundred paths under the home and the
+	// project. The corpus then ran 467 s and calls hit the 9 s time limit.
+	// A macOS home lives under /Users, where a lookup takes microseconds.
+	//
+	// On Windows a path without a drive is not absolute: the harness reports
+	// its working directory with a drive, so the names get the drive of the
+	// system temp directory, in the forward-slash form a bash command keeps.
 	home := "/home/dev"
-	proj := "/home/dev/proj"
+	switch runtime.GOOS {
+	case "darwin":
+		home = "/Users/dev"
+	case "windows":
+		home = filepath.ToSlash(filepath.VolumeName(os.TempDir())) + "/home/dev"
+	}
+	proj := home + "/proj"
 	managed := filepath.Join(t.TempDir(), "tool-guard")
 	for _, d := range []string{filepath.Join(managed, "policies"), filepath.Join(managed, "audit"), filepath.Join(managed, "claude")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {

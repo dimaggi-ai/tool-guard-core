@@ -289,7 +289,7 @@ a protected path is found to ignore letter case, protected paths are compared
 without letter case. The path conditions of a policy compare letters exactly. A path that starts with `~` is checked under the home
 directory of the `tg` process. A word that starts with `~+`, `~-` or `~NAME`
 counts as the name of a protected path, because the hook does not know its
-directory. A word that holds `/proc/NAME/cwd` counts in the same way. So does a word that holds `/dev/fd/N/` or `/proc/NAME/fd/N/` before a file name. A symbolic link that stands before `..` in a path is followed. A word that holds `/proc/NAME/root` counts too. A link is followed when it exists at the time of the check. A command that makes a link to a protected path with `ln`, and also runs a program that is not read-only or writes with a redirection, is denied. A brace list that makes more than 64 words counts as the name of a protected path when one of its words can be the path, and so does the word `nocaseglob`. A relative path is read under the working directory in the call (`cwd` or `workdir`), and after `cd DIR` under `DIR`. For a tool that is in the group `shell` only because its name is not known, the shell rules deny the call only when the command text names a protected path. A command is read under `command` and its aliases, and not under another key such as `input` or `args`. A check that does not end in 10 seconds denies the call. Use `-protect-paths`
+directory. A word that holds `/proc/NAME/cwd` counts in the same way. So does a word that holds `/dev/fd/N/` or `/proc/NAME/fd/N/` before a file name. A symbolic link that stands before `..` in a path is followed. A word that holds `/proc/NAME/root` counts too. A link is followed when it exists at the time of the check. A command that makes a link to a protected path with `ln`, and also runs a program that is not read-only or writes with a redirection, is denied. A brace list that makes more than 64 words counts as the name of a protected path when one of its words can be the path, and so does the word `nocaseglob`. A relative path is read under the working directory in the call (`cwd` or `workdir`), and after `cd DIR` under `DIR`. For a tool that is in the group `shell` only because its name is not known, the shell rules deny the call only when the command text names a protected path. A command is read under `command` and its aliases, and not under another key such as `input` or `args`. A check that does not end in 8 seconds denies the call. curl and wget also take options from config files: `curl -K FILE`, `$CURL_HOME/.curlrc`, `$XDG_CONFIG_HOME/curlrc`, `~/.curlrc`, `wget --config FILE`, `$WGETRC`, `~/.wgetrc` and `/etc/wgetrc`. The check reads each such file as it is at the time of the check, so an option there such as `output-dir` or `dir_prefix` counts as it does on the command line. A config file that cannot be read, standard input (`-K -`), a file that another word of the same command names (and so can create or change), and a variable that names one and that the command sets with an expansion count as the name of a protected path. A config file that the same command creates without naming it, for example by extracting an archive into the home directory, is read as it was before the command ran. Use `-protect-paths`
 for the policy and audit paths; keep `bash` out of the write-capable policy
 scope if you need stronger shell containment.
 
@@ -435,6 +435,11 @@ append-only ledger:
   it returns `intact: false` with `exit 5`, you have an
   on-disk-tamper or a corrupted write. Stop the proxy (`tg-proxy`
   refuses to start with a tampered tail anyway) and triage.
+- **Tail deletion** - the chain alone cannot show that the newest
+  records were deleted: the shorter file is still a valid chain. Save
+  `tail_hash` from each run off the host, and pass the saved value to
+  the next run as `tg verify -expect-hash <hash>`. If that hash is no
+  longer in the log, the report is `intact: false` and the exit code is 5.
 - **External pipelines** - use `tg export -file <audit-path> --format
   jsonl` to stream an integrity-checked snapshot, including rotated
   siblings, into a standard JSONL consumer. Time, policy, and action
@@ -508,11 +513,34 @@ Before the first 0.8 writer appends to an existing chain:
    tail; subsequent `tg verify` runs must use 0.8 or newer.
 
 0.9 writers stamp canonical v3: v2 plus the `llm_classify` judge records
-(`judge_evaluations`, see [audit-export.md](audit-export.md#policy-judge-records-llm_classify)).
+(`judge_evaluations`, see [audit-export.md](audit-export.md#policy-judge-records-llm_classify))
+and the nine fields v1 and v2 left outside the hash (`parameters_redacted`,
+`context_snapshot`, `escalation_id`, `escalated_at`, `resolved_at`,
+`resolution`, `agent_tokens_in`, `agent_tokens_out`, `agent_llm_cost_usd`).
 The same rule applies one step up: v2 to v3 is accepted, v3 to v2 is
 rejected, and a 0.8 verifier cannot read a v3 record. Deploy the 0.9
 verifier to every audit consumer before the first 0.9 writer appends, and do
 not run 0.8 and 0.9 writers against one chain.
+
+What a mixed fleet does, measured with the 0.8.1 binary and this build on one
+log:
+
+- A 0.9 writer appends v3 records after 0.8.1 v2 records, and the 0.9
+  `tg verify` passes the whole file.
+- The 0.8.1 `tg verify` fails that file at the first v3 record with
+  `canonical encode: unsupported canonical trace version "v3"` and exits 5.
+- A 0.8.1 `tg hook` that runs after a v3 record exists verifies the tail,
+  fails, and writes no record: it prints `audit append failed`, and the
+  decision it returns is unchanged. Every call that hook handles is missing
+  from the log until it is upgraded. Rolling a writer back to 0.8 therefore
+  needs a new log file, with the v3 file kept as evidence.
+
+Logs written by an unreleased 0.9.0 build before the nine fields were added
+to v3 do not verify with this build: the first record fails with
+`does not match canonical recomputation`. Verify such a file with the binary
+that wrote it, keep it as evidence, and start a new log before you install
+this build. A `tg hook` with `-dispatch` denies every call while its log
+fails verification, because it cannot write the audit record.
 
 After a v2 record exists, do not roll a writer back to 0.7 against that log. An
 emergency downgrade requires either restoring the verified v1-only backup or
@@ -521,22 +549,31 @@ evidence; never truncate the original chain to make an old binary start.
 
 To upgrade:
 
-1. `git pull && make build`.
+1. Install the new binaries. For a release install, `tg upgrade` replaces
+   `tg`, and `tg-proxy` in the same directory, after it checks the archive
+   against `checksums.txt` and verifies its Sigstore build provenance; run
+   `tg upgrade -check` first to see which version it would install. For a
+   source checkout, run `git pull && make build`. After `tg upgrade`, run
+   `tg protect claude -apply` again if you installed the hook with
+   `tg protect` ([protect.md](protect.md)). On Windows, if `tg.exe` is
+   missing after an interrupted `tg upgrade` and `tg.exe.old` is in the
+   same directory, rename `tg.exe.old` back to `tg.exe`.
 2. **Lint every policy file the new binaries will load** (`tg lint` on
    each file in every `-policy-dir`/`-policy` path) — *before* stopping
    the old proxy. As of 0.7.0 the loader is strict: an unknown or
    misspelled field, a removed field (`deep_evaluation`), or a second
    YAML document in any one file is a load error that fails the whole
-   policy set. `tg-proxy` refuses to start on a failed load, but
-   `tg hook` without `-fail-closed`/`-fail-closed-tools` enforces
-   **no policy at all** when the load fails — a deny that worked under
-   0.6.0 becomes an allow. Fix every lint error first.
+   policy set. `tg-proxy` refuses to start on a failed load. `tg hook`
+   enforces no policy when the load fails: since 0.9.0 it then denies
+   calls in the groups `shell`, `filesystem_writes` and `network_egress`
+   and allows the rest, such as reads; with `-fail-open` it allows every
+   call. Fix every lint error first.
 3. Stop the old proxy.
 4. Start the new proxy. It resumes the chain from the same tail.
 
 After the first post-upgrade decision, inspect that record in isolation: its
 `engine_version` identifies the binary, `policy_set_hash` identifies the
-normalized set used for evaluation, and `schema_version` is `v2`. Removing or
+normalized set used for evaluation, and `schema_version` is `v3`. Removing or
 changing any of these values makes `tg verify` fail at that record.
 
 Migration steps for 0.6.0 → 0.7.0: remove any `deep_evaluation` block

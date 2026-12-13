@@ -111,9 +111,20 @@ func TestProtectCleanProfileActivation(t *testing.T) {
 			"-protect-path", state.BackupPath,
 			"-protect-path", state.ConfigPath + ".tool-guard-state.json",
 			"-protect-path", filepath.Dir(state.AuditPath),
+			"-protect-path", state.Command,
+			"-protect-read-path", state.PolicyPath,
+			"-protect-read-path", state.ConfigPath + ".tool-guard-state.json",
+			"-protect-read-path", state.BackupPath,
+			"-protect-read-path", filepath.Dir(state.AuditPath),
+			"-protect-read-path", filepath.Join(home, ".ssh"),
+			"-protect-read-path", filepath.Join(home, ".aws"),
+			"-protect-read-path", filepath.Join(home, ".gnupg"),
+			"-protect-read-path", filepath.Join(home, ".config", "gh"),
 			"-protect-self",
 			"-fail-closed-tools", "bash,powershell,write,edit,notebookedit",
+			"-fail-closed-groups", "shell,filesystem_writes,network_egress",
 			"-audit-log", state.AuditPath,
+			"-audit-rotate-bytes", protectAuditRotateBytes,
 		}
 		assertCleanProfileArgs(t, state.Args, expectedArgs)
 		assertCleanProfileHandler(t, config, state.Command, state.Args)
@@ -181,9 +192,10 @@ func TestProtectCleanProfileLegacyRootDiscovery(t *testing.T) {
 	}
 	// An operator-customized policy proves protect reuses the legacy install's
 	// files instead of abandoning them for a fresh starter under the native root.
-	customized := strings.Replace(codingAgentStarterPolicy,
+	starter := codingAgentStarterPolicy(home, filepath.Dir(legacyPolicy))
+	customized := strings.Replace(starter,
 		"policy_id: pol-coding-agent-baseline", "policy_id: pol-legacy-customized", 1)
-	if customized == codingAgentStarterPolicy {
+	if customized == starter {
 		t.Fatal("failed to customize the starter policy fixture")
 	}
 	if err := os.WriteFile(legacyPolicy, []byte(customized), 0o600); err != nil {

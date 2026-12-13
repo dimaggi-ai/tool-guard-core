@@ -1,6 +1,9 @@
 package engine
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // This file implements a real, quote-aware POSIX-shell-like tokenizer that
 // replaces the previous best-effort byte/whitespace scanner behind
@@ -126,6 +129,15 @@ type shellToken struct {
 	unresolved bool
 	// marked is value with shellUnresolvedMark at each unresolved expansion.
 	marked string
+	// ifsUnknown: the word holds an unquoted expansion of IFS whose value
+	// the guard cannot read, so the words bash runs are unknown.
+	ifsUnknown bool
+	// bare counts the unquoted expansions in the word that the tokenizer
+	// left unresolved: bash splits their values into words. bareLead is
+	// the NAME when the word starts with an unquoted $NAME or ${NAME}
+	// followed by '/' ($HOME/bin/tool).
+	bare     int
+	bareLead string
 	// fd is the file descriptor number written before a redirection
 	// operator (the "2" of 2<FILE), or "".
 	fd string
@@ -168,13 +180,26 @@ func commentStart(cmd string, i int) bool {
 	return false
 }
 
-func tokenizeShellMode(cmd string, zsh bool) []shellToken {
+// lexShell lexes cmd with IFS holding ifs (shell_ifs.go).
+func lexShell(cmd string, zsh bool, ifs ifsState) []shellToken {
 	var toks []shellToken
 
 	var wb strings.Builder // resolved literal of the in-progress word
 	wordStart := -1        // source index where the in-progress word began
 	unresolved := false    // in-progress word contained an unresolved expansion
 	started := false       // a word has begun (may still be empty, e.g. "")
+	ifsUnknown := false    // in-progress word holds a split the guard cannot read
+	bare := 0              // unquoted expansions left unresolved in the word
+	bareLead := ""         // NAME of a leading unquoted $NAME/ or ${NAME}/
+
+	// Where a word is not split (shell_ifs.go): the command position is
+	// tracked across words, assignments and reserved words.
+	cmdStart := true  // the next word may be an assignment or the program
+	declCmd := false  // the program is a declaration builtin (export, local)
+	operand := false  // the next word is the operand of a redirection
+	caseWord := false // the next word is the word of case
+	dbracket := false // inside [[ ... ]]
+	wsBreak := false  // a split at IFS white space ended the last field
 
 	begin := func(pos int) {
 		if !started {
@@ -182,25 +207,111 @@ func tokenizeShellMode(cmd string, zsh bool) []shellToken {
 			started = true
 		}
 	}
-	flush := func(end int) {
-		if started {
-			marked := wb.String()
-			value := strings.ReplaceAll(marked, string(rune(shellUnresolvedMark)), "")
-			toks = append(toks, shellToken{
-				kind:  tokWord,
-				value: value,
-				raw:   cmd[wordStart:end],
-				// A mark that came in with the input also makes the word
-				// unresolved: that is how the argument of sh -c carries the
-				// expansions of the outer command into the inner check.
-				unresolved: unresolved || len(value) != len(marked),
-				marked:     marked,
-			})
+	// word appends the in-progress word, ending at end in cmd.
+	word := func(end int) {
+		marked := wb.String()
+		value := strings.ReplaceAll(marked, string(rune(shellUnresolvedMark)), "")
+		raw := ""
+		if wordStart >= 0 && wordStart <= end {
+			raw = cmd[wordStart:end]
 		}
+		toks = append(toks, shellToken{
+			kind:  tokWord,
+			value: value,
+			raw:   raw,
+			// A mark that came in with the input also makes the word
+			// unresolved: that is how the argument of sh -c carries the
+			// expansions of the outer command into the inner check.
+			unresolved: unresolved || len(value) != len(marked),
+			marked:     marked,
+			ifsUnknown: ifsUnknown,
+			bare:       bare,
+			bareLead:   bareLead,
+		})
+		switch {
+		case operand:
+			operand = false
+		case caseWord:
+			caseWord = false
+		case dbracket:
+			if raw == "]]" {
+				dbracket = false
+			}
+		case cmdStart:
+			switch {
+			case shellAssignRe.MatchString(raw):
+			case ifsReservedWords[raw]:
+			case raw == "case":
+				caseWord = true
+			case raw == "[[":
+				dbracket = true
+				cmdStart = false
+			default:
+				cmdStart = false
+				declCmd = ifsDeclBuiltins[value]
+			}
+		}
+	}
+	reset := func() {
 		wb.Reset()
 		wordStart = -1
 		unresolved = false
 		started = false
+		ifsUnknown = false
+		bare = 0
+		bareLead = ""
+	}
+	flush := func(end int) {
+		if started {
+			word(end)
+		}
+		reset()
+		wsBreak = false
+	}
+	// splits reports whether an unquoted expansion at i is split into
+	// fields (shell_ifs.go).
+	splits := func(i int) bool {
+		if operand || caseWord || dbracket {
+			return false
+		}
+		if started && (cmdStart || declCmd) && shellAssignRe.MatchString(cmd[wordStart:i]) {
+			return false
+		}
+		return true
+	}
+	// split emits the value of an unquoted IFS expansion that spans
+	// cmd[i:end], breaking the word at the characters of IFS.
+	split := func(i, end int, val string) {
+		chars := ifs.splitChars()
+		for k := 0; k < len(val); k++ {
+			c := val[k]
+			switch {
+			case !strings.ContainsRune(chars, rune(c)):
+				begin(i)
+				wb.WriteByte(c)
+				wsBreak = false
+			case ifsIsSpace(c):
+				if started {
+					word(i)
+					reset()
+					wsBreak = true
+				}
+			case started:
+				word(i)
+				reset()
+				wsBreak = false
+			case wsBreak:
+				// IFS white space next to another IFS character makes
+				// one break.
+				wsBreak = false
+			default:
+				// An IFS character with no field before it ends an
+				// empty field.
+				begin(i)
+				word(end)
+				reset()
+			}
+		}
 	}
 
 	i := 0
@@ -234,6 +345,19 @@ func tokenizeShellMode(cmd string, zsh bool) []shellToken {
 			continue
 		}
 
+		// zsh process substitution =(list) runs the list and passes the name
+		// of a temporary file that holds its output, as <(list) passes a
+		// pipe. It is read as <( so that every checker sees the list as a
+		// command whose output the program reads: sh =(curl URL) runs the
+		// download. It exists only at the start of a word ("x=(a b)" is an
+		// array assignment) and not as "=((", and bash rejects it as a syntax
+		// error, so the bash reading loses nothing.
+		if c == '=' && !started && i+1 < n && cmd[i+1] == '(' && (i+2 >= n || cmd[i+2] != '(') {
+			toks = append(toks, shellToken{kind: tokRedirRead, value: "<"})
+			i++
+			continue
+		}
+
 		// Control / redirection operators. Recognized before quotes because
 		// outside a quote these characters are always operators, never word
 		// content.
@@ -246,14 +370,16 @@ func tokenizeShellMode(cmd string, zsh bool) []shellToken {
 			if isRedirKind(kind) && started && wb.Len() > 0 &&
 				cmd[wordStart:i] == wb.String() && isAllDigits(wb.String()) {
 				fd = wb.String()
-				wb.Reset()
-				wordStart = -1
-				unresolved = false
-				started = false
+				reset()
 			} else {
 				flush(i)
 			}
 			toks = append(toks, shellToken{kind: kind, value: text, fd: fd})
+			if kind == tokSep {
+				cmdStart, declCmd, operand, caseWord = true, false, false, false
+			} else {
+				operand = true
+			}
 			i += opLen
 			continue
 		}
@@ -309,6 +435,9 @@ func tokenizeShellMode(cmd string, zsh bool) []shellToken {
 
 		case '`':
 			// Backtick command substitution outside quotes: unresolved.
+			if splits(i) {
+				bare++
+			}
 			begin(i)
 			unresolved = true
 			wb.WriteByte(shellUnresolvedMark)
@@ -316,6 +445,19 @@ func tokenizeShellMode(cmd string, zsh bool) []shellToken {
 			continue
 
 		case '$':
+			// An unquoted expansion of IFS is split into words.
+			if end, val, isIFS, ok := ifsExpansionAt(cmd, i, ifs); isIFS && splits(i) {
+				if ok {
+					split(i, end, val)
+				} else {
+					begin(i)
+					unresolved, ifsUnknown = true, true
+					bare++
+					wb.WriteByte(shellUnresolvedMark)
+				}
+				i = end
+				continue
+			}
 			begin(i)
 			// bash ANSI-C ($'…') and locale ($"…") quoting are NOT decoded:
 			// mark the word unresolved and skip the quoted region raw. Without
@@ -342,6 +484,13 @@ func tokenizeShellMode(cmd string, zsh bool) []shellToken {
 			} else if isExp {
 				unresolved = true
 				wb.WriteByte(shellUnresolvedMark)
+				// $((…)) is a number, which IFS does not split.
+				if splits(i) && !strings.HasPrefix(cmd[i:], "$((") {
+					bare++
+					if wordStart == i && newi < n && cmd[newi] == '/' {
+						bareLead = plainParamName(cmd[i:newi])
+					}
+				}
 			}
 			i = newi
 			continue
@@ -492,6 +641,28 @@ func consumeDollar(s string, i int) (next int, isExpansion bool, literalDollar b
 		return j, true, false // $VAR
 	case isSpecialParam(c):
 		return i + 2, true, false // $@ $* $# $? $! $- $$ $0..$9
+	case isZshParamFlag(c):
+		// zsh: $=v splits, $~v globs, $^v distributes the value; flags may
+		// stack ($=~v). Bash reads these literally, zsh expands them, so the
+		// word is an expansion in at least one reading.
+		j := i + 1
+		for j < len(s) && isZshParamFlag(s[j]) {
+			j++
+		}
+		switch {
+		case j >= len(s):
+		case s[j] == '{':
+			return skipParamExpansion(s, j), true, false
+		case isNameStart(s[j]):
+			k := j + 1
+			for k < len(s) && isNameChar(s[k]) {
+				k++
+			}
+			return k, true, false
+		case isSpecialParam(s[j]) && s[j] != '-':
+			return j + 1, true, false
+		}
+		return i + 1, false, true
 	default:
 		return i + 1, false, true // '$' before a non-expansion char → literal
 	}
@@ -502,10 +673,43 @@ func consumeDollar(s string, i int) (next int, isExpansion bool, literalDollar b
 // quotes and backticks so a ')' that lives inside a quoted string — e.g.
 // $(echo ")") — does not close the substitution early. Returns the index just
 // past the matching ')', or len(s) if unterminated.
+//
+// A comment and the body of a here-document are skipped as bash reads them:
+// a quote or a ')' in `# it's` or in a body line does not count.
 func skipCommandSubst(s string, i int) int {
 	depth := 0
+	arith := i+1 < len(s) && s[i+1] == '(' // << is a shift there
+	var due []hereDocDue
 	for i < len(s) {
 		switch s[i] {
+		case '#':
+			if shellCommentAt(s, i) {
+				for i < len(s) && s[i] != '\n' {
+					i++
+				}
+				continue
+			}
+		case '<':
+			if !arith && strings.HasPrefix(s[i:], "<<<") {
+				i += 3
+				continue
+			}
+			if !arith && strings.HasPrefix(s[i:], "<<") {
+				if d, next, ok := readHereDocOp(s, i); ok {
+					due = append(due, d)
+					i = next
+					continue
+				}
+			}
+		case '\n':
+			if len(due) > 0 {
+				i++
+				for _, d := range due {
+					_, i = hereDocBodyAt(s, i, d)
+				}
+				due = nil
+				continue
+			}
 		case '\'':
 			i = skipSingleQuoteRaw(s, i)
 			continue
@@ -651,6 +855,13 @@ func isNameStart(c byte) bool {
 	return c == '_' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
 }
 
+// isZshParamFlag reports whether c is a zsh flag that may stand between '$'
+// and a parameter: '=' splits the value, '~' reads it as a pattern, '^'
+// distributes it over the word.
+func isZshParamFlag(c byte) bool {
+	return c == '=' || c == '~' || c == '^'
+}
+
 func isNameChar(c byte) bool {
 	return isNameStart(c) || (c >= '0' && c <= '9')
 }
@@ -699,25 +910,75 @@ func isRedirKind(k shellTokenKind) bool {
 // command truly writes, so benign `echo $(date)` / `x=$(cat f)` do not fire.
 //
 // Substitutions inside SINGLE quotes are literal (not executed) and skipped;
-// inside double quotes they ARE active and collected. Arithmetic $((…)) runs no
-// command and is skipped. A substitution inside a ${…} parameter expansion is
-// collected (the funsub form `${ …;}` is out of scope, noted in the file
-// header's limits).
+// inside double quotes they ARE active and collected. A substitution in
+// arithmetic text ($((…)), ((…)), $[…], a subscript, let and the numeric
+// tests) runs even when quoted and is collected (shell_arith.go). A
+// substitution inside a ${…} parameter expansion is collected (the funsub
+// form `${ …;}` is out of scope, noted in the file header's limits).
 // Nested substitutions are reached by the caller's recursion on each body.
+//
+// A comment is skipped. The body of a here-document is read on its own: in
+// an expanding body (unquoted delimiter) quotes are plain characters, so the
+// substitution in `it's $(rm f)` runs and is collected; a body with a quoted
+// delimiter is read as shell text, as before.
 func extractCommandSubsts(cmd string) []string {
+	out := extractSubsts(cmd, false)
+	for _, b := range arithWordSubsts(cmd) {
+		if !slices.Contains(out, b) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// extractHereDocSubsts is extractCommandSubsts for the body of an expanding
+// here-document, where quotes and # are plain characters.
+func extractHereDocSubsts(body string) []string {
+	return extractSubsts(body, true)
+}
+
+func extractSubsts(cmd string, body bool) []string {
 	var out []string
 	i, n := 0, len(cmd)
 	inDQuote := false
+	var due []hereDocDue
 	for i < n {
 		c := cmd[i]
+		shell := !body && !inDQuote
 		switch {
 		case c == '\\':
 			i += 2 // escaped byte (over-skipping a literal '\' is harmless here)
-		case !inDQuote && c == '\'':
+		case shell && c == '\'':
 			i = skipSingleQuoteRaw(cmd, i)
-		case c == '"':
+		case !body && c == '"':
 			inDQuote = !inDQuote
 			i++
+		case shell && c == '#' && shellCommentAt(cmd, i):
+			for i < n && cmd[i] != '\n' {
+				i++
+			}
+		case shell && strings.HasPrefix(cmd[i:], "<<<"):
+			i += 3
+		case shell && strings.HasPrefix(cmd[i:], "<<"):
+			d, next, ok := readHereDocOp(cmd, i)
+			if !ok {
+				i += 2
+				break
+			}
+			due = append(due, d)
+			i = next
+		case shell && c == '\n' && len(due) > 0:
+			i++
+			for _, d := range due {
+				end, next := hereDocBodyAt(cmd, i, d)
+				body := cmd[i:end]
+				if d.expands {
+					body = hereDocJoin(body, d.stripTabs)
+				}
+				out = append(out, extractSubsts(body, d.expands)...)
+				i = next
+			}
+			due = nil
 		case c == '`':
 			end := skipBacktick(cmd, i)
 			if end-1 > i+1 {
@@ -730,15 +991,244 @@ func extractCommandSubsts(cmd string) []string {
 				out = append(out, cmd[i+2:end-1])
 			}
 			i = end
-		case c == '$' && i+1 < n && cmd[i+1] == '(': // $(( … )) arithmetic: no command
-			i = skipCommandSubst(cmd, i+1)
+		case c == '$' && i+1 < n && cmd[i+1] == '(':
+			// $(( … )) is arithmetic when it closes with "))"; bash reads
+			// $((cmd); x) and $((cmd) ) as a command substitution that
+			// starts with a subshell.
+			end, arith := arithGroup(cmd, i+1)
+			if arith {
+				out = append(out, arithSubsts(cmd[i+3:end-2])...)
+			} else if end-1 > i+2 {
+				out = append(out, cmd[i+2:end-1])
+			}
+			i = end
+		case c == '$' && i+1 < n && cmd[i+1] == '[':
+			// $[ … ]: the old arithmetic form of bash and zsh.
+			end := skipArithBracket(cmd, i+1)
+			out = append(out, arithSubsts(cmd[i+2:end])...)
+			i = end + 1
 		case c == '$' && i+1 < n && cmd[i+1] == '{':
-			// A substitution in the word of ${x:-$(cmd)} runs, so the
-			// text of the expansion is read on.
-			i += 2
+			// A substitution in the word of ${x:-$(cmd)} runs, and so
+			// does one in a subscript or an offset, quoted or not
+			// (${a['$(cmd)']}, ${s:'a[$(cmd)]'}): bash expands that text
+			// again as arithmetic. The text is read as arithmetic text.
+			end := skipParamExpansion(cmd, i+1)
+			if end-1 > i+2 {
+				out = append(out, arithSubsts(cmd[i+2:end-1])...)
+			}
+			i = end
+		case shell && c == '(' && i+1 < n && cmd[i+1] == '(' && (i == 0 || strings.IndexByte(" \t\n;&|(", cmd[i-1]) >= 0):
+			// (( … )) and for (( … )): an arithmetic command, when the
+			// text closes with "))"; otherwise nested subshells, read on.
+			if end, arith := arithGroup(cmd, i); arith {
+				out = append(out, arithSubsts(cmd[i+2:end-2])...)
+				i = end
+				break
+			}
+			i++
+		case shell && c == '(' && i > 0 && zshQualGlued(cmd[i-1]):
+			// A zsh glob qualifier list: *(e:CODE:) and *(+NAME) run code
+			// (shell_zsh_qual.go). The group itself is read on, so a
+			// substitution inside it is still collected.
+			if !(i+1 < n && cmd[i+1] == '(') {
+				out = append(out, zshQualifierCode(cmd, i, skipCommandSubst(cmd, i))...)
+			}
+			i++
 		default:
 			i++
 		}
 	}
 	return out
+}
+
+// shellIncomplete reports whether bash cannot parse cmd as a whole command:
+// a quote, a backtick, $( or ${ that does not close, a pipe or && / || with
+// no command on one side, or a redirection with no operand. The readers
+// read such text as far as it goes (tokenizeShell), so a caller that must
+// not guess checks this. cmd has its here-document bodies split off, and
+// toks are its tokens (tokenizeShell).
+func shellIncomplete(cmd string, toks []shellToken) bool {
+	return shellUnclosed(cmd) || shellDanglingOp(toks)
+}
+
+// shellUnclosed reports a quote, a backtick, $( or ${ in cmd that does not
+// close.
+func shellUnclosed(text string) bool {
+	// The skip helpers return the length of the text when a region does
+	// not close. A NUL byte after the text, which no command holds, tells
+	// that apart from a region that closes on the last byte.
+	cmd := text + "\x00"
+	n := len(text)
+	i := 0
+	inDQuote := false
+	for i < n {
+		c := cmd[i]
+		switch {
+		case c == '\\':
+			i += 2
+		case !inDQuote && c == '$' && i+1 < n && cmd[i+1] == '\'':
+			end := skipDollarSingleQuote(cmd, i+1)
+			if end > n {
+				return true
+			}
+			i = end
+		case !inDQuote && c == '\'':
+			end := skipSingleQuoteRaw(cmd, i)
+			if end > n {
+				return true
+			}
+			i = end
+		case c == '"':
+			inDQuote = !inDQuote
+			i++
+		case !inDQuote && c == '#' && shellCommentAt(cmd, i):
+			for i < n && cmd[i] != '\n' {
+				i++
+			}
+		case c == '`':
+			end := skipBacktick(cmd, i)
+			if end > n {
+				return true
+			}
+			i = end
+		case c == '$' && i+1 < n && cmd[i+1] == '(':
+			end := skipCommandSubst(cmd, i+1)
+			if end > n {
+				return true
+			}
+			i = end
+		case c == '$' && i+1 < n && cmd[i+1] == '{':
+			end := skipParamExpansion(cmd, i+1)
+			if end > n {
+				return true
+			}
+			i = end
+		default:
+			i++
+		}
+	}
+	return inDQuote
+}
+
+// shellDanglingOp reports a pipe, |&, && or || with no command before or
+// after it, and a redirection operator with no operand word. A newline
+// after the operator continues the command. The tokenizer reads a process
+// substitution, <(list) or >(list), as a redirection followed by "(": it
+// is an operand, of itself or of a redirection before it.
+func shellDanglingOp(toks []shellToken) bool {
+	joins := func(t shellToken) bool {
+		return t.kind == tokSep && (t.value == "|" || t.value == "|&" || t.value == "&&" || t.value == "||")
+	}
+	// procSubstAt: toks[k] and toks[k+1] are a process substitution, the
+	// operand of itself or of the redirection before it (cmd < <(list)).
+	procSubstAt := func(k int) bool {
+		return k+1 < len(toks) && (toks[k].kind == tokRedirRead || toks[k].kind == tokRedirWrite) &&
+			(toks[k].value == "<" || toks[k].value == ">") && toks[k+1].kind == tokSep && toks[k+1].value == "("
+	}
+	for k, t := range toks {
+		switch {
+		case joins(t):
+			if k == 0 || toks[k-1].kind == tokSep && toks[k-1].value != ")" {
+				return true
+			}
+			j := k + 1
+			for j < len(toks) && toks[j].kind == tokSep && (toks[j].value == "\n" || toks[j].value == "\r") {
+				j++
+			}
+			if j == len(toks) || toks[j].kind == tokSep && toks[j].value != "(" {
+				return true
+			}
+		case t.kind != tokWord && t.kind != tokSep:
+			if !(procSubstAt(k) || procSubstAt(k+1) || k+1 < len(toks) && toks[k+1].kind == tokWord) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hereDocDue is a here-document whose body starts on the next line.
+type hereDocDue struct {
+	delim     string
+	stripTabs bool // <<-
+	expands   bool // the delimiter is not quoted
+}
+
+// shellCommentAt reports whether the '#' at s[i] starts a comment: it
+// begins a word.
+func shellCommentAt(s string, i int) bool {
+	return i == 0 || strings.IndexByte(" \t\n;&|()", s[i-1]) >= 0
+}
+
+// readHereDocOp reads the operator << or <<- at s[i] and its delimiter word.
+// Quotes and backslashes in the word are removed, and any of them makes the
+// body literal. ok is false when no word follows.
+func readHereDocOp(s string, i int) (d hereDocDue, next int, ok bool) {
+	k := i + 2
+	if k < len(s) && s[k] == '-' {
+		d.stripTabs = true
+		k++
+	}
+	for k < len(s) && (s[k] == ' ' || s[k] == '\t') {
+		k++
+	}
+	var b strings.Builder
+	quoted := false
+	for k < len(s) && strings.IndexByte(" \t\n;&|<>()", s[k]) < 0 {
+		switch c := s[k]; c {
+		case '\'', '"':
+			quoted = true
+			end := strings.IndexByte(s[k+1:], c)
+			if end < 0 {
+				return d, i + 2, false
+			}
+			b.WriteString(s[k+1 : k+1+end])
+			k += end + 2
+		case '\\':
+			quoted = true
+			if k+1 < len(s) {
+				b.WriteByte(s[k+1])
+			}
+			k += 2
+		default:
+			b.WriteByte(c)
+			k++
+		}
+	}
+	if b.Len() == 0 && !quoted {
+		return d, i + 2, false
+	}
+	d.delim, d.expands = b.String(), !quoted
+	return d, k, true
+}
+
+// hereDocBodyAt finds the body of d that starts at s[i]: end is where the
+// body ends and next is past its closing line. A body with no closing line
+// runs to the end of s, as bash reads it. In an expanding body a
+// backslash-newline joins the next line, and the closing line is matched
+// on the joined line (hereDocContinues).
+func hereDocBodyAt(s string, i int, d hereDocDue) (end, next int) {
+	for start := i; start < len(s); {
+		stop := strings.IndexByte(s[start:], '\n')
+		line, after := s[start:], len(s)
+		if stop >= 0 {
+			line, after = s[start:start+stop], start+stop+1
+		}
+		for d.expands && stop >= 0 && hereDocContinues(line) && after < len(s) {
+			stop = strings.IndexByte(s[after:], '\n')
+			more, nextAfter := s[after:], len(s)
+			if stop >= 0 {
+				more, nextAfter = s[after:after+stop], after+stop+1
+			}
+			line, after = line[:len(line)-1]+more, nextAfter
+		}
+		if d.stripTabs {
+			line = strings.TrimLeft(line, "\t")
+		}
+		if line == d.delim {
+			return start, after
+		}
+		start = after
+	}
+	return len(s), len(s)
 }

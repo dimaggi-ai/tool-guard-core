@@ -39,6 +39,15 @@ type pubXStep struct {
 	R        []string
 	DU       bool
 	Un       []string
+	// PU is PathsUnknown.
+	PU bool
+	// Alt are the other directory lists, T the texts as "NAME=TEXT", RO
+	// the rev-list options, Rem the push remote and RU RemoteUnknown.
+	Alt [][]string
+	T   []string
+	RO  []string
+	Rem string
+	RU  bool
 }
 
 func pubXNorm(s []string) []string {
@@ -51,9 +60,18 @@ func pubXNorm(s []string) []string {
 func pubXSteps(cmd string) []pubXStep {
 	var out []pubXStep
 	for _, s := range ReadPublishCommand(cmd).Steps {
+		var alt [][]string
+		for _, a := range s.AltDirs {
+			alt = append(alt, pubXNorm(a))
+		}
+		var texts []string
+		for _, t := range s.Texts {
+			texts = append(texts, t.Name+"="+t.Text)
+		}
 		out = append(out, pubXStep{
 			K: s.Kind, D: pubXNorm(s.Dirs), P: pubXNorm(s.Paths), F: pubXNorm(s.Files),
-			All: s.All, Upd: s.Update, Force: s.Force, R: pubXNorm(s.Revs), DU: s.DirUnknown, Un: pubXNorm(s.Unread),
+			All: s.All, Upd: s.Update, Force: s.Force, R: pubXNorm(s.Revs), DU: s.DirUnknown, Un: pubXNorm(s.Unread), PU: s.PathsUnknown,
+			Alt: alt, T: texts, RO: pubXNorm(s.RevOptions), Rem: s.Remote, RU: s.RemoteUnknown,
 		})
 	}
 	return out
@@ -67,18 +85,34 @@ type pubXCase struct {
 	bug string
 }
 
+// pubXGot returns the steps of cmd. When no step of want sets Alt, T, RO,
+// Rem or RU, those fields are cleared: rows written before the fields
+// existed assert only the others.
+func pubXGot(cmd string, want []pubXStep) []pubXStep {
+	got := pubXSteps(cmd)
+	for _, w := range want {
+		if w.Alt != nil || w.T != nil || w.RO != nil || w.Rem != "" || w.RU {
+			return got
+		}
+	}
+	for i := range got {
+		got[i].Alt, got[i].T, got[i].RO, got[i].Rem, got[i].RU = nil, nil, nil, "", false
+	}
+	return got
+}
+
 func pubXRun(t *testing.T, cases []pubXCase) {
 	t.Helper()
 	for _, tc := range cases {
 		t.Run(tc.cmd, func(t *testing.T) {
 			if tc.bug != "" {
-				got := pubXSteps(tc.cmd)
+				got := pubXGot(tc.cmd, tc.want)
 				if reflect.DeepEqual(got, tc.want) {
 					t.Fatalf("marked BUG but now correct, remove the bug field: %s", tc.bug)
 				}
 				t.Skip("BUG: " + tc.bug)
 			}
-			if got := pubXSteps(tc.cmd); !reflect.DeepEqual(got, tc.want) {
+			if got := pubXGot(tc.cmd, tc.want); !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("\n got  %+v\n want %+v", got, tc.want)
 			}
 		})
@@ -99,8 +133,8 @@ func TestPubXGitAdd(t *testing.T) {
 		{"git add -fA", []pubXStep{{K: "git-add", All: true, Force: true}}, ""},
 		{"git add -Af", []pubXStep{{K: "git-add", All: true, Force: true}}, ""},
 		{"git add -A -u -f", []pubXStep{{K: "git-add", All: true, Upd: true, Force: true}}, ""},
-		{"git add --pathspec-from-file=list.txt", []pubXStep{{K: "git-add", Un: s(pubXSpecFile)}}, ""},
-		{"git add --pathspec-from-file list.txt", []pubXStep{{K: "git-add", Un: s(pubXSpecFile)}}, ""},
+		{"git add --pathspec-from-file=list.txt", []pubXStep{{K: "git-add", PU: true}}, ""},
+		{"git add --pathspec-from-file list.txt", []pubXStep{{K: "git-add", PU: true}}, ""},
 		{"git add --chmod=+x run.sh", []pubXStep{{K: "git-add", P: s("run.sh")}}, ""},
 		// --chmod takes the next word: +x is its value, not a path.
 		{"git add --chmod +x run.sh", []pubXStep{{K: "git-add", P: s("run.sh")}}, ""},
@@ -115,13 +149,13 @@ func TestPubXGitAdd(t *testing.T) {
 		{"git add ~/x", []pubXStep{{K: "git-add", P: s("~/x")}}, ""},
 		{"git add *.txt", []pubXStep{{K: "git-add", P: s("*.txt")}}, ""},
 		{"git add src/**/*.go", []pubXStep{{K: "git-add", P: s("src/**/*.go")}}, ""},
-		{"git add $F", []pubXStep{{K: "git-add", Un: s(pubXVarPath)}}, ""},
-		{`git add "$F" lit`, []pubXStep{{K: "git-add", P: s("lit"), Un: s(pubXVarPath)}}, ""},
-		{"git add $(cat list)", []pubXStep{{K: "git-add", Un: s(pubXVarPath)}}, ""},
-		{"git add `ls`", []pubXStep{{K: "git-add", Un: s(pubXVarPath)}}, ""},
-		{`git add ./"$(echo x)"`, []pubXStep{{K: "git-add", Un: s(pubXVarPath)}}, ""},
+		{"git add $F", []pubXStep{{K: "git-add", PU: true}}, ""},
+		{`git add "$F" lit`, []pubXStep{{K: "git-add", P: s("lit"), PU: true}}, ""},
+		{"git add $(cat list)", []pubXStep{{K: "git-add", PU: true}}, ""},
+		{"git add `ls`", []pubXStep{{K: "git-add", PU: true}}, ""},
+		{`git add ./"$(echo x)"`, []pubXStep{{K: "git-add", PU: true}}, ""},
 		// ANSI-C quoting is read as an expansion: conservative, the path is Unread.
-		{`git add $'x\ty.txt'`, []pubXStep{{K: "git-add", Un: s(pubXVarPath)}}, ""},
+		{`git add $'x\ty.txt'`, []pubXStep{{K: "git-add", PU: true}}, ""},
 		{`git add 'a b.txt' "c d.txt" e\ f.txt`, []pubXStep{{K: "git-add", P: s("a b.txt", "c d.txt", "e f.txt")}}, ""},
 	})
 }
@@ -177,20 +211,32 @@ func TestPubXGitPush(t *testing.T) {
 		{"git push origin +:old", []pubXStep{{K: "git-push"}}, ""},
 		{"git push origin -- main", []pubXStep{{K: "git-push", R: s("main")}}, ""},
 		{"git push origin -- -odd", []pubXStep{{K: "git-push"}}, ""},
-		{"git push origin $BRANCH", []pubXStep{{K: "git-push", Un: s(pubXVarRef)}}, ""},
+		// A refspec built from a variable may name any local branch or tag:
+		// all of them are scanned.
+		{"git push origin $BRANCH", []pubXStep{{K: "git-push", RO: s("--branches", "--tags"), Rem: "origin"}}, ""},
 		{"git push origin '+$X'", []pubXStep{{K: "git-push", R: s("$X")}}, ""},
 		{"git push $REMOTE main", []pubXStep{{K: "git-push", R: s("main")}}, ""},
-		// "tag v1" is git's short form of refs/tags/v1: "tag" lands in Revs.
-		// Over-reads only (a rev that does not resolve); noted in the report.
-		{"git push origin tag v1", []pubXStep{{K: "git-push", R: s("tag", "v1")}}, ""},
+		// "tag v1" is git's short form of refs/tags/v1.
+		{"git push origin tag v1", []pubXStep{{K: "git-push", R: s("refs/tags/v1"), Rem: "origin"}}, ""},
+		{"git push origin tag v1 main", []pubXStep{{K: "git-push", R: s("refs/tags/v1", "main"), Rem: "origin"}}, ""},
+		{"git push origin tag $T", []pubXStep{{K: "git-push", RO: s("--tags"), Rem: "origin"}}, ""},
+		{"git push origin tag", []pubXStep{{K: "git-push", R: s("tag"), Rem: "origin"}}, ""},
 		{"git push origin --delete feat", []pubXStep{{K: "git-push", R: s("feat")}}, ""},
 		{"git push -f origin main", []pubXStep{{K: "git-push", R: s("main")}}, ""},
 		{"git push --force-with-lease origin main", []pubXStep{{K: "git-push", R: s("main")}}, ""},
 		{"git push -u origin main", []pubXStep{{K: "git-push", R: s("main")}}, ""},
-		{"git push --all", []pubXStep{{K: "git-push", Un: s(pubXPushAll("--all"))}}, ""},
-		{"git push --mirror", []pubXStep{{K: "git-push", Un: s(pubXPushAll("--mirror"))}}, ""},
-		{"git push --tags origin", []pubXStep{{K: "git-push", Un: s(pubXPushAll("--tags"))}}, ""},
-		{"git push --branches", []pubXStep{{K: "git-push", Un: s(pubXPushAll("--branches"))}}, ""},
+		{"git push --all", []pubXStep{{K: "git-push", RO: s("--branches")}}, ""},
+		{"git push --mirror", []pubXStep{{K: "git-push", RO: s("--all")}}, ""},
+		{"git push --tags origin", []pubXStep{{K: "git-push", RO: s("--tags"), Rem: "origin"}}, ""},
+		{"git push --all --tags", []pubXStep{{K: "git-push", RO: s("--branches", "--tags")}}, ""},
+		{"git push --branches", []pubXStep{{K: "git-push", RO: s("--branches")}}, ""},
+		// The remote: a name, or unknown for a URL, a path or a variable.
+		{"git push upstream main", []pubXStep{{K: "git-push", R: s("main"), Rem: "upstream"}}, ""},
+		{"git push https://github.com/o/r main", []pubXStep{{K: "git-push", R: s("main"), Rem: "https://github.com/o/r", RU: true}}, ""},
+		{"git push git@github.com:o/r.git", []pubXStep{{K: "git-push", Rem: "git@github.com:o/r.git", RU: true}}, ""},
+		{"git push ../mirror", []pubXStep{{K: "git-push", Rem: "../mirror", RU: true}}, ""},
+		{"git push $REMOTE", []pubXStep{{K: "git-push", RU: true}}, ""},
+		{"git push --repo=fork", []pubXStep{{K: "git-push", Rem: "fork"}}, ""},
 		{"git push -o ci.skip origin main", []pubXStep{{K: "git-push", R: s("main")}}, ""},
 		{"git push -oci.skip origin main", []pubXStep{{K: "git-push", R: s("main")}}, ""},
 		{"git push --push-option x origin main", []pubXStep{{K: "git-push", R: s("main")}}, ""},
@@ -232,19 +278,42 @@ func TestPubXGitGlobalOptions(t *testing.T) {
 		{"git --namespace ns push", []pubXStep{{K: "git-push"}}, ""},
 		{"git --config-env a=B add .", []pubXStep{{K: "git-add", P: s(".")}}, ""},
 		{"git --super-prefix p/ add .", []pubXStep{{K: "git-add", P: s(".")}}, ""},
+		// Every option of git that takes the next word as its value.
+		{"git --attr-source HEAD add -A", []pubXStep{{K: "git-add", All: true}}, ""},
+		{"git --attr-source HEAD commit -am K", []pubXStep{{K: "git-commit", All: true, T: s("-m=K")}}, ""},
+		{"git --attr-source HEAD push origin main", []pubXStep{{K: "git-push", R: s("main"), Rem: "origin"}}, ""},
+		{"git --attr-source=HEAD add .", []pubXStep{{K: "git-add", P: s(".")}}, ""},
+		{"git --namespace ns add .", []pubXStep{{K: "git-add", P: s(".")}}, ""},
+		{"git --config-env core.worktree=W add .", []pubXStep{{K: "git-add", DU: true, P: s(".")}}, ""},
+		{"git --exec-path=/x add .", []pubXStep{{K: "git-add", P: s(".")}}, ""},
+		{"git --no-lazy-fetch --no-advice --literal-pathspecs add .", []pubXStep{{K: "git-add", P: s(".")}}, ""},
+		// An option this reader does not know: the subcommand is still found.
+		{"git --future-opt add -A", []pubXStep{{K: "git-add", All: true}}, ""},
+		{"git --future-opt val add -A", []pubXStep{{K: "git-add", All: true}}, ""},
+		{"git --future-opt val push", []pubXStep{{K: "git-push"}}, ""},
+		{"git -Z val commit -m K", []pubXStep{{K: "git-commit", T: s("-m=K")}}, ""},
 		{"git --no-pager -p commit -m x", []pubXStep{{K: "git-commit"}}, ""},
 		{"git --bare add .", []pubXStep{{K: "git-add", P: s(".")}}, ""},
-		{"git $SUB -A", nil, ""},
+		{"git $SUB -A", []pubXStep{{K: "unread", Un: s("a git subcommand built from a variable or a substitution")}}, ""},
 		{"git", nil, ""},
 		{"git status", nil, ""},
 		{"git diff --cached", nil, ""},
 		{"git log -p", nil, ""},
 		{"git fetch && git pull && git log", nil, ""},
 		{"git tag v1", nil, ""},
+		{"git tag -d v1", nil, ""},
+		{"git tag -l", nil, ""},
+		{"git tag -a v1 -m K", []pubXStep{{K: "git-tag", T: s("-m=K")}}, ""},
+		{"git tag -a v1 -F msg.txt", []pubXStep{{K: "git-tag", F: s("msg.txt")}}, ""},
+		{"git tag -s v1 --message=K", []pubXStep{{K: "git-tag", T: s("--message=K")}}, ""},
+		{"git tag -a v1 -F -", []pubXStep{{K: "git-tag", Un: s(pubXStdin)}}, ""},
+		{"git notes add -m K", []pubXStep{{K: "git-tag", T: s("-m=K")}}, ""},
+		{"git notes --ref=x append -F n.txt", []pubXStep{{K: "git-tag", F: s("n.txt")}}, ""},
+		{"git notes show", nil, ""},
 		{"\\git add -A", []pubXStep{{K: "git-add", All: true}}, ""},
 		{"/usr/bin/git add -A", []pubXStep{{K: "git-add", All: true}}, ""},
 		{"'git' add -A", []pubXStep{{K: "git-add", All: true}}, ""},
-		{`"$(which git)" add -A`, nil, ""}, // a program name built from a substitution is not read
+		{`"$(which git)" add -A`, []pubXStep{{K: "unread", Un: s("a command whose name is built from a variable or a substitution")}}, ""},
 	})
 }
 
@@ -260,15 +329,23 @@ func TestPubXGh(t *testing.T) {
 		{`gh gist create "$F"`, []pubXStep{{K: "gh", Un: s(pubXVarFile)}}, ""},
 		{"gh gist new a.txt", []pubXStep{{K: "gh", F: s("a.txt")}}, ""},
 		{"gh gist create a.txt < b.txt", []pubXStep{{K: "gh", F: s("a.txt")}}, ""},
-		{"gh gist create - <<< text", []pubXStep{{K: "gh", Un: s(pubXStdin)}}, ""},
-		{"gh gist create - <<EOF\nbody\nEOF", []pubXStep{{K: "gh", Un: s(pubXStdin)}}, ""},
+		// Standard input the command text shows is read as text or as a file.
+		{"gh gist create - <<< text", []pubXStep{{K: "gh", T: s("standard input=text")}}, ""},
+		{"gh gist create - <<EOF\nbody\nEOF", []pubXStep{{K: "gh", T: s("standard input=body\n")}}, ""},
+		{"gh gist create < .netrc", []pubXStep{{K: "gh", F: s(".netrc")}}, ""},
+		{"<k.pem gh gist create -", []pubXStep{{K: "gh", F: s("k.pem")}}, ""},
+		{"cat k.pem | gh gist create", []pubXStep{{K: "gh", F: s("k.pem")}}, ""},
+		{"cat < k.pem | gh gist create -", []pubXStep{{K: "gh", F: s("k.pem")}}, ""},
+		{"echo $X | gh gist create", []pubXStep{{K: "gh", T: s("standard input=$X")}}, ""},
+		{"printenv | gh gist create", []pubXStep{{K: "gh", Un: s(pubXStdin)}}, ""},
+		{"gh gist create 2<x", []pubXStep{{K: "gh", Un: s(pubXStdin)}}, ""},
 		{"gh gist create <(cat x)", []pubXStep{{K: "gh", Un: s(pubXStdin)}}, ""},
 		{"gh gist edit 123 -a x.txt --add y.txt", []pubXStep{{K: "gh", F: s("x.txt", "y.txt")}}, ""},
 		{"gh gist edit 123 -ax.txt", []pubXStep{{K: "gh", F: s("x.txt")}}, ""},
 		{"gh gist edit 123 --add=$F", []pubXStep{{K: "gh", Un: s(pubXVarFile)}}, ""},
 		{"gh gist edit 123 -a", []pubXStep{{K: "gh"}}, ""},
 		{"gh gist edit 123 -f x.txt", []pubXStep{{K: "gh"}}, ""},
-		{"gh gist edit 123 -d desc -r old.txt", []pubXStep{{K: "gh"}}, ""},
+		{"gh gist edit 123 -d desc -r old.txt", []pubXStep{{K: "gh", T: s("-d=desc")}}, ""},
 		{"gh gist edit 123 --filename hello.py hello.py", []pubXStep{{K: "gh", F: s("hello.py")}}, ""},
 		{"gh gist list", nil, ""},
 		{"gh gist view 123", nil, ""},
@@ -279,7 +356,10 @@ func TestPubXGh(t *testing.T) {
 		{"gh release create v1 --notes-file -", []pubXStep{{K: "gh", Un: s(pubXStdin)}}, ""},
 		{"gh release create v1 -F - a.bin", []pubXStep{{K: "gh", F: s("a.bin"), Un: s(pubXStdin)}}, ""},
 		{"gh release create v1 a.bin#L --notes-file=$N", []pubXStep{{K: "gh", F: s("a.bin"), Un: s(pubXVarFile)}}, ""},
-		{`gh release create v1 -n "notes" -t T --target main a.bin`, []pubXStep{{K: "gh", F: s("a.bin")}}, ""},
+		{`gh release create v1 -n "notes" -t T --target main a.bin`, []pubXStep{{K: "gh", F: s("a.bin"), T: s("-n=notes", "-t=T")}}, ""},
+		{"gh release -R o/r create v1 --notes K", []pubXStep{{K: "gh", T: s("--notes=K")}}, ""},
+		{"gh release --repo=o/r create v1 -nK", []pubXStep{{K: "gh", T: s("-n=K")}}, ""},
+		{"gh release -Ro/r edit v1 --notes=K", []pubXStep{{K: "gh", T: s("--notes=K")}}, ""},
 		{"gh release create v1", []pubXStep{{K: "gh"}}, ""},
 		{"gh release new v1 a.bin", []pubXStep{{K: "gh", F: s("a.bin")}}, ""},
 		{"gh release upload v1 a.bin b.bin --clobber", []pubXStep{{K: "gh", F: s("a.bin", "b.bin")}}, ""},
@@ -289,7 +369,7 @@ func TestPubXGh(t *testing.T) {
 		{"gh release upload v1 $F", []pubXStep{{K: "gh", Un: s(pubXVarFile)}}, ""},
 		{"gh release -R o/r upload v1 a.bin", []pubXStep{{K: "gh", F: s("a.bin")}}, ""},
 		{"gh release edit v1 --notes-file N.md extra", []pubXStep{{K: "gh", F: s("N.md")}}, ""},
-		{"gh release edit v1 --notes x", []pubXStep{{K: "gh"}}, ""},
+		{"gh release edit v1 --notes x", []pubXStep{{K: "gh", T: s("--notes=x")}}, ""},
 		{"gh release delete v1", nil, ""},
 		{"gh release list", nil, ""},
 		{"gh api repos/o/r/contents/x --input body.json", []pubXStep{{K: "gh", F: s("body.json")}}, ""},
@@ -306,19 +386,40 @@ func TestPubXGh(t *testing.T) {
 		{"gh api graphql -F query=@q.graphql", []pubXStep{{K: "gh", F: s("q.graphql")}}, ""},
 		{"gh api x -F a=b=@c", []pubXStep{{K: "gh", F: s("c")}}, ""},
 		{"gh api x -F", nil, ""},
-		{"gh api x -F n=1", nil, ""},
-		{"gh api x -f k=v", nil, ""},
-		{"gh api x -f k=@f", nil, ""}, // -f sends the text "@f", not a file
-		{"gh api x --raw-field k=@f", nil, ""},
+		// Field values are text the request sends.
+		{"gh api x -F n=1", []pubXStep{{K: "gh", T: s("-F=1")}}, ""},
+		{"gh api x -f k=v", []pubXStep{{K: "gh", T: s("-f=v")}}, ""},
+		{"gh api x -f k=@f", []pubXStep{{K: "gh", T: s("-f=@f")}}, ""}, // -f sends the text "@f", not a file
+		{"gh api x --raw-field k=@f", []pubXStep{{K: "gh", T: s("--raw-field=@f")}}, ""},
+		{"gh api x -f body=\"$(cat k)\"", []pubXStep{{K: "gh", F: s("k"), T: s("-f=body=\"$(cat k)\"")}}, ""},
 		{"gh api user", nil, ""},
 		{"gh api user --jq .login -q .x -t '{{.}}' --hostname h --cache 1h -p p", nil, ""},
-		// Limit 8 covers gh gist, gh release and gh api only: a --body-file
-		// of gh pr or gh issue is not read (reported as a gap).
-		{"gh pr create --body-file b.md", nil, ""},
-		{"gh issue create --body-file b.md", nil, ""},
-		{"gh issue comment 1 -F b.md", nil, ""},
+		// gh issue and gh pr: body files, attachments and inline text.
+		{"gh pr create --body-file b.md", []pubXStep{{K: "gh", F: s("b.md")}}, ""},
+		{"gh issue create --body-file b.md", []pubXStep{{K: "gh", F: s("b.md")}}, ""},
+		{"gh issue comment 1 -F b.md", []pubXStep{{K: "gh", F: s("b.md")}}, ""},
+		{"gh issue comment 1 -F -", []pubXStep{{K: "gh", Un: s(pubXStdin)}}, ""},
+		{"gh pr comment 2 --body-file=b.md", []pubXStep{{K: "gh", F: s("b.md")}}, ""},
+		{"gh pr review 2 -c -F r.md", []pubXStep{{K: "gh", F: s("r.md")}}, ""},
+		{"gh pr edit 2 -F r.md", []pubXStep{{K: "gh", F: s("r.md")}}, ""},
+		{"gh issue edit 3 --body-file r.md", []pubXStep{{K: "gh", F: s("r.md")}}, ""},
+		{"gh issue create --attach 'k.pem#key'", []pubXStep{{K: "gh", F: s("k.pem")}}, ""},
+		{"gh pr create -T tpl.md", []pubXStep{{K: "gh", F: s("tpl.md")}}, ""},
+		{"gh pr create --title t --body \"plain text\"", []pubXStep{{K: "gh", T: s("--title=t", "--body=plain text")}}, ""},
+		{"gh issue comment 5 --body ok", []pubXStep{{K: "gh", T: s("--body=ok")}}, ""},
+		{"gh issue comment 5 -bK", []pubXStep{{K: "gh", T: s("-b=K")}}, ""},
+		{"gh pr merge 5 -s --body K", []pubXStep{{K: "gh", T: s("--body=K")}}, ""},
+		{"gh issue close 5 -c K", []pubXStep{{K: "gh", T: s("-c=K")}}, ""},
+		{"gh repo create r -d K", []pubXStep{{K: "gh", T: s("-d=K")}}, ""},
+		{"gh repo edit --description=K", []pubXStep{{K: "gh", T: s("--description=K")}}, ""},
+		{"gh label create bug -d K", []pubXStep{{K: "gh", T: s("-d=K")}}, ""},
+		{"gh pr create --body \"$(cat <<'EOF'\nK\nEOF\n)\"", []pubXStep{{K: "gh", T: s("--body=\"$(cat <<'EOF'\nK\nEOF\n)\"")}}, ""},
+		{"gh issue view 5", nil, ""},
+		{"gh pr checkout 5", nil, ""},
 		{"gh pr list", nil, ""},
-		{"gh repo create --push --source .", nil, ""},
+		{"gh repo create --push --source .", []pubXStep{{K: "gh"}, {K: "git-push", D: s("."), RU: true}}, ""},
+		{"gh repo create r --private --push", []pubXStep{{K: "gh"}, {K: "git-push", RU: true}}, ""},
+		{"gh repo create r --source=$S --push", []pubXStep{{K: "gh"}, {K: "git-push", DU: true, RU: true}}, ""},
 		{"gh $X gist create a", nil, ""},
 		{"gh", nil, ""},
 		{"GH_TOKEN=x gh release upload v1 a.bin", []pubXStep{{K: "gh", F: s("a.bin")}}, ""},
@@ -359,17 +460,17 @@ func TestPubXShellStructure(t *testing.T) {
 		{"{ git add a; }", []pubXStep{add("a")}, ""},
 		{"! git add -A", []pubXStep{{K: "git-add", All: true}}, ""},
 		{"if true; then git push; else git push -f; fi", []pubXStep{{K: "git-push"}, {K: "git-push"}}, ""},
-		{`for f in a b; do git add "$f"; done`, []pubXStep{{K: "git-add", Un: s(pubXVarPath)}}, ""},
-		{`while read f; do git add "$f"; done < list`, []pubXStep{{K: "git-add", Un: s(pubXVarPath)}}, ""},
+		{`for f in a b; do git add "$f"; done`, []pubXStep{{K: "git-add", P: s("a")}, {K: "git-add", P: s("b")}}, ""},
+		{`while read f; do git add "$f"; done < list`, []pubXStep{{K: "git-add", PU: true}}, ""},
 		{"coproc git push", []pubXStep{{K: "git-push"}}, ""},
 		// Command substitution: not read. Not listed in limit 8 (gap).
 		{"echo $(git add -A)", nil, ""},
 		{"x=$(git push)", nil, ""},
-		// sh -c, bash -c and eval: listed as not seen in limit 8.
-		{"sh -c 'git add -A'", nil, ""},
-		{`bash -c "git push"`, nil, ""},
-		{"eval git add -A", nil, ""},
-		{"eval 'git push'", nil, ""},
+		// sh -c, bash -c and eval: the text is read as a command.
+		{"sh -c 'git add -A'", []pubXStep{{K: "git-add", All: true}}, ""},
+		{`bash -c "git push"`, []pubXStep{{K: "git-push"}}, ""},
+		{"eval git add -A", []pubXStep{{K: "git-add", All: true}}, ""},
+		{"eval 'git push'", []pubXStep{{K: "git-push"}}, ""},
 	})
 }
 
@@ -396,30 +497,47 @@ func TestPubXDirectories(t *testing.T) {
 		{"git add . && cd elsewhere", []pubXStep{{K: "git-add", P: s(".")}}, ""},
 		// Unknown directory.
 		{"cd - && git add .", []pubXStep{{K: "git-add", DU: true, P: s(".")}}, ""},
-		{"cd && git add .", []pubXStep{{K: "git-add", DU: true, P: s(".")}}, ""},
-		{"cd -- && git add .", []pubXStep{{K: "git-add", DU: true, P: s(".")}}, ""},
+		{"cd && git add .", []pubXStep{{K: "git-add", D: s("~"), P: s(".")}}, ""},
+		{"cd -- && git add .", []pubXStep{{K: "git-add", D: s("~"), P: s(".")}}, ""},
 		{"cd a b && git add .", []pubXStep{{K: "git-add", DU: true, P: s(".")}}, ""},
 		{"cd ~bob && git add .", []pubXStep{{K: "git-add", DU: true, P: s(".")}}, ""},
 		{"cd $X && git add .", []pubXStep{{K: "git-add", DU: true, P: s(".")}}, ""},
-		{`cd "$HOME/x" && git add .`, []pubXStep{{K: "git-add", DU: true, P: s(".")}}, ""},
+		{`cd "$HOME/x" && git add .`, []pubXStep{{K: "git-add", D: s("~/x"), P: s(".")}}, ""},
+		{"cd ${HOME}/x && git add .", []pubXStep{{K: "git-add", D: s("~/x"), P: s(".")}}, ""},
+		{"cd $HOME && git add .", []pubXStep{{K: "git-add", D: s("~"), P: s(".")}}, ""},
+		{"cd $HOMEX && git add .", []pubXStep{{K: "git-add", DU: true, P: s(".")}}, ""},
+		{`cd "$HOME/$X" && git add .`, []pubXStep{{K: "git-add", DU: true, P: s(".")}}, ""},
 		{"cd $(git rev-parse --show-toplevel) && git add .", []pubXStep{{K: "git-add", DU: true, P: s(".")}}, ""},
 		{"cd $DIR && git add -A", []pubXStep{{K: "git-add", All: true, DU: true}}, ""},
 		{"cd $X && gh api x --input b.json", []pubXStep{{K: "gh", DU: true, F: s("b.json")}}, ""},
-		{"cd repo; git add -A", []pubXStep{{K: "git-add", All: true, DU: true}}, ""},
-		{"cd a\ngit add .", []pubXStep{{K: "git-add", DU: true, P: s(".")}}, ""},
-		{"cd a || exit && git add .", []pubXStep{{K: "git-add", DU: true, P: s(".")}}, ""},
-		{"cd x |& git add .", []pubXStep{{K: "git-add", DU: true, P: s(".")}}, ""},
-		{"(cd repo && git add -A)", []pubXStep{{K: "git-add", All: true, DU: true}}, ""},
-		{"(cd repo) && git add -A", []pubXStep{{K: "git-add", All: true, DU: true}}, ""},
-		// A cd in a subshell makes every later step unknown: conservative.
-		{"(cd sub && git add .) && git add top", []pubXStep{{K: "git-add", DU: true, P: s(".")}, {K: "git-add", DU: true, P: s("top")}}, ""},
-		{"(((cd a && git add b", []pubXStep{{K: "git-add", DU: true, P: s("b")}}, ""},
-		{"pushd repo && git commit -m x", []pubXStep{{K: "git-commit", DU: true}}, ""},
-		{"pushd x; git add .", []pubXStep{{K: "git-add", DU: true, P: s(".")}}, ""},
+		// A cd whose failure does not stop the step: the step may run in
+		// the new directory or in the old one, and both are scanned.
+		{"cd repo; git add -A", []pubXStep{{K: "git-add", D: s("repo"), Alt: [][]string{nil}, All: true}}, ""},
+		{"cd a\ngit add .", []pubXStep{{K: "git-add", D: s("a"), Alt: [][]string{nil}, P: s(".")}}, ""},
+		{"cd a; cd b; git add .", []pubXStep{{K: "git-add", D: s("a", "b"), Alt: [][]string{s("b"), s("a"), nil}, P: s(".")}}, ""},
+		{"cd a && cd b; git add .", []pubXStep{{K: "git-add", D: s("a", "b"), Alt: [][]string{s("a"), nil}, P: s(".")}}, ""},
+		{"cd a && git add . ; git push", []pubXStep{{K: "git-add", D: s("a"), P: s(".")}, {K: "git-push", D: s("a"), Alt: [][]string{nil}}}, ""},
+		{"cd a || exit && git add .", []pubXStep{{K: "git-add", D: s("a"), Alt: [][]string{nil}, P: s(".")}}, ""},
+		{"cd x |& git add .", []pubXStep{{K: "git-add", D: s("x"), Alt: [][]string{nil}, P: s(".")}}, ""},
+		{"true | cd x && git add .", []pubXStep{{K: "git-add", D: s("x"), Alt: [][]string{nil}, P: s(".")}}, ""},
+		{"! cd x && git add .", []pubXStep{{K: "git-add", D: s("x"), Alt: [][]string{nil}, P: s(".")}}, ""},
+		// A subshell keeps its cd to itself.
+		{"(cd repo && git add -A)", []pubXStep{{K: "git-add", D: s("repo"), All: true}}, ""},
+		{"(cd repo) && git add -A", []pubXStep{{K: "git-add", All: true}}, ""},
+		{"(cd sub && git add .) && git add top", []pubXStep{{K: "git-add", D: s("sub"), P: s(".")}, {K: "git-add", P: s("top")}}, ""},
+		{"(cd sub; git add .); git add top", []pubXStep{{K: "git-add", D: s("sub"), Alt: [][]string{nil}, P: s(".")}, {K: "git-add", P: s("top")}}, ""},
+		{"(((cd a && git add b", []pubXStep{{K: "git-add", D: s("a"), P: s("b")}}, ""},
+		{"pushd repo && git commit -m x", []pubXStep{{K: "git-commit", D: s("repo")}}, ""},
+		{"pushd x; git add .", []pubXStep{{K: "git-add", D: s("x"), Alt: [][]string{nil}, P: s(".")}}, ""},
+		{"pushd x && popd && git add .", []pubXStep{{K: "git-add", D: s("x"), Alt: [][]string{nil}, P: s(".")}}, ""},
+		{"pushd && git add .", []pubXStep{{K: "git-add", DU: true, P: s(".")}}, ""},
 		{"popd && git add .", []pubXStep{{K: "git-add", DU: true, P: s(".")}}, ""},
-		{"builtin cd x && git add .", []pubXStep{{K: "git-add", DU: true, P: s(".")}}, ""},
-		{"command cd x && git add .", []pubXStep{{K: "git-add", DU: true, P: s(".")}}, ""},
-		{"time cd x && git add .", []pubXStep{{K: "git-add", DU: true, P: s(".")}}, ""},
+		{"builtin cd x && git add .", []pubXStep{{K: "git-add", D: s("x"), Alt: [][]string{nil}, P: s(".")}}, ""},
+		{"command cd x && git add .", []pubXStep{{K: "git-add", D: s("x"), Alt: [][]string{nil}, P: s(".")}}, ""},
+		{"time cd x && git add .", []pubXStep{{K: "git-add", D: s("x"), Alt: [][]string{nil}, P: s(".")}}, ""},
+		// A relative cd in a loop moves on each turn.
+		{"for d in a b; do cd x; git add .; done", []pubXStep{{K: "git-add", DU: true, P: s(".")}}, ""},
+		{"for d in a b; do cd /abs && git add .; done", []pubXStep{{K: "git-add", D: s("/abs"), P: s(".")}}, ""},
 		// Environment.
 		{"FOO=1 git add -A", []pubXStep{{K: "git-add", All: true}}, ""},
 		{"GIT_DIR=x git add -A", []pubXStep{{K: "git-add", All: true, DU: true}}, ""},
@@ -454,17 +572,18 @@ func TestPubXWrappers(t *testing.T) {
 		{"nohup git push > /dev/null 2>&1 &", push, ""},
 		{"nice -n 5 git push", push, ""},
 		{"timeout 30 git push", push, ""},
-		{"xargs git add < list", []pubXStep{{K: "git-add", Un: s(pubXXargs)}}, ""},
-		{"find . -name '*.txt' | xargs git add", []pubXStep{{K: "git-add", Un: s(pubXXargs)}}, ""},
-		{"ls | xargs -I{} git add {}", []pubXStep{{K: "git-add", P: s("{}"), Un: s(pubXXargs)}}, ""},
-		{"xargs -0 git add", []pubXStep{{K: "git-add", Un: s(pubXXargs)}}, ""},
-		{"cd repo && xargs git add < l", []pubXStep{{K: "git-add", D: s("repo"), Un: s(pubXXargs)}}, ""},
+		{"xargs git add < list", []pubXStep{{K: "git-add", PU: true}}, ""},
+		{"find . -name '*.txt' | xargs git add", []pubXStep{{K: "git-add", PU: true}}, ""},
+		{"ls | xargs -I{} git add {}", []pubXStep{{K: "git-add", P: s("{}"), PU: true}}, ""},
+		{"xargs -0 git add", []pubXStep{{K: "git-add", PU: true}}, ""},
+		{"cd repo && xargs git add < l", []pubXStep{{K: "git-add", D: s("repo"), PU: true}}, ""},
 		{"xargs -n1 gh gist create", []pubXStep{{K: "gh", Un: s(pubXStdin, pubXXargs)}}, ""},
 		{"xargs gh release upload v1", []pubXStep{{K: "gh", Un: s(pubXXargs)}}, ""},
+		// flock FILE CMD: the wrapper table reads the lock file operand.
+		{"flock /tmp/l git push", push, ""},
 		// Gaps: wrappers unwrapShellWrappers does not know. Limit 8 does not
 		// list them; reported.
-		{"find . -name '*.md' -exec git add {} +", nil, ""},
-		{"flock /tmp/l git push", nil, ""},
+		{"find . -name '*.md' -exec git add {} +", []pubXStep{{K: "git-add", PU: true}}, ""},
 		{"command -v git", nil, ""},
 		{"sudo", nil, ""},
 		{"env", nil, ""},
@@ -491,7 +610,7 @@ func TestPubXLargeInputs(t *testing.T) {
 	if d := time.Since(start); d > 3*time.Second {
 		t.Errorf("nested parentheses took %v", d)
 	}
-	if want := []pubXStep{{K: "git-add", DU: true, P: s("b")}}; !reflect.DeepEqual(steps, want) {
+	if want := []pubXStep{{K: "git-add", D: s("a"), P: s("b")}}; !reflect.DeepEqual(steps, want) {
 		t.Errorf("nested: got %+v want %+v", steps, want)
 	}
 	unbalanced := strings.Repeat(")", 5000) + "cd a && )) git add b" + strings.Repeat("(", 5000)
@@ -908,13 +1027,15 @@ var pubXSeeds = []string{
 	"gh api x --input b -F k=@c", "xargs git add", "GIT_DIR=x git add .", "git push --recurse-submodules on-demand",
 	"{ git add a; }", "cd '~/x' && git add .", "git add $'a'", "gh gist edit 1 -a x", "",
 	"cd -- x && git add $F", "git -c core.worktree=x add", "gh release upload v1 '#x'",
+	"git send-email --to=a@example.invalid 0001-x.patch", "git merge feat && git push", "git apply p.diff && git commit -am m",
+	"git stash pop && git push", "git -c push.default=matching push --follow-tags",
 }
 
 func FuzzReadPublishCommand(f *testing.F) {
 	for _, s := range pubXSeeds {
 		f.Add(s)
 	}
-	kinds := []string{"git-add", "git-commit", "git-push", "gh"}
+	kinds := []string{"git-add", "git-commit", "git-push", "git-tag", "gh", "git-alias", "unread", "git-send-email", "git-revs", "git-patch"}
 	f.Fuzz(func(t *testing.T, cmd string) {
 		start := time.Now()
 		got := ReadPublishCommand(cmd)
@@ -925,7 +1046,7 @@ func FuzzReadPublishCommand(f *testing.F) {
 			if !slices.Contains(kinds, st.Kind) {
 				t.Fatalf("kind %q", st.Kind)
 			}
-			for _, list := range [][]string{st.Paths, st.Files, st.Dirs, st.Revs} {
+			for _, list := range append([][]string{st.Paths, st.Files, st.Dirs, st.Revs}, st.AltDirs...) {
 				for _, v := range list {
 					if v == "" {
 						t.Fatalf("empty entry in %+v", st)

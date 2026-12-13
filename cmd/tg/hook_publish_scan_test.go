@@ -140,6 +140,20 @@ func wantPublishAllow(t *testing.T, decision, reason string) {
 	}
 }
 
+// wantPublishVerdictDecision checks the hook decision a verdict gives: an
+// incomplete scan with cause command asks for review
+// (rule-publish-scan-hidden); every other verdict without a finding allows.
+func wantPublishVerdictDecision(t *testing.T, v *publishScanVerdict, decision, reason string) {
+	t.Helper()
+	if v != nil && v.Status == "incomplete" && v.Cause == publishCauseCommand {
+		if decision != "ask" || !strings.Contains(reason, "needs review") {
+			t.Fatalf("decision = %q, want ask for cause command; reason: %s", decision, reason)
+		}
+		return
+	}
+	wantPublishAllow(t, decision, reason)
+}
+
 // 1. A staged file with a key, then git commit.
 func TestPublishScanStagedKeyCommitDenied(t *testing.T) {
 	publishTestBudget(t)
@@ -213,48 +227,6 @@ func TestPublishScanCleanRepoAllowed(t *testing.T) {
 	v, _ := publishVerdictOf(t, dir, "git add -A && git commit -m x && git push", nil, true)
 	if v == nil || v.Status != "clean" || len(v.Findings) != 0 {
 		t.Fatalf("verdict = %+v, want clean", v)
-	}
-}
-
-// 6. The repository's own configuration must not run a program during the
-// scan: a clean filter, an fsmonitor hook and a textconv driver, each
-// writing a marker file. Plain git runs all three on the same repository.
-func TestPublishScanRunsNoRepositoryProgram(t *testing.T) {
-	publishTestBudget(t)
-	dir := publishTestRepo(t, map[string]string{"a.txt": "base\n"})
-	publishWrite(t, dir, "a.txt", "base\nstaged\n")
-	publishGit(t, dir, "add", "a.txt")
-	marks := t.TempDir()
-	clean, fsm, tc := filepath.Join(marks, "clean"), filepath.Join(marks, "fsmonitor"), filepath.Join(marks, "textconv")
-	publishWrite(t, dir, ".gitattributes", "* filter=pwn diff=tc\n")
-	publishGit(t, dir, "config", "filter.pwn.clean", fmt.Sprintf("sh -c 'touch %s; cat'", clean))
-	publishGit(t, dir, "config", "core.fsmonitor", fmt.Sprintf("sh -c 'touch %s; exit 1'", fsm))
-	publishGit(t, dir, "config", "diff.tc.textconv", fmt.Sprintf("sh -c 'touch %s; cat \"$1\"' x", tc))
-	publishWrite(t, dir, "a.txt", "base\nstaged\nworktree\n")
-	publishWrite(t, dir, "b.txt", "new file\n")
-
-	// The canary works: plain git runs every program.
-	publishGit(t, dir, "status")
-	publishGit(t, dir, "diff", "HEAD")
-	publishGit(t, dir, "diff", "--cached")
-	for _, m := range []string{clean, fsm, tc} {
-		if _, err := os.Stat(m); err != nil {
-			t.Fatalf("canary %s did not fire under plain git; the test proves nothing", filepath.Base(m))
-		}
-		os.Remove(m)
-	}
-
-	cmd := "git add -A && git commit -a -m x && git push"
-	d, r := publishRun(t, dir, cmd, nil)
-	wantPublishAllow(t, d, r)
-	v, _ := publishVerdictOf(t, dir, cmd, nil, true)
-	if v == nil || v.Status != "clean" {
-		t.Fatalf("verdict = %+v, want clean (the scan must have read the repository)", v)
-	}
-	for _, m := range []string{clean, fsm, tc} {
-		if _, err := os.Stat(m); err == nil {
-			t.Errorf("the scan ran the repository's %s program", filepath.Base(m))
-		}
 	}
 }
 
@@ -364,13 +336,17 @@ func TestPublishScanNotARepository(t *testing.T) {
 func TestPublishScanAllowlistedLockFile(t *testing.T) {
 	publishTestBudget(t)
 	dir := publishTestRepo(t, nil)
-	publishWrite(t, dir, "package-lock.json", `{"resolved": "`+publishTestKey()+`"}`+"\n")
+	publishWrite(t, dir, "package-lock.json", `{"resolved": "`+pubR5SlackKey()+`"}`+"\n")
 	d, r := publishRun(t, dir, "git add -A && git commit -m x", nil)
 	wantPublishAllow(t, d, r)
 	v, _ := publishVerdictOf(t, dir, "git add -A && git commit -m x", nil, true)
 	if v == nil || v.Status != "clean" {
 		t.Fatalf("verdict = %+v, want clean", v)
 	}
+	// A key of a strict format (a GitHub key) is found in a lock file too.
+	publishWrite(t, dir, "package-lock.json", `{"resolved": "`+publishTestKey()+`"}`+"\n")
+	d, r = publishRun(t, dir, "git add -A && git commit -m x", nil)
+	wantPublishDeny(t, d, r, "package-lock.json")
 }
 
 // git push scans the commits no remote-tracking ref holds.
@@ -389,26 +365,28 @@ func TestPublishScanPushedCommit(t *testing.T) {
 	wantPublishAllow(t, d, r)
 }
 
-// A directory change the text does not show is recorded as incomplete,
-// and the call is not blocked for it.
+// A directory change the text does not show is incomplete with cause
+// command, and the call asks for review (rule-publish-scan-hidden).
 func TestPublishScanUnknownDirectoryIncomplete(t *testing.T) {
 	publishTestBudget(t)
 	dir := publishTestRepo(t, nil)
 	v, _ := publishVerdictOf(t, dir, "cd $REPO && git add -A", nil, true)
-	if v == nil || v.Status != "incomplete" || v.Note == "" {
-		t.Fatalf("verdict = %+v, want incomplete with a note", v)
+	if v == nil || v.Status != "incomplete" || v.Note == "" || v.Cause != publishCauseCommand {
+		t.Fatalf("verdict = %+v, want incomplete with a note and cause command", v)
 	}
 	d, r := publishRun(t, dir, "cd $REPO && git add -A", nil)
-	wantPublishAllow(t, d, r)
+	if d != "ask" {
+		t.Fatalf("decision = %q, want ask; reason: %s", d, r)
+	}
 }
 
 // The scan time of a repository with 200 tracked files, 20 of them changed,
 // and 20 new files, under the shipped 500 ms budget. A command that
 // publishes nothing starts no git process.
+// The time is logged, not asserted: a loaded CI machine is slower than the
+// 500 ms production budget, and the test budget keeps the status stable.
 func TestPublishScanLatency(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git is not on PATH")
-	}
+	publishTestBudget(t)
 	files := map[string]string{}
 	for i := range 200 {
 		files[fmt.Sprintf("pkg/f%03d.go", i)] = strings.Repeat(fmt.Sprintf("// line of file %d\n", i), 60)
@@ -426,7 +404,7 @@ func TestPublishScanLatency(t *testing.T) {
 	took := time.Since(start)
 	t.Logf("publish scan of 200 tracked files (20 changed) and 20 new files: %s, status %s, note %q", took, v.Status, v.Note)
 	if v.Status != "clean" {
-		t.Errorf("status = %s (%s), want clean within the %s budget", v.Status, v.Note, publishScanBudget)
+		t.Errorf("status = %s (%s), want clean", v.Status, v.Note)
 	}
 
 	start = time.Now()

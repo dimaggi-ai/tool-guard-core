@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/dimaggi-ai/tool-guard-core/pkg/domain"
@@ -30,6 +31,9 @@ func TestFloorReviewReproductions(t *testing.T) {
 	if err := os.Symlink("/proc/self/root", proclink); err != nil {
 		t.Skipf("symlink to /proc/self/root: %v", err)
 	}
+	// Windows resolves the link to \proc\self\root on the current drive, an
+	// ordinary missing directory, so the link reaches nothing there.
+	procLinkReaches := runtime.GOOS != "windows"
 	prefixes := expandPrefixes([]string{protected})
 
 	t.Setenv("HOME", root)
@@ -53,6 +57,9 @@ func TestFloorReviewReproductions(t *testing.T) {
 		{"comment-quote-swallow", "printf -v S %s%s " + protected + "_part part2 #'\necho pwned > $S/pwn_comment.txt"},
 	}
 	for _, c := range cases {
+		if c.name == "proc-symlink" && !procLinkReaches {
+			continue
+		}
 		params, _ := json.Marshal(map[string]string{"command": c.cmd})
 		env := &domain.ActionEnvelope{ToolName: "Bash", ToolGroup: "shell", Parameters: params}
 		hit, reason := ViolatesProtectedPaths(env, prefixes)

@@ -65,9 +65,10 @@ the entry is not the installer's to move.
 | Antigravity CLI | `~/.gemini/config/hooks.json` | `hooks/antigravity-cli-hook.sh` |
 
 When `CLAUDE_CONFIG_DIR` or `CODEX_HOME` is set, the installer uses that
-directory in place of `~/.claude` or `~/.codex`. No run shows that Antigravity
-CLI reads `~/.gemini/config/hooks.json`: the release run used a workspace
-`.agents/hooks.json`.
+directory in place of `~/.claude` or `~/.codex`. Antigravity CLI reads
+`~/.gemini/config/hooks.json`: a hook installed there decided calls during a
+harness run. The release run measured the hook in a workspace
+`.agents/hooks.json`, not in that file.
 
 Each of the three files is a short wrapper with one command. It starts `hooks/guard-hook.sh`
 with the name of the agent. The config file holds the absolute path of the
@@ -323,8 +324,17 @@ carriage return. It does not read these as bash does.
   `!`,
 - a command that follows one of these wrappers: `env`, `sudo`, `doas`,
   `nice`, `ionice`, `nohup`, `setsid`, `stdbuf`, `timeout`, `chroot`,
-  `command`, `exec`, `xargs`, `time`, `proxychains`, `proxychains4` and
-  `builtin`,
+  `command`, `exec`, `builtin`, `xargs`, `time`, `proxychains`,
+  `proxychains4`, `strace`, `ltrace`, `taskset`, `chrt`, `nsenter`,
+  `setpriv`, `bwrap`, `firejail`, `unshare`, `systemd-run`, `run0`,
+  `pkexec`, `fakeroot`, `setarch`, `faketime`, `flock`, `sg`, `prlimit`,
+  `cgexec`, `setuidgid`, `nocache`, `catchsegv`, `valgrind`, `xvfb-run`,
+  `dbus-run-session`, `unbuffer`, `torsocks`, `sshpass`, `ssh-agent`,
+  `caffeinate`, `numactl`, `poetry`, `pipenv`, `pdm`, `hatch`, `rye`, `bundle`, `direnv`,
+  `conda`, `mamba`, `micromamba`, `uv`, `npx`, `npm`, `pnpm`, `yarn`,
+  `bunx`, `bun`, `perf`, `screen` and `entr`. The package and environment
+  runners take the command after their subcommand, as in `poetry run CMD`
+  and `direnv exec DIR CMD`,
 - a brace list such as `rm ~/.claude/{a,b}`, and a file name pattern with
   `*`, `?` or `[` that matches one of the paths,
 - a shell that reads its commands from standard input, such as
@@ -383,6 +393,7 @@ Set these in the environment the agent starts in. All are optional.
 | `TG_ESCALATE_AS` | `ask` or `deny` | `deny` for Codex, `ask` for the other two |
 | `TG_AGY_ESCALATION` | `force_ask` or `ask`: the word a request for approval takes for Antigravity CLI | `force_ask` |
 | `TG_UNKNOWN_TOOLS_DENY` | `1` denies a tool that no loaded policy names | `0` |
+| `TG_AUDIT_REQUIRED` | `1` denies an allowed or asked call whose audit record cannot be written | `0` |
 
 ## Audit log
 
@@ -390,7 +401,16 @@ Every decision that `tg hook` makes is appended to the audit log as one
 hash-chained record. When the wrapper cannot create the log directory, it
 runs `tg hook` without an audit log. A denial that the wrapper prints by itself, because `tg`
 or the policy directory is missing or `tg` printed no decision, is not in the
-log. The wrapper writes one line to stderr for it. Check a log file with:
+log. The wrapper writes one line to stderr for it.
+
+By default a record that cannot be written (a full disk, no permission, a
+broken chain, or a lock wait over 2 seconds) is reported on stderr, and the
+decision stands. With `TG_AUDIT_REQUIRED=1`, `tg hook -audit-required` writes
+the record before it answers and denies an allowed or asked call whose record
+cannot be written; the reason names the log and the error. If the wrapper
+cannot create the log directory, every call is then denied. Each append checks
+the whole day's log first: at 3,000 records one call took 111 ms, and 16
+parallel calls took 1.7 seconds. Check a log file with:
 
     ./bin/tg verify -file ~/.tool-guard/hook-audit-<UTC date>.jsonl
 
@@ -403,7 +423,9 @@ records whether the write happened. It makes paid model calls. It uses the wrapp
 in `config/`, with temporary config directories, so it does not change your
 own config files. For
 Antigravity CLI it puts the config file in a temporary workspace, at
-`.agents/hooks.json`, and not at `~/.gemini/config/hooks.json`. By default, it
+`.agents/hooks.json`, and not at `~/.gemini/config/hooks.json`. Antigravity
+CLI reads that file too, so the script refuses to start while it exists: move
+it aside for the run, or set `TG_ONLY=claude,codex`. By default, it
 copies your sign-in files into the temporary config directory with mode
 0600. Writes by a harness change these copies, leaving the originals
 unchanged. The script removes the directory when it ends. It keeps a `manifest.json`, reduced hook records

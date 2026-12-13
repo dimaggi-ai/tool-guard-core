@@ -9,6 +9,10 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+HARNESS_GATE = (
+    "      - name: Bind harness evidence to release source\n"
+    '        run: bash scripts/rebuild-measured-tg.sh "${RUNNER_TEMP}/measured" && '
+    'python3 scripts/check-harness-evidence.py --tg "${RUNNER_TEMP}/measured/tg"\n')
 
 
 class VerifyReleaseTransactionTests(unittest.TestCase):
@@ -48,11 +52,15 @@ class VerifyReleaseTransactionTests(unittest.TestCase):
 
     def test_harness_source_gate_cannot_be_omitted_or_weakened(self) -> None:
         original = self.workflow_path.read_text()
-        gate = ("      - name: Bind harness evidence to release source\n"
-                "        run: python3 scripts/check-harness-evidence.py --source-only\n")
+        gate = HARNESS_GATE
+        check = 'python3 scripts/check-harness-evidence.py --tg "${RUNNER_TEMP}/measured/tg"'
         mutations = (
             "",
-            gate.replace("--source-only", "--source-only || true"),
+            gate.replace(check, check + " || true"),
+            # --source-only does not check the measured binary.
+            gate.replace(check, "python3 scripts/check-harness-evidence.py --source-only"),
+            gate.replace(check, check + " --source-only"),
+            gate.replace('bash scripts/rebuild-measured-tg.sh "${RUNNER_TEMP}/measured" && ', ""),
             gate.replace("        run:", "        if: false\n        run:"),
             gate.replace("        run:", "        continue-on-error: true\n        run:"),
         )
@@ -63,10 +71,24 @@ class VerifyReleaseTransactionTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("harness evidence", result.stderr)
 
+    def test_release_requires_policy_protection(self) -> None:
+        original = self.workflow_path.read_text()
+        needs = "    needs: [preflight, verify, policy-protection, python-package]\n"
+        call = "    uses: ./.github/workflows/policy-protection.yml\n"
+        for old, new in (
+            (needs, "    needs: [preflight, verify, python-package]\n"),
+            (call, "    uses: ./.github/workflows/ci.yml\n"),
+        ):
+            with self.subTest(old=old):
+                self.assertIn(old, original)
+                self.workflow_path.write_text(original.replace(old, new))
+                result = self.run_guard()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("harness evidence", result.stderr)
+
     def test_harness_source_gate_after_publication_is_rejected(self) -> None:
         original = self.workflow_path.read_text()
-        gate = ("      - name: Bind harness evidence to release source\n"
-                "        run: python3 scripts/check-harness-evidence.py --source-only\n")
+        gate = HARNESS_GATE
         workflow = original.replace(gate, "")
         workflow = workflow.replace("      - name: Attest build provenance\n",
                                     gate + "      - name: Attest build provenance\n")

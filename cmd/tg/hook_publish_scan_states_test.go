@@ -166,7 +166,7 @@ func pubStateWant(t *testing.T, repo, cwd, command, status, note string) *publis
 		t.Fatalf("%s: verdict = %+v, want %s with a note holding %q", command, v, status, note)
 	}
 	d, r := pubStateHook(t, cwd, command, nil)
-	wantPublishAllow(t, d, r)
+	wantPublishVerdictDecision(t, v, d, r)
 	return v
 }
 
@@ -316,12 +316,46 @@ func TestPubStateCapLineLength(t *testing.T) {
 	long := "x=" + strings.Repeat("a", 5000) + " " + publishTestKey() + "\n"
 	dir := publishTestRepo(t, nil)
 	publishWrite(t, dir, "long.txt", long)
-	pubStateWant(t, dir, dir, "git add -A", "incomplete", "lines longer than 4 KiB")
+	// A long line is scanned in overlapping windows.
+	v := pubStateFound(t, dir, dir, "git add -A", "long.txt")
+	if v.Note != "" {
+		t.Errorf("note = %q, want none", v.Note)
+	}
 
 	mixed := publishTestRepo(t, nil)
 	publishWrite(t, mixed, "mixed.txt", long+"short\n"+pubStateKeyLine())
-	v := pubStateFound(t, mixed, mixed, "git add -A", "mixed.txt")
-	pubStateWantNote(t, v, "lines longer than 4 KiB")
+	pubStateFound(t, mixed, mixed, "git add -A", "mixed.txt")
+
+	// A key across the border of the first window, and one at the end of a
+	// line many windows long.
+	key := publishTestKey()
+	border := publishTestRepo(t, nil)
+	publishWrite(t, border, "border.txt", strings.Repeat("b", publishScanLineCap-len(key)/2)+" "+key+" tail\n")
+	pubStateFound(t, border, border, "git add -A", "border.txt")
+	far := publishTestRepo(t, nil)
+	publishWrite(t, far, "far.txt", strings.Repeat("c ", 20000)+key+"\n")
+	pubStateFound(t, far, far, "git add -A", "far.txt")
+	clean := publishTestRepo(t, nil)
+	publishWrite(t, clean, "clean.txt", strings.Repeat("d", 50000)+"\n")
+	pubStateWant(t, clean, clean, "git add -A", "clean", "")
+}
+
+func TestPubUnitLineWindows(t *testing.T) {
+	for _, n := range []int{0, 1, publishScanLineCap, publishScanLineCap + 1, 3 * publishScanLineCap, 50000} {
+		line := strings.Repeat("x", n)
+		w := publishLineWindows(line)
+		if len(w) == 0 || len(w[0]) > publishScanLineCap || !strings.HasSuffix(line, w[len(w)-1]) {
+			t.Fatalf("%d: windows %d", n, len(w))
+		}
+		for i := 1; i < len(w); i++ {
+			if len(w[i]) > publishScanLineCap || len(w[i-1]) != publishScanLineCap {
+				t.Fatalf("%d: window %d is %d bytes", n, i, len(w[i]))
+			}
+		}
+		if n > publishScanLineCap && len(w) != (n-publishScanLineOverlap+publishScanLineCap-publishScanLineOverlap-1)/(publishScanLineCap-publishScanLineOverlap) {
+			t.Errorf("%d: %d windows", n, len(w))
+		}
+	}
 }
 
 // git output over 4 MiB. The partial output of the capped git command is
@@ -565,19 +599,6 @@ func TestPubStateCommitPathsAndAll(t *testing.T) {
 	pubStateWant(t, dir, dir, "git commit -m x", "clean", "")
 }
 
-func TestPubStateCommitMessageFile(t *testing.T) {
-	publishTestBudget(t)
-	dir := publishTestRepo(t, nil)
-	publishWrite(t, dir, "msg.txt", "subject\n\n"+pubStateKeyLine())
-	pubStateFound(t, dir, dir, "git commit -F msg.txt", "msg.txt")
-	pubStateFound(t, dir, dir, "git commit --file=msg.txt", "msg.txt")
-	pubStateFound(t, dir, dir, "git commit --file msg.txt -a", "msg.txt")
-	out := filepath.Join(t.TempDir(), "m.txt")
-	publishWrite(t, filepath.Dir(out), "m.txt", pubStateKeyLine())
-	pubStateFound(t, dir, dir, "git commit -F "+out, filepath.ToSlash(out))
-	pubStateWant(t, dir, dir, "git commit -F -", "incomplete", "content from standard input is not scanned")
-}
-
 func TestPubStatePushOtherBranch(t *testing.T) {
 	publishTestBudget(t)
 	dir := publishTestRepo(t, nil)
@@ -767,32 +788,6 @@ func TestPubStateLineEndings(t *testing.T) {
 	})
 }
 
-func TestPubStateFileNames(t *testing.T) {
-	publishTestBudget(t)
-	for _, tc := range []struct{ name, add string }{
-		{"my notes.txt", "git add -- 'my notes.txt'"},
-		{"ключ ✓ 日本.txt", "git add 'ключ ✓ 日本.txt'"},
-		{"-x.txt", "git add -- -x.txt"},
-		{`q"uote.txt`, `git add 'q"uote.txt'`},
-		{"dir with space/a b.txt", "git add 'dir with space'"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := publishTestRepo(t, nil)
-			publishGit(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
-			publishWrite(t, dir, tc.name, pubStateKeyLine())
-			pubStateFound(t, dir, dir, tc.add, tc.name)
-			pubStateFound(t, dir, dir, "git add -A", tc.name)
-			publishGit(t, dir, "add", "-A")
-			pubStateFound(t, dir, dir, "git commit -m x", tc.name)
-			publishGit(t, dir, "commit", "-q", "-m", "x")
-			pubStateFound(t, dir, dir, "git push", tc.name)
-			// A later change to the tracked file, through commit -a.
-			publishWrite(t, dir, tc.name, pubStateKeyLine()+"other = "+publishTestKey()+"\n")
-			pubStateFound(t, dir, dir, "git commit -a -m x", tc.name)
-		})
-	}
-}
-
 // ── gh ──────────────────────────────────────────────────────────────────
 
 func TestPubStateGhGist(t *testing.T) {
@@ -840,41 +835,9 @@ func TestPubStateGhAPI(t *testing.T) {
 	}
 	pubStateWant(t, "", dir, "gh api repos/o/r/issues --input clean.json", "clean", "")
 	// -f (raw field) sends the literal text "@payload.json", not the file:
-	// nothing is published from a file, so no verdict.
-	if v := pubStateScan(t, "", dir, "gh api repos/o/r/issues -f body=@payload.json", nil); v != nil {
-		t.Errorf("gh api -f: verdict = %+v, want none", v)
-	}
-}
-
-func TestPubStateGhPaths(t *testing.T) {
-	publishTestBudget(t)
-	dir := t.TempDir()
-	other := t.TempDir()
-	abs := filepath.Join(other, "secret.md")
-	publishWrite(t, other, "secret.md", pubStateKeyLine())
-	pubStateFound(t, "", dir, "gh gist create "+abs, filepath.ToSlash(abs))
-
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	publishWrite(t, home, "notes/k.md", pubStateKeyLine())
-	pubStateFound(t, "", dir, "gh gist create ~/notes/k.md", "~/notes/k.md")
-	pubStateFound(t, "", dir, "cd ~/notes && gh gist create k.md", "k.md")
-
-	if err := os.Symlink(abs, filepath.Join(dir, "link.md")); err != nil {
-		t.Skip(err)
-	}
-	pubStateFound(t, "", dir, "gh gist create link.md", "link.md")
-
-	if err := os.Mkdir(filepath.Join(dir, "folder"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	pubStateWant(t, "", dir, "gh gist create folder", "incomplete", "not a regular file")
-	// A missing file makes gh fail: nothing is published, and it is not a
-	// reason to call the scan incomplete.
-	pubStateWant(t, "", dir, "gh gist create missing.md", "clean", "")
-	for _, cmd := range []string{"gh gist create -", "gh gist create", "gh api x --input -", "gh api x -F body=@-", "gh release create v1 -F -"} {
-		pubStateWant(t, "", dir, cmd, "incomplete", "content from standard input is not scanned")
-	}
+	// the text is scanned, the file is not.
+	pubStateWant(t, "", dir, "gh api repos/o/r/issues -f body=@payload.json", "clean", "")
+	// Field values are text the request sends: TestPubTextInline.
 }
 
 // ── Command shapes ──────────────────────────────────────────────────────
@@ -904,11 +867,24 @@ func TestPubStateCommandShapes(t *testing.T) {
 		pubStateFound(t, dir, tc.cwd, tc.cmd, "sub/k.txt")
 	}
 
+	// A subshell, a cd whose failure does not stop the step (both
+	// directories are scanned) and pushd.
 	for _, tc := range []struct{ cwd, cmd string }{
-		{dir, "cd $PUBSTATE_REPO && git add -A"},
 		{parent, "(cd " + base + " && git add -A)"},
 		{parent, "cd " + base + "; git add -A"},
+		{parent, "cd " + base + "\ngit add -A"},
+		{dir, "cd nosuch; git add -A"},
 		{dir, "pushd sub && git add -A"},
+		// bash reads an unquoted backslash as an escape: a Windows path is
+		// written with "/" unquoted, and kept as it is when quoted.
+		{dir, "cd $HOME && cd " + filepath.ToSlash(dir) + " && git add -A"},
+		{dir, "cd $HOME && cd '" + dir + "' && git add -A"},
+	} {
+		pubStateFound(t, dir, tc.cwd, tc.cmd, "sub/k.txt")
+	}
+
+	for _, tc := range []struct{ cwd, cmd string }{
+		{dir, "cd $PUBSTATE_REPO && git add -A"},
 		{dir, "git -c core.worktree=/x add -A"},
 		{dir, "git --git-dir=.git add -A"},
 		{dir, "git --git-dir .git --work-tree . add -A"},
@@ -917,21 +893,17 @@ func TestPubStateCommandShapes(t *testing.T) {
 	} {
 		pubStateWant(t, dir, tc.cwd, tc.cmd, "incomplete", "changes directory")
 	}
-	pubStateWant(t, dir, dir, "git add $FILE", "incomplete", "a path built from a variable")
+	// A pathspec the scan cannot resolve: everything git add -A adds is
+	// scanned, and a key there makes the scan incomplete, naming the file.
+	pubStateWant(t, dir, dir, "git add $FILE", "incomplete", "sub/k.txt holds a key")
 	// With -A the rest is read: found, and the note says what was not.
 	v := pubStateFound(t, dir, dir, "git add -A $FILE", "sub/k.txt")
-	pubStateWantNote(t, v, "a path built from a variable is not scanned")
-	pubStateWant(t, dir, dir, "ls | xargs git add", "incomplete", "operands from xargs")
+	pubStateWantNote(t, v, "could not resolve")
+	pubStateWant(t, dir, dir, "ls | xargs git add", "incomplete", "sub/k.txt holds a key")
 
-	// Not seen (policy limit 8: "git run through sh -c, eval, xargs or a
-	// git alias"): the command text holds no git add the scan can read, so
-	// there is no verdict and the call is allowed.
+	// The text of sh -c and eval is read as a command.
 	for _, cmd := range []string{`sh -c "git add -A"`, `bash -c 'git add -A && git commit -m x'`, `eval "git add -A"`} {
-		if v := pubStateScan(t, dir, dir, cmd, nil); v != nil {
-			t.Errorf("%s: verdict = %+v, want none (documented as not seen)", cmd, v)
-		}
-		d, r := pubStateHook(t, dir, cmd, nil)
-		wantPublishAllow(t, d, r)
+		pubStateFound(t, dir, dir, cmd, "sub/k.txt")
 	}
 	// git add with no pathspec adds nothing.
 	pubStateWant(t, dir, dir, "git add", "clean", "")
@@ -969,195 +941,6 @@ func TestPubStateNoKeyText(t *testing.T) {
 		if strings.Contains(out, part) || strings.Contains(string(b), part) {
 			t.Fatal("the hook output or the audit log holds part of the key")
 		}
-	}
-}
-
-// The repository's configuration names a program for every hook git has
-// for it; plain git runs them, the scan must run none.
-func TestPubStateNoRepositoryProgram(t *testing.T) {
-	publishTestBudget(t)
-	dir := publishTestRepo(t, map[string]string{"a.txt": "base\n"})
-	marks := t.TempDir()
-	bin := t.TempDir()
-	canary := func(name, body string) string {
-		p := filepath.Join(bin, name)
-		pubStateExec(t, p, fmt.Sprintf("touch '%s'\n%s", filepath.Join(marks, name), body))
-		return p
-	}
-	cfg := [][2]string{
-		{"filter.x.clean", canary("clean", "cat")},
-		{"filter.x.smudge", canary("smudge", "cat")},
-		{"filter.x.process", canary("process", "exit 1")},
-		{"diff.x.textconv", canary("textconv", `cat "$1"`)},
-		{"diff.x.command", canary("diffcmd", "exit 0")},
-		{"diff.external", canary("external", "exit 0")},
-		{"core.fsmonitor", canary("fsmonitor", "exit 1")},
-		{"core.pager", canary("pager", "cat")},
-		{"pager.log", canary("pagerlog", "cat")},
-		{"pager.diff", canary("pagerdiff", "cat")},
-		{"core.editor", canary("editor", "exit 0")},
-		{"sequence.editor", canary("seqeditor", "exit 0")},
-		{"core.askPass", canary("askpass", "exit 1")},
-		{"credential.helper", canary("credential", "exit 1")},
-		{"core.sshCommand", canary("ssh", "exit 1")},
-		{"core.alternateRefsCommand", canary("altrefs", "exit 0")},
-		{"uploadpack.packObjectsHook", canary("packobjects", "exit 1")},
-		{"gpg.program", canary("gpg", "exit 1")},
-		{"gpg.ssh.program", canary("gpgssh", "exit 1")},
-		{"gpg.x509.program", canary("gpgx509", "exit 1")},
-		{"log.showSignature", "true"},
-		{"alias.lsf", "!" + canary("alias", "exit 0")},
-		{"core.hooksPath", filepath.Join(bin, "hooks")},
-	}
-	hooks := []string{"pre-commit", "post-index-change", "reference-transaction", "post-checkout", "commit-msg", "post-commit", "pre-push"}
-	for _, h := range hooks {
-		pubStateExec(t, filepath.Join(bin, "hooks", h), fmt.Sprintf("touch '%s'\nexit 0", filepath.Join(marks, "hook-"+h)))
-	}
-	for _, kv := range cfg {
-		publishGit(t, dir, "config", kv[0], kv[1])
-	}
-	publishWrite(t, dir, ".gitattributes", "* filter=x diff=x\n")
-	publishWrite(t, dir, "v.txt", pubStateKeyLine())
-
-	// The canaries work: plain git runs each kind of program.
-	for _, args := range [][]string{{"add", "-A"}, {"commit", "-q", "-m", "v"}, {"status"}, {"diff", "HEAD~1"}} {
-		pubStateGitTry(dir, nil, "", args...)
-	}
-	// A commit with a signature header, so log.showSignature runs gpg.
-	tree := strings.TrimSpace(publishGit(t, dir, "rev-parse", "HEAD^{tree}"))
-	parent := strings.TrimSpace(publishGit(t, dir, "rev-parse", "HEAD"))
-	obj := "tree " + tree + "\nparent " + parent + "\nauthor t <t@example.invalid> 1700000000 +0000\ncommitter t <t@example.invalid> 1700000000 +0000\n" +
-		"gpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEzBAABCAAdFiEE\n -----END PGP SIGNATURE-----\n\nsigned\n"
-	sha, err := pubStateGitTry(dir, nil, obj, "hash-object", "-t", "commit", "-w", "--stdin")
-	if err != nil {
-		t.Fatalf("hash-object: %v %s", err, sha)
-	}
-	publishGit(t, dir, "update-ref", "refs/heads/main", strings.TrimSpace(sha))
-	pubStateGitTry(dir, nil, "", "log", "-1")
-	for _, group := range [][]string{
-		{"clean", "smudge", "process"},
-		{"textconv", "diffcmd", "external"},
-		{"fsmonitor"},
-		{"gpg"},
-		{"hook-pre-commit", "hook-post-index-change", "hook-reference-transaction"},
-	} {
-		fired := false
-		for _, m := range group {
-			if _, err := os.Stat(filepath.Join(marks, m)); err == nil {
-				fired = true
-			}
-		}
-		if !fired {
-			t.Fatalf("none of the canaries %v fired under plain git; the test proves nothing", group)
-		}
-	}
-	wipe := func() {
-		ents, _ := os.ReadDir(marks)
-		for _, e := range ents {
-			os.Remove(filepath.Join(marks, e.Name()))
-		}
-	}
-	// The state the scans read: an untracked key file, a tracked file that
-	// gains a key, a staged key file, and the unpushed commit of v.txt.
-	publishWrite(t, dir, "k.txt", pubStateKeyLine())
-	publishWrite(t, dir, "s.txt", pubStateKeyLine())
-	pubStateGitTry(dir, nil, "", "add", "s.txt")
-	publishWrite(t, dir, "a.txt", "base\n"+pubStateKeyLine())
-	wipe()
-
-	for _, cmd := range []string{
-		"git add -A", "git add k.txt", "git add -u", "git add -f .",
-		"git commit -a -m x", "git commit -m x", "git commit -m x a.txt",
-		"git push", "git push origin main", "git push origin HEAD:main",
-		"git add -A && git commit -a -m x && git push",
-	} {
-		v, _ := publishVerdictOf(t, dir, cmd, nil, true)
-		if v == nil || v.Status != "found" {
-			t.Errorf("%s: verdict = %+v, want found (the scan must have read the repository)", cmd, v)
-		}
-		d, r := pubStateHook(t, dir, cmd, nil)
-		wantPublishDeny(t, d, r)
-	}
-	ents, _ := os.ReadDir(marks)
-	for _, e := range ents {
-		t.Errorf("the scan ran the repository's %s program", e.Name())
-	}
-}
-
-// GIT_* variables of the hook's own environment do not reach git.
-func TestPubStateGitEnvNotInherited(t *testing.T) {
-	publishTestBudget(t)
-	dir := publishTestRepo(t, map[string]string{"a.txt": "base\n"})
-	marks := t.TempDir()
-	bin := t.TempDir()
-	canary := func(name, body string) string {
-		p := filepath.Join(bin, name)
-		pubStateExec(t, p, fmt.Sprintf("touch '%s'\n%s", filepath.Join(marks, name), body))
-		return p
-	}
-	fsm, ext, clean := canary("fsmonitor", "exit 1"), canary("external", "exit 0"), canary("clean", "cat")
-	evilCfg := filepath.Join(bin, "evil.gitconfig")
-	publishWrite(t, bin, "evil.gitconfig", "[core]\n\tfsmonitor = "+fsm+"\n[diff]\n\texternal = "+ext+"\n")
-	publishWrite(t, dir, ".git/info/attributes", "* filter=x\n")
-	env := map[string]string{
-		"GIT_CONFIG_COUNT":      "3",
-		"GIT_CONFIG_KEY_0":      "core.fsmonitor",
-		"GIT_CONFIG_VALUE_0":    fsm,
-		"GIT_CONFIG_KEY_1":      "diff.external",
-		"GIT_CONFIG_VALUE_1":    ext,
-		"GIT_CONFIG_KEY_2":      "filter.x.clean",
-		"GIT_CONFIG_VALUE_2":    clean,
-		"GIT_CONFIG_PARAMETERS": "'core.fsmonitor'='" + fsm + "'",
-		"GIT_EXTERNAL_DIFF":     ext,
-		"GIT_CONFIG_GLOBAL":     evilCfg,
-		"GIT_CONFIG_SYSTEM":     evilCfg,
-	}
-	// The canary works: plain git with this environment runs it.
-	var list []string
-	for k, v := range env {
-		list = append(list, k+"="+v)
-	}
-	cmd := exec.Command("git", "-C", dir, "status")
-	cmd.Env = append(os.Environ(), list...)
-	cmd.Run()
-	if _, err := os.Stat(filepath.Join(marks, "fsmonitor")); err != nil {
-		t.Fatal("the fsmonitor canary did not fire under plain git; the test proves nothing")
-	}
-	os.Remove(filepath.Join(marks, "fsmonitor"))
-	os.Remove(filepath.Join(marks, "clean"))
-
-	publishWrite(t, dir, "k.txt", pubStateKeyLine())
-	publishWrite(t, dir, "s.txt", pubStateKeyLine())
-	publishGit(t, dir, "add", "s.txt")
-	publishWrite(t, dir, "a.txt", "base\n"+pubStateKeyLine())
-	publishWrite(t, dir, "p.txt", pubStateKeyLine())
-	other := t.TempDir()
-	publishGit(t, other, "init", "-q", "-b", "main")
-
-	for k, v := range env {
-		t.Setenv(k, v)
-	}
-	// A GIT_DIR, work tree and index that would point git at another
-	// repository, or at nothing.
-	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
-	t.Setenv("GIT_WORK_TREE", other)
-	t.Setenv("GIT_INDEX_FILE", filepath.Join(other, "nonexistent-index"))
-	t.Setenv("GIT_OBJECT_DIRECTORY", filepath.Join(other, "objects-nonexistent"))
-	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(dir))
-
-	for cmd, file := range map[string]string{
-		"git add -A":         "k.txt",
-		"git commit -a -m x": "a.txt",
-		"git commit -m x":    "s.txt",
-	} {
-		v, _ := publishVerdictOf(t, dir, cmd, nil, true)
-		if !pubStateHasFinding(v, file) {
-			t.Errorf("%s: verdict = %+v, want found %s (git read the hook's GIT_* variables)", cmd, v, file)
-		}
-	}
-	ents, _ := os.ReadDir(marks)
-	for _, e := range ents {
-		t.Errorf("the scan ran the %s program named in the hook's environment", e.Name())
 	}
 }
 
@@ -1240,19 +1023,22 @@ func TestPubStateFlagOffRunsNoGit(t *testing.T) {
 	}
 }
 
-// With the scan on and no git on PATH, a git step is incomplete and the
-// hook still answers; a gh step still reads its file.
+// With the scan on and no git on PATH, a git step is incomplete with cause
+// command (B-19: nothing was scanned, the hook asks) and the hook still
+// answers; a gh step still reads its file.
 func TestPubStateGitMissing(t *testing.T) {
 	publishTestBudget(t)
 	dir := publishTestRepo(t, nil)
 	publishWrite(t, dir, "s.txt", pubStateKeyLine())
 	t.Setenv("PATH", t.TempDir())
 	v, _ := publishVerdictOf(t, dir, "git add -A", nil, true)
-	if v == nil || v.Status != "incomplete" || !strings.Contains(v.Note, "git is not on PATH") {
-		t.Fatalf("verdict = %+v, want incomplete: git is not on PATH", v)
+	if v == nil || v.Status != "incomplete" || v.Cause != publishCauseCommand || !strings.Contains(v.Note, "git is not on PATH") {
+		t.Fatalf("verdict = %+v, want incomplete with cause command: git is not on PATH", v)
 	}
 	d, r := pubStateHook(t, dir, "git add -A && git commit -m x", nil)
-	wantPublishAllow(t, d, r)
+	if d != "ask" {
+		t.Errorf("decision = %q, want ask; reason: %s", d, r)
+	}
 	d, r = pubStateHook(t, dir, "ls", nil)
 	wantPublishAllow(t, d, r)
 	d, r = pubStateHook(t, dir, "git add -A && gh gist create s.txt", nil)

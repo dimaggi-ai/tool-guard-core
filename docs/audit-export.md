@@ -73,11 +73,25 @@ Consumers should treat unknown fields as additive and branch on
 `schema_version`, interpreting an absent value as the legacy v1
 representation.
 
-v3 is v2 with one field added to the canonical hash: `judge_evaluations`, the
-record of every `llm_classify` judge call (see below). Every v2 field keeps
-its name, order and encoding. A v3 record without judge calls commits an
-empty list. A v2 or v1 record that carries `judge_evaluations` fails
-verification, so a judge record cannot sit outside the hash.
+v3 is v2 with ten fields added to the canonical hash. The first is
+`judge_evaluations`, the record of every `llm_classify` judge call (see
+below). The other nine are the fields v1 and v2 recorded outside the hash:
+`parameters_redacted`, `context_snapshot`, `escalation_id`, `escalated_at`,
+`resolved_at`, `resolution`, `agent_tokens_in`, `agent_tokens_out` and
+`agent_llm_cost_usd`. Every v2 field keeps its name, order and encoding. A v3
+record without judge calls commits an empty list. A v2 or v1 record that
+carries `judge_evaluations` fails verification, so a judge record cannot sit
+outside the hash.
+
+So in a v3 record, editing any field breaks verification. `tg verify` also
+rejects a v3 record that carries a top-level key `DecisionTrace` does not
+define, and a record of any version that repeats a key, including the same
+key in another letter case: the Go JSON decoder keeps one of the values, so
+the hash would cover a value other readers may not see. For v1 and v2 records,
+the report's `note` names the keys outside the hash and the unknown keys,
+with the number of records that carry each; `intact` does not cover those
+values. Records written by an unreleased 0.9.0 build before the
+nine fields were added do not verify with this build.
 
 ## Policy judge records (`llm_classify`)
 

@@ -2,6 +2,10 @@ package engine
 
 import (
 	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -381,20 +385,35 @@ func collectReadTargets(r *domain.ReadClassify, fields map[string]interface{}) [
 // or `AbsPath` is still read. The write-side collectors keep their exact-key
 // behaviour on purpose: widening THAT would make a write rule fire on a
 // parameter that names a directory rather than the written file.
+//
+// Two keys that normalise to one name ({"dir": A, "Dir": B}) both stay: the
+// name gets a list of every value, in the sorted order of the keys, so each
+// one is checked. Keeping one of them depended on Go map order, and the same
+// call was allowed in some runs and denied in others.
 func normalizeKeysForRead(params map[string]interface{}) map[string]interface{} {
+	keys := make([]string, 0, len(params))
+	for k := range params {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
 	out := make(map[string]interface{}, len(params))
-	for k, v := range params {
-		var b strings.Builder
-		for _, r := range k {
-			if strings.ContainsRune("_-. ", r) {
-				continue
-			}
-			b.WriteRune(unicode.ToLower(r))
-		}
-		nk := b.String()
-		if _, exists := out[nk]; !exists {
+	for _, k := range keys {
+		v := params[k]
+		nk := normalizeReadKey(k)
+		prev, exists := out[nk]
+		if !exists {
 			out[nk] = v
+			continue
 		}
+		var merged []interface{}
+		for _, x := range []interface{}{prev, v} {
+			if list, ok := x.([]interface{}); ok {
+				merged = append(merged, list...)
+			} else {
+				merged = append(merged, x)
+			}
+		}
+		out[nk] = merged
 	}
 	return out
 }
@@ -754,10 +773,14 @@ func hasCommandParam(fields map[string]interface{}) bool {
 
 // pathLikeWord reports whether a shell word can be read as a path. Anything
 // holding a separator counts, so src/main.go is resolved (against the cwd) and
-// judged like an absolute path; a bare flag or command name does not.
+// judged like an absolute path; a bare flag or command name does not. On
+// Windows a backslash is a separator too: a quoted 'C:\Users\x\f' keeps it.
 func pathLikeWord(w string) bool {
 	if w == "" || strings.HasPrefix(w, "-") {
 		return false
+	}
+	if netWindows && strings.Contains(w, `\`) {
+		return true
 	}
 	return strings.Contains(w, "/") || w == "." || w == ".." || w == "~"
 }
@@ -780,7 +803,14 @@ func shellCallFromFields(fields map[string]interface{}) bool {
 // write-side primitive uses to decide when a shell hit counts for a tool whose
 // name only says "group shell"; here a naming is enough, because the point is
 // that a secret was put in front of the model, not that it was modified.
+//
+// A bare glob word given to a program that prints names or sizes
+// (metadataGlobAt) is not counted: `echo *` and `du -sh *` show no
+// file's content.
 func namesProtectedRead(cmd string, prefixes, dirs []string) bool {
+	if cmd = metadataGlobAt(cmd, prefixes, dirs); cmd == "" {
+		return false
+	}
 	return commandTextNamesProtected(cmd, prefixes, dirs)
 }
 
@@ -797,7 +827,28 @@ var recursiveShellMarkers = []string{
 // a mention rule cannot see: the command text never spells the denied path,
 // because it names the parent and lets the walk reach the child.
 func recursiveShellReachesDenied(cmd string, prefixes, dirs []string) bool {
-	padded := " " + strings.Join(strings.Fields(cmd), " ") + " "
+	// Native Windows shells keep backslashes as path separators: the text
+	// is also read with them as slashes, as commandTextNamesProtected and
+	// the write check read it. A native reading is not read natively again.
+	if netWindows && strings.Contains(cmd, `\`) {
+		for _, text := range windowsNativeTexts(cmd) {
+			if recursiveTextReachesDenied(text, prefixes, dirs) {
+				return true
+			}
+		}
+	}
+	return recursiveTextReachesDenied(cmd, prefixes, dirs)
+}
+
+// recursiveTextReachesDenied is recursiveShellReachesDenied for one reading
+// of the text.
+func recursiveTextReachesDenied(cmd string, prefixes, dirs []string) bool {
+	// du -sh * walks the directories the glob matches for their sizes
+	// only (metadataGlobAt).
+	if cmd = metadataGlobAt(cmd, prefixes, dirs); cmd == "" {
+		return false
+	}
+	padded := " " + strings.Join(strings.Fields(recursiveMarkerText(cmd)), " ") + " "
 	hasMarker := false
 	for _, m := range recursiveShellMarkers {
 		if strings.Contains(padded, m) {
@@ -805,116 +856,1041 @@ func recursiveShellReachesDenied(cmd string, prefixes, dirs []string) bool {
 			break
 		}
 	}
-	if !hasMarker {
+	if hasMarker {
+		if paths, ok := shellPathsMentioned(cmd, dirs); ok {
+			for _, p := range paths {
+				for _, pref := range prefixes {
+					if matchProtected(pref, p) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	// The markers are text. The rule below reads each simple command as
+	// words, so it also sees a bundle (grep -nr, ls -laR), grep -d recurse
+	// and a program that walks a tree by itself (rg, fd, find).
+	return recursiveDirWordReachesDenied(cmd, prefixes, dirs)
+}
+
+// markerExactProgs are programs whose words commandRecurses reads exactly, so
+// the text markers do not judge them: echo and printf print their words (echo
+// "-r" ~), ls -r sorts in reverse, and tar -x and -t read an archive, not the
+// directory of -C.
+var markerExactProgs = map[string]bool{"echo": true, "printf": true, "ls": true, "tar": true}
+
+// recursiveMarkerText is cmd without the simple commands of markerExactProgs
+// that commandRecurses says do not walk a tree. A command with a word the
+// tokenizer could not resolve ($(...), $VAR) is kept: its text may run more.
+func recursiveMarkerText(cmd string) string {
+	toks := tokenizeShellZsh(cmd)
+	var b strings.Builder
+	dropped := false
+	for _, seg := range splitShellSegments(toks) {
+		all := commandWords(seg)
+		words, viaXargs := stripCommandPrefixXargs(all)
+		// A walk that skips hidden entries is judged by the word rule
+		// alone, which knows what it does not enter.
+		if markerExactCommand(words) || walkSkipsHidden(all[:len(all)-len(words)], words, viaXargs) {
+			dropped = true
+			continue
+		}
+		for _, t := range seg {
+			if t.kind == tokWord {
+				b.WriteString(t.raw)
+			} else {
+				b.WriteString(t.value)
+			}
+			b.WriteByte(' ')
+		}
+	}
+	if !dropped {
+		return cmd
+	}
+	return b.String()
+}
+
+// markerExactCommand reports whether words, a simple command with its
+// wrappers removed, is a fully resolved command of markerExactProgs that
+// does not walk a tree.
+func markerExactCommand(words []shellToken) bool {
+	if len(words) == 0 || !markerExactProgs[filepath.Base(words[0].value)] {
 		return false
 	}
-	paths, ok := shellPathsMentioned(cmd, dirs)
-	if !ok {
+	for _, w := range words {
+		if w.unresolved {
+			return false
+		}
+	}
+	return !commandRecurses(wordValues(words))
+}
+
+// tarReadsTree reports whether a tar command reads the files it names: any
+// mode but extract (-x, --extract, --get) and list (-t, --list). The mode is
+// read from the first word without a dash (tar xf a.tar) and from short
+// option bundles; an unknown mode counts as reading.
+func tarReadsTree(args []string) bool {
+	extractOrList, reads := false, false
+	for i, a := range args {
+		var letters string
+		switch {
+		case a == "--":
+			i = len(args)
+		case a == "--extract" || a == "--get" || a == "--list":
+			extractOrList = true
+		case a == "--create" || a == "--append" || a == "--update" || a == "--diff" || a == "--compare" || a == "--delete":
+			reads = true
+		case strings.HasPrefix(a, "--"):
+		case strings.HasPrefix(a, "-"):
+			letters = a[1:]
+		case i == 0:
+			letters = a // old style: tar xf a.tar
+		}
+		if i >= len(args) {
+			break
+		}
+		for _, c := range letters {
+			switch c {
+			case 'x', 't':
+				extractOrList = true
+			case 'c', 'r', 'u', 'd', 'A':
+				reads = true
+			}
+			if strings.ContainsRune("fCbHIKLNTVgX", c) {
+				break // the rest of the word is this option's value
+			}
+		}
+	}
+	return reads || !extractOrList
+}
+
+// recursiveByDefault are programs that walk a directory tree they are given
+// without an option asking for it.
+var recursiveByDefault = map[string]bool{
+	"rg": true, "fd": true, "fdfind": true, "find": true, "bfs": true,
+	"tree": true, "du": true, "ag": true, "ack": true, "ack-grep": true,
+	"rgrep": true, "tar": true, "rsync": true,
+}
+
+// commandRecurses reports whether one simple command, its words with quotes
+// removed and its wrappers peeled, walks a directory tree: a program in
+// recursiveByDefault, or an option that asks for it as a word or inside a
+// bundle of short options (-r, -R, -nr, -laR; for ls only -R, which is
+// recursive there while -r is reverse order), --recursive, grep's
+// -d recurse and --directories=recurse, cp -a, or a find action.
+func commandRecurses(vals []string) bool {
+	if len(vals) == 0 {
 		return false
 	}
-	for _, p := range paths {
-		for _, pref := range prefixes {
-			if matchProtected(pref, p) {
+	prog := filepath.Base(vals[0])
+	switch prog {
+	case "echo", "printf":
+		return false // they print their words
+	case "tar":
+		return tarReadsTree(vals[1:])
+	}
+	if recursiveByDefault[prog] {
+		return true
+	}
+	args := vals[1:]
+	for i, a := range args {
+		next := ""
+		if i+1 < len(args) {
+			next = args[i+1]
+		}
+		switch {
+		case a == "--":
+			return false
+		case a == "--recursive", a == "--dereference-recursive", a == "--archive",
+			a == "-exec", a == "-execdir", a == "-delete", strings.HasPrefix(a, "--include"):
+			return true
+		case a == "--directories=recurse", a == "--directories" && next == "recurse":
+			return true
+		case strings.HasPrefix(a, "--"):
+		case strings.HasPrefix(a, "-") && len(a) > 1:
+			letters := a[1:]
+			if k := strings.IndexByte(letters, 'd'); k >= 0 && prog != "ls" {
+				// grep -d ACTION, -dACTION, -nd ACTION
+				if v := letters[k+1:]; v == "recurse" || (v == "" && next == "recurse") {
+					return true
+				}
+				letters = letters[:k]
+			}
+			if strings.IndexByte(letters, 'R') >= 0 {
+				return true
+			}
+			if prog != "ls" && strings.IndexByte(letters, 'r') >= 0 {
+				return true
+			}
+			if (prog == "cp" || prog == "scp") && strings.IndexByte(letters, 'a') >= 0 {
 				return true
 			}
 		}
 	}
-	return recursiveDirWordReachesDenied(cmd, prefixes, dirs)
+	return false
 }
 
-// recursiveDirWordReachesDenied is the recursive rule for the words ".", ".."
-// and "/", which shellPathsMentioned skips: `grep -rn foo .` run in the home
-// directory reads ~/.ssh. These words are common in commands that read
-// nothing (`git add .`, `echo /`), so the rule is narrower than the one for
-// other words. The word must stand in the same simple command as a recursive
-// marker, and "." and ".." are read under the directory that command runs in:
-// the working directory, changed by each earlier `cd DIR`. After a cd whose
-// operand the check cannot read, it judges no "." or ".." word.
-func recursiveDirWordReachesDenied(cmd string, prefixes, dirs []string) bool {
-	toks := tokenizeShellZsh(cmd)
-	cur := dirs
-	var words []shellToken
-	judge := func() bool {
-		defer func() { words = words[:0] }()
-		if len(words) == 0 {
+// hiddenSkippingWalkers are the programs that walk a tree, print names only,
+// and by default neither list nor enter an entry whose name starts with a
+// dot: ls -R, fd and tree. Per program, the short option letters and the
+// starts of the long options that make the walk show hidden entries or
+// follow symbolic links (a link with a plain name can point at a hidden
+// directory). find, du, rsync and the content searches (grep -r, rg, ag)
+// are not listed: they enter hidden directories, or a configuration file
+// can make them do so.
+var hiddenSkippingWalkers = map[string]struct {
+	short string
+	long  []string
+}{
+	// -a, -A and -f (which implies -a) show hidden entries; -L follows links.
+	"ls": {short: "aAfL", long: []string{"--a", "--de"}},
+	// -H and -u (unrestricted) show hidden entries; -L follows links.
+	"fd":     {short: "HuL", long: []string{"--hid", "--u", "--fol", "--L"}},
+	"fdfind": {short: "HuL", long: []string{"--hid", "--u", "--fol", "--L"}},
+	// -a shows hidden entries, -l follows links, --fromfile reads a listing.
+	"tree": {short: "al", long: []string{"--a", "--fo", "--fr"}},
+}
+
+// privilegeWrappers run a command as another user. BSD and macOS ls lists
+// hidden entries by itself when it runs as the superuser.
+var privilegeWrappers = map[string]bool{"sudo": true, "doas": true, "run0": true, "pkexec": true, "su": true}
+
+// currentUserIsRoot reports whether the guard, and so the command it judges,
+// runs as the superuser. A test replaces it.
+var currentUserIsRoot = func() bool { return os.Geteuid() == 0 }
+
+// walkSkipsHidden reports whether a simple command is a hiddenSkippingWalkers
+// walk that does not show hidden entries: every word is known, no option asks
+// for hidden entries or for links to be followed, and its operands do not come
+// from standard input (xargs, parallel). wrappers are the words that stood
+// before the command name (sudo, env, nice ...).
+func walkSkipsHidden(wrappers, words []shellToken, viaXargs bool) bool {
+	if viaXargs || len(words) == 0 {
+		return false
+	}
+	prog := filepath.Base(words[0].value)
+	opts, ok := hiddenSkippingWalkers[prog]
+	if !ok {
+		return false
+	}
+	if prog == "ls" {
+		if currentUserIsRoot() {
 			return false
 		}
-		if first := words[0]; first.kind == tokWord && !first.unresolved && (first.value == "cd" || first.value == "pushd") {
-			switch {
-			case len(words) == 1:
-				cur = []string{"~"}
-			case len(words) == 2 && !words[1].unresolved && words[1].value != "-":
-				cur = []string{words[1].value}
-			default:
-				cur = nil
+		for _, w := range wrappers {
+			if w.unresolved || privilegeWrappers[filepath.Base(zshCommandName(w.value))] {
+				return false
 			}
-			var next []string
-			for _, d := range cur {
-				for _, base := range dirs {
-					next = append(next, canonicalCandidatesBase(base, d)...)
+		}
+	}
+	for _, w := range words {
+		if w.unresolved {
+			return false
+		}
+	}
+	for _, a := range wordValues(words[1:]) {
+		switch {
+		case a == "--":
+			return true
+		case strings.HasPrefix(a, "--"):
+			for _, l := range opts.long {
+				if strings.HasPrefix(a, l) {
+					return false
 				}
 			}
-			cur = next
-			return false
-		}
-		// rm walks a tree to delete it and reads no file into the context;
-		// the irreversible rules judge `rm -rf /`.
-		if first := words[0]; !first.unresolved && (first.value == "rm" || strings.HasSuffix(first.value, "/rm")) {
-			return false
-		}
-		var b strings.Builder
-		b.WriteString(" ")
-		for _, w := range words {
-			b.WriteString(w.value)
-			b.WriteString(" ")
-		}
-		padded := b.String()
-		marked := false
-		for _, m := range recursiveShellMarkers {
-			if strings.Contains(padded, m) {
-				marked = true
-				break
+		case strings.HasPrefix(a, "-") && len(a) > 1:
+			if strings.ContainsAny(a[1:], opts.short) {
+				return false
 			}
 		}
-		if !marked {
-			return false
+	}
+	return true
+}
+
+// hiddenBelow reports whether the denied path pref lies under the walk root
+// behind a hidden entry: a part of pref below root whose name starts with a
+// dot. A pref with a wildcard is never judged hidden.
+func hiddenBelow(pref, root string) bool {
+	if strings.ContainsAny(pref, "*?[") {
+		return false
+	}
+	p := path.Clean(normalizeIfWindowsPath(pref))
+	r := path.Clean(normalizeIfWindowsPath(root))
+	if ignoresCase(pref) {
+		p, r = strings.ToLower(p), strings.ToLower(r)
+	}
+	var rel string
+	switch {
+	case r == "/" && strings.HasPrefix(p, "/"):
+		rel = p[1:]
+	case strings.HasPrefix(p, r+"/"):
+		rel = p[len(r)+1:]
+	default:
+		return false
+	}
+	for _, part := range strings.Split(rel, "/") {
+		if strings.HasPrefix(part, ".") {
+			return true
 		}
-		for _, w := range words[1:] {
-			if w.unresolved {
-				continue
-			}
-			v := strings.TrimSpace(w.value)
-			var base []string
-			switch v {
-			case "/":
-				base = []string{"/"}
-			case ".", "..":
-				base = cur
+	}
+	return false
+}
+
+// searchValueOpts are, per program, the short option letters and the long
+// options that take the next word as their value, and the ones among them
+// whose value is the search pattern. A value read as an operand made
+// `cd && grep -r -e PRIVATE` look like a search of a named path. A letter
+// listed here that does not take a value in some version can only make the
+// command look like it walks the directory it runs in, the safe answer.
+type searchOpts struct {
+	short, patternShort string
+	long, patternLong   map[string]bool
+	// noPattern are options after which the command takes no positional
+	// pattern: rg --files and ack -f list files.
+	noPattern map[string]bool
+	// pathLong are long options whose value is a directory searched.
+	pathLong map[string]bool
+}
+
+func optSet(names ...string) map[string]bool {
+	m := make(map[string]bool, len(names))
+	for _, n := range names {
+		m[n] = true
+	}
+	return m
+}
+
+var grepSearchOpts = searchOpts{
+	short: "efmABCdD", patternShort: "ef",
+	long: optSet("--regexp", "--file", "--max-count", "--after-context", "--before-context", "--context",
+		"--directories", "--devices", "--include", "--exclude", "--exclude-from", "--exclude-dir", "--label",
+		"--binary-files", "--group-separator", "--max-depth", "--threads"),
+	patternLong: optSet("--regexp", "--file"),
+}
+
+var searchOptsByProg = map[string]searchOpts{
+	"grep": grepSearchOpts, "egrep": grepSearchOpts, "fgrep": grepSearchOpts, "rgrep": grepSearchOpts,
+	"rg": {
+		short: "efgtTABCmdjMEr", patternShort: "ef",
+		long: optSet("--regexp", "--file", "--glob", "--iglob", "--type", "--type-not", "--type-add", "--type-clear",
+			"--after-context", "--before-context", "--context", "--max-count", "--max-depth", "--maxdepth", "--threads",
+			"--max-columns", "--encoding", "--replace", "--sort", "--sortr", "--color", "--colors", "--context-separator",
+			"--field-context-separator", "--field-match-separator", "--path-separator", "--pre", "--pre-glob",
+			"--ignore-file", "--max-filesize", "--dfa-size-limit", "--regex-size-limit", "--engine", "--hostname-bin",
+			"--hyperlink-format", "--generate"),
+		patternLong: optSet("--regexp", "--file"),
+		noPattern:   optSet("--files", "--type-list"),
+	},
+	"ag": {
+		short: "ABCGgmpW", patternShort: "g",
+		long: optSet("--after", "--before", "--context", "--file-search-regex", "--max-count", "--path-to-ignore",
+			"--ignore", "--ignore-dir", "--depth", "--pager", "--width"),
+	},
+	"ack": {
+		short: "ABCmg", patternShort: "g",
+		long:        optSet("--match", "--max-count", "--after-context", "--before-context", "--context", "--type", "--ignore-dir", "--ignore-file"),
+		patternLong: optSet("--match"),
+		noPattern:   optSet("-f"),
+	},
+	"fd": {
+		short: "etEdjScoT",
+		long: optSet("--extension", "--type", "--exclude", "--max-depth", "--min-depth", "--exact-depth", "--threads",
+			"--size", "--changed-within", "--changed-before", "--change-newer-than", "--change-older-than", "--newer",
+			"--older", "--owner", "--color", "--max-results", "--ignore-file", "--batch-size", "--format",
+			"--path-separator", "--and", "--search-path", "--base-directory"),
+		pathLong: optSet("--search-path", "--base-directory"),
+	},
+	"tree": {short: "LPIoHT", long: optSet("--charset", "--filelimit", "--timefmt", "--sort", "--hintro", "--houtro")},
+	"du":   {short: "BdtX", long: optSet("--exclude", "--max-depth", "--threshold", "--block-size", "--files0-from", "--exclude-from", "--time-style")},
+	"ls":   {short: "ITw", long: optSet("--hide", "--ignore", "--format", "--sort", "--time", "--time-style", "--width", "--tabsize", "--block-size", "--quoting-style", "--indicator-style")},
+}
+
+func init() {
+	searchOptsByProg["ack-grep"] = searchOptsByProg["ack"]
+	searchOptsByProg["fdfind"] = searchOptsByProg["fd"]
+}
+
+// recursiveOperands reads the argv of a recursive command and returns the
+// indexes of the words that name a directory or file it reads, and whether
+// it walks the directory it runs in: find, tree, du and ls with no operand,
+// and grep, rg, ag, ack and fd with no word after the pattern. Option values
+// and the pattern are not operands. A word after "--" always is.
+func recursiveOperands(vals []string) (ops []int, walks bool) {
+	if len(vals) == 0 {
+		return nil, false
+	}
+	prog := filepath.Base(vals[0])
+	if prog == "find" || prog == "bfs" {
+		i := 1
+	leading:
+		for i < len(vals) {
+			a := vals[i]
+			switch {
+			case a == "-H" || a == "-L" || a == "-P" || strings.HasPrefix(a, "-O"):
+				i++
+			case a == "-D" && i+1 < len(vals):
+				i += 2
 			default:
+				break leading
+			}
+		}
+		for ; i < len(vals); i++ {
+			a := vals[i]
+			if strings.HasPrefix(a, "-") || a == "(" || a == "!" {
+				break // the expression starts; paths stand before it
+			}
+			ops = append(ops, i)
+		}
+		return ops, len(ops) == 0
+	}
+	o := searchOptsByProg[prog]
+	patternOpt := false
+	var pathOps []int
+	afterDD := false
+	for i := 1; i < len(vals); i++ {
+		a := vals[i]
+		switch {
+		case afterDD || a == "-" || !strings.HasPrefix(a, "-"):
+			ops = append(ops, i)
+		case a == "--":
+			afterDD = true
+		case o.noPattern[a]:
+			patternOpt = true
+		case strings.HasPrefix(a, "--"):
+			name := a
+			if k := strings.IndexByte(a, '='); k >= 0 {
+				name = a[:k]
+			}
+			if o.patternLong[name] {
+				patternOpt = true
+			}
+			if o.noPattern[name] {
+				patternOpt = true
+			}
+			if name == a && o.long[a] && i+1 < len(vals) {
+				i++
+				if o.pathLong[a] {
+					pathOps = append(pathOps, i)
+				}
+			}
+		default:
+			for k := 1; k < len(a); k++ {
+				if o.noPattern["-"+a[k:k+1]] {
+					patternOpt = true
+				}
+				if strings.IndexByte(o.short, a[k]) < 0 {
+					continue
+				}
+				if strings.IndexByte(o.patternShort, a[k]) >= 0 {
+					patternOpt = true
+				}
+				if k == len(a)-1 && i+1 < len(vals) {
+					i++ // the value is the next word
+				}
+				break // the rest of the word is the value
+			}
+		}
+	}
+	switch prog {
+	case "tree", "du", "ls":
+		return ops, len(ops) == 0
+	case "grep", "egrep", "fgrep", "rgrep", "rg", "ag", "ack", "ack-grep", "fd", "fdfind":
+		if !patternOpt && len(ops) > 0 {
+			ops = ops[1:] // the first word is the pattern
+		}
+		ops = append(ops, pathOps...)
+		return ops, len(ops) == 0
+	}
+	return ops, false
+}
+
+// maxReadShellDepth bounds how deep the recursive rule reads the strings of
+// sh -c and eval. Text nested deeper is judged a hit.
+const maxReadShellDepth = 8
+
+// recursiveDirWordReachesDenied is the recursive rule read per simple
+// command. A command that walks a tree (commandRecurses, or one of the
+// recursiveShellMarkers) is judged on each of its operands, and so are the
+// words ".", ".." and "/", which shellPathsMentioned skips: `grep -rn foo .`
+// run in the home directory reads ~/.ssh. A relative operand ("." "./"
+// "../x") is read under the directory that command runs in: the working
+// directory, moved by each earlier `cd DIR` (a relative DIR from the
+// directory tracked so far), and the home directory after a bare `cd`.
+// After a cd whose operand the check cannot read, it judges no relative
+// operand.
+//
+// Words are read the way the shell expands them where that is known: $HOME
+// is the home directory, $PWD the tracked directory, and a name assigned a
+// value earlier in the command (d=~; export D=$HOME) holds that value. The
+// string of a shell -c and of eval is read as a command of its own, starting
+// in the tracked directory. An operand with a glob is matched against every
+// directory above a denied path.
+func recursiveDirWordReachesDenied(cmd string, prefixes, dirs []string) bool {
+	hit, _ := recursiveReadText(cmd, prefixes, dirs, map[string]string{}, 0)
+	return hit
+}
+
+// recursiveReadText reads one command text from the directories cur and
+// returns whether it reaches a denied prefix and the directories tracked at
+// its end.
+func recursiveReadText(cmd string, prefixes, cur []string, vars map[string]string, depth int) (bool, []string) {
+	if depth > maxReadShellDepth {
+		return true, cur
+	}
+	toks := tokenizeShellZsh(cmd)
+	var words []shellToken
+	piped := false  // the standard input of the command is a pipe
+	fed := false    // a redirection gives it a file or a string as input
+	closed := false // a redirection makes it /dev/null or closes it
+	judge := func() bool {
+		defer func() {
+			words = words[:0]
+			piped, fed, closed = false, false, false
+		}()
+		hit, after := recursiveReadCommand(words, prefixes, cur, vars, depth, (piped || fed) && !closed)
+		cur = after
+		return hit
+	}
+	for i := 0; i < len(toks); i++ {
+		t := toks[i]
+		switch t.kind {
+		case tokSep:
+			if judge() {
+				return true, cur
+			}
+			piped = t.value == "|" || t.value == "|&"
+		case tokWord:
+			words = append(words, t)
+		default:
+			// A redirection. Its operand is not an argument of the command,
+			// and one on the standard input decides what rg reads.
+			var target *shellToken
+			if i+1 < len(toks) && toks[i+1].kind == tokWord {
+				target = &toks[i+1]
+				i++
+			}
+			if t.fd != "" && t.fd != "0" {
 				continue
 			}
-			for _, d := range base {
-				for _, c := range canonicalCandidatesBase(d, v) {
-					for _, pref := range prefixes {
-						if c != "" && matchProtected(pref, c) {
-							return true
+			switch t.value {
+			case "<", "<>":
+				if target != nil && !target.unresolved && target.value == "/dev/null" {
+					closed, fed = true, false
+				} else {
+					fed, closed = true, false
+				}
+			case "<<", "<<-", "<<<":
+				fed, closed = true, false
+			case "<&":
+				closed, fed = true, false
+			}
+		}
+	}
+	return judge(), cur
+}
+
+// recursiveReadCommand judges one simple command. stdinFed is true when its
+// standard input is a pipe, a file or a string.
+func recursiveReadCommand(words []shellToken, prefixes, cur []string, vars map[string]string, depth int, stdinFed bool) (bool, []string) {
+	for len(words) > 0 && words[0].raw == words[0].value && shellPrefixWords[words[0].value] && words[0].value != "time" {
+		words = words[1:]
+	}
+	if len(words) == 0 || readAssignments(words, vars, cur) {
+		return false, cur
+	}
+	stripped, viaXargs := stripCommandPrefixXargs(words)
+	if len(stripped) == 0 {
+		return false, cur
+	}
+	wrappers := words[:len(words)-len(stripped)]
+	res := make([]shellToken, len(stripped))
+	for i, w := range stripped {
+		res[i] = w
+		if v, ok := expandReadWord(w, vars, cur); ok && w.unresolved {
+			res[i] = shellToken{kind: tokWord, value: v, raw: w.raw, marked: v}
+			// The text rule reads the word as written (/srv/$x/key), so a
+			// protected path spelled through a tracked variable is judged
+			// here, by its value.
+			if rootedWord(v) {
+				forms := []string{path.Clean(v)}
+				if netWindows && strings.HasPrefix(v, "/") {
+					forms = append(forms, windowsRootedForms(path.Clean(v))...)
+				}
+				for _, pref := range prefixes {
+					for _, form := range forms {
+						if matchProtected(form, pref) {
+							return true, cur
 						}
 					}
 				}
 			}
 		}
+	}
+	if res[0].unresolved {
+		return false, cur
+	}
+	name := res[0].value
+	prog := filepath.Base(name)
+	switch {
+	case name == "cd" || name == "pushd":
+		return false, readCdTarget(name, res[1:], cur)
+	case name == "popd":
+		return false, nil
+	case prog == "eval":
+		parts := make([]string, 0, len(res)-1)
+		for _, w := range res[1:] {
+			if w.unresolved {
+				parts = append(parts, w.marked)
+			} else {
+				parts = append(parts, w.value)
+			}
+		}
+		return recursiveReadText(strings.Join(parts, " "), prefixes, cur, vars, depth+1)
+	case shellInterpreters[prog]:
+		for _, c := range parseShellCall(name, stripped[1:]).commands {
+			text := c.marked
+			if v, ok := expandReadWord(c, vars, cur); ok {
+				text = v
+			}
+			inner := make(map[string]string, len(vars))
+			for k, v := range vars {
+				inner[k] = v
+			}
+			if hit, _ := recursiveReadText(text, prefixes, cur, inner, depth+1); hit {
+				return true, cur
+			}
+		}
+		return false, cur
+	case prog == "rm":
+		// rm walks a tree to delete it and reads no file into the context;
+		// the irreversible rules judge `rm -rf /`.
+		return false, cur
+	case prog == "git":
+		return gitGrepNoIndexReachesDenied(res[1:], prefixes, cur), cur
+	}
+	return recursiveWordsReachDenied(res, prefixes, cur, stdinFed, walkSkipsHidden(wrappers, res, viaXargs)), cur
+}
+
+// recursiveWordsReachDenied judges the words of one command, its wrappers
+// removed and its expansions read, under the directories cur. skipsHidden is
+// walkSkipsHidden for the command: a walk that does not enter hidden entries
+// does not reach a denied path behind one (ls -R ~ and ~/.ssh).
+func recursiveWordsReachDenied(res []shellToken, prefixes, cur []string, stdinFed, skipsHidden bool) bool {
+	var b strings.Builder
+	b.WriteString(" ")
+	for _, w := range res {
+		b.WriteString(w.value)
+		b.WriteString(" ")
+	}
+	padded := b.String()
+	if markerExactCommand(res) {
 		return false
 	}
-	for _, t := range toks {
-		if t.kind == tokSep {
-			if judge() {
-				return true
-			}
-			continue
-		}
-		if t.kind == tokWord {
-			words = append(words, t)
+	marked := false
+	for _, m := range recursiveShellMarkers {
+		if strings.Contains(padded, m) {
+			marked = true
+			break
 		}
 	}
-	return judge()
+	vals := wordValues(res)
+	recurses := commandRecurses(vals)
+	if !marked && !recurses {
+		return false
+	}
+	ops, walks := recursiveOperands(vals)
+	judged := res[1:]
+	if recurses && walks && !(stdinFed && searchesPipedInputCall(vals)) {
+		// `cd && grep -r PRIVATE`: the walk starts at the directory the
+		// command runs in.
+		judged = append([]shellToken{{kind: tokWord, value: ".", raw: ".", marked: "."}}, judged...)
+	}
+	for _, w := range judged {
+		if w.unresolved {
+			continue
+		}
+		v := strings.TrimSpace(w.value)
+		var base []string
+		switch {
+		case v == "/":
+			base = []string{"/"}
+		case v == "." || v == ".." || strings.HasPrefix(v, "./") || strings.HasPrefix(v, "../"):
+			base = cur
+		case !recurses || v == "" || strings.HasPrefix(v, "-"):
+			continue
+		case strings.HasPrefix(v, "/") || strings.HasPrefix(v, "~"):
+			base = []string{""} // names its own place
+		default:
+			base = cur
+		}
+		for _, d := range base {
+			for _, c := range canonicalCandidatesBase(d, v) {
+				for _, pref := range prefixes {
+					if c != "" && matchProtected(pref, c) && !(skipsHidden && hiddenBelow(pref, c)) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	if recurses {
+		for _, k := range ops {
+			if w := res[k]; !w.unresolved && strings.ContainsAny(w.value, "*?[") && globReachesDenied(w.value, prefixes, cur) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// globReachesDenied reports whether a glob operand can match a denied path,
+// a directory above one, or a path inside one: each part of the pattern is
+// matched (path.Match) against the same part of the denied path. No file
+// system is read.
+func globReachesDenied(pattern string, prefixes, cur []string) bool {
+	var cands []string
+	switch {
+	case strings.HasPrefix(pattern, "/"):
+		cands = []string{pattern}
+		// On Windows /U* is under the root of a drive and /c/U* is the
+		// Git bash form of C:/U*.
+		if netWindows {
+			for _, form := range windowsRootedForms(path.Clean(pattern)) {
+				cands = append(cands, filepath.ToSlash(form))
+			}
+		}
+	case rootedWord(pattern):
+		cands = []string{pattern}
+	case pattern == "~" || strings.HasPrefix(pattern, "~/"):
+		if home, err := shellHomeDir(); err == nil && home != "" {
+			cands = []string{home + pattern[1:]}
+		}
+	default:
+		for _, d := range cur {
+			if d = filepath.ToSlash(d); rootedWord(d) {
+				cands = append(cands, strings.TrimRight(d, "/")+"/"+pattern)
+			}
+		}
+	}
+	for _, c := range cands {
+		pp := strings.Split(path.Clean(c), "/")
+		for _, pref := range prefixes {
+			qp := strings.Split(path.Clean(filepath.ToSlash(pref)), "/")
+			n := len(pp)
+			if len(qp) < n {
+				n = len(qp)
+			}
+			match := true
+			for i := 0; i < n && match; i++ {
+				ok, err := path.Match(pp[i], qp[i])
+				match = err == nil && ok
+			}
+			if match {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// readCdTarget returns the directories a cd or pushd moves to from cur: a
+// relative operand is read under each tracked directory, a bare cd goes to
+// the home directory, and an operand the check cannot read leaves no
+// tracked directory.
+func readCdTarget(name string, args []shellToken, cur []string) []string {
+	// The operands after cd's own options (-L, -P, -e, -@, --).
+	ops := args
+	for len(ops) > 0 && !ops[0].unresolved && len(ops[0].value) > 1 && ops[0].value[0] == '-' {
+		dd := ops[0].value == "--"
+		ops = ops[1:]
+		if dd {
+			break
+		}
+	}
+	target := ""
+	switch {
+	case len(ops) == 0 && name == "cd":
+		target = "~" // a bare cd goes to the home directory
+	case len(ops) == 1 && !ops[0].unresolved && ops[0].value != "-" && ops[0].value != "":
+		target = ops[0].value
+	default:
+		return nil
+	}
+	if target == "~" || strings.HasPrefix(target, "~/") || strings.HasPrefix(target, "/") || volumeNameOf(target) != "" {
+		return canonicalCandidatesBase("", target)
+	}
+	var next []string
+	for _, d := range cur {
+		next = append(next, canonicalCandidatesBase(d, target)...)
+	}
+	return next
+}
+
+// readAssignments records the values of a command made only of assignments
+// (d=~, D=$HOME/x) or of export, declare, typeset, local or readonly with
+// assignments, and reports whether the command was one. A value the check
+// cannot read removes the name.
+func readAssignments(words []shellToken, vars map[string]string, cur []string) bool {
+	ws := words
+	declared := false
+	if w := ws[0]; w.raw == w.value {
+		switch w.value {
+		case "export", "declare", "typeset", "local", "readonly":
+			declared = true
+			ws = ws[1:]
+			for len(ws) > 0 && strings.HasPrefix(ws[0].value, "-") {
+				ws = ws[1:]
+			}
+		}
+	}
+	if !declared {
+		for _, w := range ws {
+			if _, _, ok := splitReadAssign(w.raw); !ok {
+				return false
+			}
+		}
+	}
+	for _, w := range ws {
+		name, raw, ok := splitReadAssign(w.raw)
+		if !ok {
+			continue
+		}
+		v, ok := expandReadRaw(raw, vars, cur)
+		if !ok {
+			delete(vars, name)
+			continue
+		}
+		if strings.HasPrefix(raw, "~") && (v == "~" || strings.HasPrefix(v, "~/")) {
+			// The shell expands a tilde at the start of an assigned value.
+			v = expandUserPath(v)
+		}
+		vars[name] = v
+	}
+	return true
+}
+
+// splitReadAssign splits the source text of an assignment word NAME=VALUE.
+func splitReadAssign(raw string) (name, value string, ok bool) {
+	eq := strings.IndexByte(raw, '=')
+	if eq <= 0 || !isNameStart(raw[0]) {
+		return "", "", false
+	}
+	for i := 1; i < eq; i++ {
+		if !isNameChar(raw[i]) {
+			return "", "", false
+		}
+	}
+	return raw[:eq], raw[eq+1:], true
+}
+
+// expandReadWord returns the value of a word with its expansions read
+// (expandReadRaw). A word without expansions is its value.
+func expandReadWord(w shellToken, vars map[string]string, cur []string) (string, bool) {
+	if !w.unresolved {
+		return w.value, true
+	}
+	return expandReadRaw(w.raw, vars, cur)
+}
+
+// expandReadRaw reads the source text of one word the way the shell expands
+// it, when every expansion in it is a name the check knows: a name in vars,
+// HOME (the home directory) or PWD (the tracked directory). ok is false for
+// any other expansion: another name, a command substitution, a special
+// parameter, a ${...} with an operator, or ANSI-C quoting.
+func expandReadRaw(raw string, vars map[string]string, cur []string) (string, bool) {
+	var b strings.Builder
+	i := 0
+	for i < len(raw) {
+		switch c := raw[i]; c {
+		case '\'':
+			j := strings.IndexByte(raw[i+1:], '\'')
+			if j < 0 {
+				return "", false
+			}
+			b.WriteString(raw[i+1 : i+1+j])
+			i += j + 2
+		case '"':
+			i++
+			for i < len(raw) && raw[i] != '"' {
+				switch {
+				case raw[i] == '\\' && i+1 < len(raw) && isDquoteEscape(raw[i+1]):
+					if raw[i+1] != '\n' {
+						b.WriteByte(raw[i+1])
+					}
+					i += 2
+				case raw[i] == '$':
+					v, n, ok := readVarRef(raw, i, vars, cur)
+					if !ok {
+						return "", false
+					}
+					b.WriteString(v)
+					i = n
+				case raw[i] == '`':
+					return "", false
+				default:
+					b.WriteByte(raw[i])
+					i++
+				}
+			}
+			if i >= len(raw) {
+				return "", false
+			}
+			i++
+		case '\\':
+			if i+1 < len(raw) && raw[i+1] != '\n' {
+				b.WriteByte(raw[i+1])
+			}
+			i += 2
+		case '$':
+			if i+1 < len(raw) && (raw[i+1] == '\'' || raw[i+1] == '"') {
+				return "", false
+			}
+			v, n, ok := readVarRef(raw, i, vars, cur)
+			if !ok {
+				return "", false
+			}
+			b.WriteString(v)
+			i = n
+		case '`':
+			return "", false
+		default:
+			b.WriteByte(c)
+			i++
+		}
+	}
+	return b.String(), true
+}
+
+// readVarRef reads the expansion that starts with the "$" at raw[i] and
+// returns its value and the index after it. A "$" that starts no expansion
+// is itself.
+func readVarRef(raw string, i int, vars map[string]string, cur []string) (string, int, bool) {
+	if i+1 >= len(raw) {
+		return "$", i + 1, true
+	}
+	var name string
+	next := 0
+	switch c := raw[i+1]; {
+	case c == '{':
+		end := strings.IndexByte(raw[i+2:], '}')
+		if end < 0 {
+			return "", 0, false
+		}
+		name = raw[i+2 : i+2+end]
+		next = i + 3 + end
+		if name == "" || !isNameStart(name[0]) {
+			return "", 0, false
+		}
+		for k := 1; k < len(name); k++ {
+			if !isNameChar(name[k]) {
+				return "", 0, false
+			}
+		}
+	case isNameStart(c):
+		j := i + 2
+		for j < len(raw) && isNameChar(raw[j]) {
+			j++
+		}
+		name, next = raw[i+1:j], j
+	case c == '(' || isSpecialParam(c):
+		return "", 0, false
+	default:
+		return "$", i + 1, true
+	}
+	if v, ok := vars[name]; ok {
+		return v, next, true
+	}
+	switch name {
+	case "HOME":
+		if home, err := shellHomeDir(); err == nil && home != "" {
+			return home, next, true
+		}
+	case "PWD":
+		if len(cur) > 0 && cur[0] != "" {
+			return cur[0], next, true
+		}
+	}
+	return "", 0, false
+}
+
+// gitGrepNoIndexReachesDenied judges git grep --no-index, which searches the
+// files under a directory like grep -r, not the tracked files of a
+// repository. git -C DIR moves the directory it runs in.
+func gitGrepNoIndexReachesDenied(args []shellToken, prefixes, cur []string) bool {
+	i := 0
+	for ; i < len(args); i++ {
+		a := args[i]
+		if a.unresolved {
+			return false
+		}
+		v := a.value
+		if !strings.HasPrefix(v, "-") {
+			break
+		}
+		if v == "-C" && i+1 < len(args) {
+			i++
+			cur = readCdTarget("cd", args[i:i+1], cur)
+			continue
+		}
+		if gitValueOpts[v] {
+			i++
+		}
+	}
+	if i >= len(args) || args[i].value != "grep" {
+		return false
+	}
+	rest := args[i+1:]
+	noIndex := false
+	words := []shellToken{{kind: tokWord, value: "grep", raw: "grep", marked: "grep"}, {kind: tokWord, value: "-r", raw: "-r", marked: "-r"}}
+	for k, w := range rest {
+		if w.value == "--" {
+			words = append(words, rest[k:]...)
+			break
+		}
+		if w.value == "--no-index" {
+			noIndex = true
+			continue
+		}
+		words = append(words, w)
+	}
+	if !noIndex {
+		return false
+	}
+	return recursiveWordsReachDenied(words, prefixes, cur, false, false)
+}
+
+// searchesPipedInput are searches that read their standard input, not the
+// working directory, when they name no path and their input is a pipe, a
+// file or a string (`ssh -G host | rg user`). grep -r and fd walk the
+// directory even there.
+var searchesPipedInput = map[string]bool{"rg": true, "ag": true, "ack": true, "ack-grep": true}
+
+// searchesPipedInputCall reports whether the command searches its standard
+// input when it names no path. rg --files, ack -f and ag -g list the files
+// under the directory instead, and so do the ag and ack options that list
+// file names; the check reads them as a walk of the directory.
+func searchesPipedInputCall(vals []string) bool {
+	prog := filepath.Base(vals[0])
+	if !searchesPipedInput[prog] {
+		return false
+	}
+	letters := ""
+	switch prog {
+	case "ag":
+		letters = "gGlL"
+	case "ack", "ack-grep":
+		letters = "fg"
+	}
+	for _, a := range vals[1:] {
+		switch {
+		case a == "--":
+			return true
+		case a == "--files" || a == "--type-list" || a == "--files-with-matches" && prog != "rg" ||
+			a == "--files-without-matches" && prog != "rg" || a == "--file-search-regex":
+			return false
+		case strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsAny(a[1:], letters) && letters != "":
+			return false
+		}
+	}
+	return true
 }

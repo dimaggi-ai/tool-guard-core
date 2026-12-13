@@ -34,7 +34,10 @@ func TestLeadingAssignReadings(t *testing.T) {
 		{"S=/tmp/a; P=/r; N=S; : ${(P)N::=$P/guard}; echo x > $S/p", "", "", false},
 		{"SX=/tmp/a; printf -v {S,}X %s /guard; echo x > $SX/p", "", "", false},
 		{"SX=/tmp/a; printf -v S? %s /guard; echo x > $SX/p", "", "", false},
-		{"S=/tmp/S; echo x > $S/p", "", "", false},
+		// A value that holds the name is no way to assign it: echo takes
+		// no name, and a redirection target is a file.
+		{"S=/tmp/S; echo x > $S/p", "S=/tmp/S; echo x > /tmp/S/p", `S=/tmp/S; echo x > ""/p`, true},
+		{"S=/tmp/S; read -r $S/p", "", "", false},
 		// A command that runs text, written with quotes or from a value.
 		{`S=/tmp/a; "." /r/env.sh; echo x > $S/p`, "", "", false},
 		{`S=/tmp/a; sour""ce /r/env.sh; echo x > $S/p`, "", "", false},
@@ -42,7 +45,11 @@ func TestLeadingAssignReadings(t *testing.T) {
 		{"S=/tmp/a; E=eval; $E x; echo x > $S/p", "", "", false},
 		{"S=/tmp/a; E=ev; ${E}al x; echo x > $S/p", "", "", false},
 		{"S=/tmp/a; ev?l x; echo x > $S/p", "", "", false},
-		{"S=/tmp/a; trap 'x' EXIT; echo x > $S/p", "", "", false},
+		// A trap action is code the shell runs at exit: it is read as code.
+		{"S=/tmp/a; trap 'x' EXIT; echo x > $S/p", "S=/tmp/a; trap 'x' EXIT; echo x > /tmp/a/p", `S=/tmp/a; trap 'x' EXIT; echo x > ""/p`, true},
+		{"S=/tmp/a; trap 'read S' EXIT; echo x > $S/p", "", "", false},
+		{"S=/tmp/a; trap 'eval x' EXIT; echo x > $S/p", "", "", false},
+		{"S=/tmp/a; trap \"$X\" EXIT; echo x > $S/p", "", "", false},
 		{"S=/tmp/a; setopt shwordsplit; echo x > $S/p", "", "", false},
 		{"S=/tmp/a; command builtin x; echo x > $S/p", "", "", false},
 
@@ -117,6 +124,10 @@ func TestProtectedPathsLeadingAssignment(t *testing.T) {
 		t.Fatal(err)
 	}
 	scratch := filepath.Join(root, "scratch")
+	// Bash reads an unquoted backslash as an escape, so a Windows path is
+	// written with forward slashes in the command. No change on Unix.
+	guardedNative := guarded
+	guarded, root, scratch = filepath.ToSlash(guarded), filepath.ToSlash(root), filepath.ToSlash(scratch)
 	cases := []struct {
 		tool, cmd string
 		deny      bool
@@ -152,7 +163,7 @@ func TestProtectedPathsLeadingAssignment(t *testing.T) {
 	for _, c := range cases {
 		params, _ := json.Marshal(map[string]string{"command": c.cmd})
 		env := &domain.ActionEnvelope{ToolName: c.tool, ToolGroup: "shell", Parameters: params}
-		hit, reason := ViolatesProtectedPaths(env, []string{guarded})
+		hit, reason := ViolatesProtectedPaths(env, []string{guardedNative})
 		if hit != c.deny {
 			t.Errorf("%s %q: deny=%v, want %v (%s)", c.tool, c.cmd, hit, c.deny, reason)
 		}

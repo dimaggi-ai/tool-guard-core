@@ -3,7 +3,6 @@ package engine
 import (
 	"os"
 	"path"
-	"regexp"
 	"strings"
 )
 
@@ -36,12 +35,15 @@ import (
 //   - The text has no backslash, backquote, "$(", "<<", "<(", ">(" or "#",
 //     and no command that runs a string or a file in the current shell
 //     (assignRunsText) or that gives a value to a name the text does not
-//     spell out (freeNameSetsText: read, declare, export, printf -v, ...).
+//     spell out (freeNameSetsText: read, declare, export, printf -v, ...),
+//     also when the command name is quoted ("printf" -v); no brace
+//     expansion; and no program name with a glob.
 //   - At least one name is free: it appears only as $NAME or ${NAME},
 //     outside single quotes, not followed by "[" or ":", and is not a name a
 //     shell gives a meaning to (assignSpecialName). A name that appears in
 //     any other form anywhere in the text (NAME=x, for NAME in, ${NAME:-x},
-//     a plain word) is not free; a leading literal assignment of it is read
+//     a plain word, a word that is the name once its quotes are removed,
+//     such as "N""AME") is not free; a leading literal assignment of it is read
 //     by leadingAssignReadings instead.
 //   - No use of a free name is followed by a path whose first parts are the
 //     last parts of a protected path ("$X/.claude/settings.json" with
@@ -67,6 +69,29 @@ func freeNameReadingsEnv(cmd string, prefixes []string, lookup func(string) (str
 	}
 	if freeNamePrintV.MatchString(cmd) {
 		return nil, false
+	}
+	// The regular expressions above read the text as written. A shell reads
+	// each word with its quotes removed, so "printf" -v, "re"ad and "A""A"
+	// are printf, read and AA to it. Read the words that way too.
+	plain, plainOK := freeNamePlainWords(cmd)
+	if !plainOK {
+		return nil, false
+	}
+	printLike := false
+	for _, w := range plain {
+		if freeNameSetterWords[w] || assignRunsWords[w] {
+			return nil, false
+		}
+		if w == "printf" || w == "print" {
+			printLike = true
+		}
+	}
+	if printLike {
+		for _, w := range plain {
+			if strings.HasPrefix(w, "-") && strings.Contains(w, "v") {
+				return nil, false // printf -v NAME, print -v NAME
+			}
+		}
 	}
 
 	type use struct {
@@ -115,6 +140,25 @@ func freeNameReadingsEnv(cmd string, prefixes []string, lookup func(string) (str
 	if single || double {
 		return nil, false
 	}
+	// A name spelled out in a word with its quotes removed ("A""A", A'A')
+	// is not free either: the shell reads that word as the name, so a
+	// command can give it a value there.
+	for _, w := range plain {
+		for i := 0; i < len(w); i++ {
+			if !isNameStart(w[i]) || (i > 0 && isNameChar(w[i-1])) {
+				continue
+			}
+			j := i
+			for j < len(w) && isNameChar(w[j]) {
+				j++
+			}
+			use := (i >= 1 && w[i-1] == '$') || (i >= 2 && w[i-2:i] == "${")
+			if !use {
+				dropped[w[i:j]] = true
+			}
+			i = j - 1
+		}
+	}
 	// A name used as a program, or as the applet of a multi-call program
 	// (busybox $L), chooses what runs and is not a path: it stays unresolved.
 	for _, seg := range splitShellSegments(tokenizeShellZsh(cmd)) {
@@ -125,6 +169,11 @@ func freeNameReadingsEnv(cmd string, prefixes []string, lookup func(string) (str
 		progWords := words[:1]
 		if len(words) > 1 && !words[0].unresolved && multiCallPrograms[path.Base(words[0].value)] {
 			progWords = words[:2]
+		}
+		// A program name with a glob (pr?ntf, re*d) can expand to a file
+		// named like a command that sets a name.
+		if v := words[0].value; v != "[" && v != "[[" && strings.ContainsAny(words[0].raw, "*?[") {
+			return nil, false
 		}
 		for _, w := range progWords {
 			for _, m := range freeNameUseRe.FindAllStringSubmatch(w.raw, -1) {
@@ -211,7 +260,7 @@ func freeNameReadingsEnv(cmd string, prefixes []string, lookup func(string) (str
 }
 
 // freeNameUseRe matches a use of a name: $NAME or ${NAME}.
-var freeNameUseRe = regexp.MustCompile(`\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})`)
+var freeNameUseRe = lazyRegexp(`\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})`)
 
 // freeUseStartsWord reports whether the use at start begins a shell word,
 // after at most one opening double quote.
@@ -232,15 +281,61 @@ func freeUseIsDirectory(after string) bool {
 
 // freeNameSetsText matches a command that can give a value to a name that
 // is not written in the text (read "$N", declare "$N=v", printf -v "$N").
-var freeNameSetsText = regexp.MustCompile(`(^|[\s;&|(){}!])(read|mapfile|readarray|getopts|declare|typeset|local|export|readonly|let|vared|zparseopts|integer|float|set|unset)(\s|$)`)
+var freeNameSetsText = lazyRegexp(`(^|[\s;&|(){}!])(read|mapfile|readarray|getopts|declare|typeset|local|export|readonly|let|vared|zparseopts|integer|float|set|unset)(\s|$)`)
 
 // freeNamePrintV matches printf -v and print -v, which assign the output to
 // a name given as an argument.
-var freeNamePrintV = regexp.MustCompile(`(^|[\s;&|(){}!])print(f)?\s[^;&|\n]*-v`)
+var freeNamePrintV = lazyRegexp(`(^|[\s;&|(){}!])print(f)?\s[^;&|\n]*-v`)
+
+// freeNameSetterWords are the commands of freeNameSetsText, plus select,
+// matched against a word with its quotes removed.
+var freeNameSetterWords = map[string]bool{
+	"read": true, "mapfile": true, "readarray": true, "getopts": true,
+	"declare": true, "typeset": true, "local": true, "export": true,
+	"readonly": true, "let": true, "vared": true, "zparseopts": true,
+	"integer": true, "float": true, "set": true, "unset": true, "select": true,
+}
+
+// freeNamePlainWords returns the words of cmd with their quotes removed, the
+// way a shell reads them before it runs them ("pr""intf" is printf). It
+// does not expand anything: "$D/x" stays $D/x. ok is false when cmd holds an
+// unquoted "{" followed by anything but a blank or "}": brace expansion
+// ({printf,-v,AA}) makes words that are not in the text.
+func freeNamePlainWords(cmd string) (words []string, ok bool) {
+	var word strings.Builder
+	inWord := false
+	flush := func() {
+		if inWord {
+			words = append(words, word.String())
+		}
+		word.Reset()
+		inWord = false
+	}
+	single, double := false, false
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		switch {
+		case c == '\'' && !double:
+			single, inWord = !single, true
+		case c == '"' && !single:
+			double, inWord = !double, true
+		case !single && !double && c == '{' && (i == 0 || cmd[i-1] != '$') &&
+			i+1 < len(cmd) && strings.IndexByte(" \t\n}", cmd[i+1]) < 0:
+			return nil, false
+		case !single && !double && strings.IndexByte(assignWordBreaks, c) >= 0:
+			flush()
+		default:
+			word.WriteByte(c)
+			inWord = true
+		}
+	}
+	flush()
+	return words, true
+}
 
 // freeNameSafeValue matches an environment value that can stand in the
 // command text without quoting.
-var freeNameSafeValue = regexp.MustCompile(`^[A-Za-z0-9_./+:@%,~-]*$`)
+var freeNameSafeValue = lazyRegexp(`^[A-Za-z0-9_./+:@%,~-]*$`)
 
 // freeUseReachesProtected reports whether the text after a use of a free
 // name ("/.claude/x" in "$X/.claude/x") starts with the last parts of a

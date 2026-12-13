@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -1248,7 +1249,7 @@ func redirectReversibility(t redirTarget) ReversibilityClass {
 // can auto-allow a catastrophic command sitting past the landed program
 // (`env -u ls rm -rf /`).
 func argvReversibility(argv []string) ReversibilityClass {
-	stripped, hadWrapper := unwrapShellWrappers(argv)
+	stripped, hadWrapper := unwrapCommandRunners(argv)
 	if len(stripped) == 0 && envPrintsOnly(argv) {
 		// `env` with no command prints the environment, like printenv.
 		return Reversible
@@ -1310,11 +1311,15 @@ func classifyArgv0(argv []string) ReversibilityClass {
 		return Reversible
 	case prog == "sort":
 		// sort is read-only EXCEPT `-o FILE` / `--output=FILE`, which overwrites
-		// a file (and `sort -o f f` is the classic in-place clobber).
+		// a file (and `sort -o f f` is the classic in-place clobber), and
+		// --compress-program, which runs a program.
 		if argvTargetsRawDevice(args) {
 			return Irreversible
 		}
-		if anyHasPrefix(args, "-o") || anyHasPrefix(args, "--output") {
+		if sortRunsProgram(args) {
+			return Unknown
+		}
+		if sortWritesOutput(args) {
 			return Recoverable
 		}
 		return Reversible
@@ -1502,80 +1507,137 @@ var reversibleShellProgs = map[string]bool{
 	"break": true, "continue": true, "ss": true,
 }
 
-// shellWrapperProgs run another command given as their trailing arguments.
-// Left unstripped, `sudo rm -rf /` or `env rm -rf /` would be classified on
-// the wrapper (`sudo`/`env`, benign) and the real destructive command hidden.
-var shellWrapperProgs = map[string]bool{
-	"env": true, "sudo": true, "doas": true, "nice": true, "ionice": true,
-	"nohup": true, "setsid": true, "stdbuf": true, "timeout": true,
-	"chroot": true, "command": true, "exec": true, "xargs": true, "time": true,
-	"proxychains": true, "proxychains4": true, "builtin": true,
+// parallelValueOpts are the options of GNU parallel that take the next word
+// as their value.
+var parallelValueOpts = map[string]bool{"-j": true, "-P": true, "-n": true, "-N": true, "-L": true, "-I": true, "-a": true,
+	"-d": true, "-E": true, "-S": true, "-C": true, "-s": true, "--jobs": true, "--max-procs": true, "--max-args": true,
+	"--max-lines": true, "--arg-file": true, "--delimiter": true, "--eof": true, "--sshlogin": true,
+	"--colsep": true, "--max-chars": true, "--joblog": true, "--results": true, "--res": true, "--tmpdir": true,
+	"--workdir": true, "--wd": true, "--timeout": true, "--delay": true, "--env": true, "--basefile": true, "--bf": true,
+	"--return": true, "--transfer-file": true, "--tf": true, "--retries": true, "--tag-string": true,
+	"--tagstring": true, "--halt": true, "--memfree": true, "--load": true, "--nice": true, "--block": true,
+	"--block-size": true, "--recstart": true, "--recend": true, "--sshloginfile": true, "--slf": true,
+	"--termseq": true, "--ssh": true, "--profile": true, "--shebang-wrap": true, "--header": true, "--rpl": true,
+	"--filter": true, "--bin": true, "--shard": true, "--group-by": true, "--parens": true,
 }
 
-// wrapperValueOpts lists, per wrapper, the SHORT options that consume the NEXT
-// argv element as a separate value (`env -u NAME`, `sudo -u USER`, `timeout -s
-// SIG`, `xargs -I REPL`). Without this, the option's value token is mistaken for
-// the wrapped program: `env -u ls rm -rf /` would peel to `ls` and auto-allow
-// the `rm -rf /`. argvReversibility additionally danger-scans the whole wrapped
-// region, so a missed option here still cannot auto-allow a catastrophe.
-var wrapperValueOpts = map[string]map[string]bool{
-	"sudo":    {"-u": true, "-g": true, "-U": true, "-p": true, "-C": true, "-h": true, "-r": true, "-t": true, "-T": true, "-D": true, "-R": true, "--chdir": true, "--chroot": true},
-	"env":     {"-u": true, "-C": true, "-S": true, "--unset": true, "--chdir": true, "--split-string": true},
-	"doas":    {"-u": true, "-C": true},
-	"timeout": {"-s": true, "-k": true, "--signal": true, "--kill-after": true},
-	"nice":    {"-n": true, "--adjustment": true},
-	"ionice":  {"-c": true, "-n": true, "-p": true},
-	"xargs":   {"-I": true, "-i": true, "-n": true, "-P": true, "-s": true, "-L": true, "-l": true, "-d": true, "-E": true, "-e": true, "-a": true},
-	"stdbuf":  {"-i": true, "-o": true, "-e": true, "--input": true, "--output": true, "--error": true},
-	"exec":    {"-a": true},
-}
-
-// unwrapShellWrappers peels leading command wrappers so the real program is
-// classified, returning the remaining argv and whether any wrapper was peeled.
-// It skips each wrapper's option flags (consuming a following value for the
-// known value-taking options), `NAME=VALUE` assignments (env), and
-// numeric/duration operands (timeout 5, nice 10) until the first word that
-// looks like the wrapped command. Conservative: if it cannot find the wrapped
-// command it returns what remains, which classifies as Unknown (→ escalated),
-// never Reversible. Bounded to avoid pathological nesting.
-func unwrapShellWrappers(argv []string) ([]string, bool) {
-	hadWrapper := false
-	for depth := 0; depth < 8 && len(argv) > 0; depth++ {
-		prog := filepath.Base(argv[0])
-		if !shellWrapperProgs[prog] {
-			return argv, hadWrapper
+// commandRunnerCut returns how many leading words of argv are a command
+// runner that unwrapShellWrappers leaves in place, and 0 when argv[0] is
+// none: a multi-call program with its applet name after it (busybox dd ...
+// runs dd), and GNU parallel with its options (parallel rg x ::: ~ runs rg
+// once per argument after :::, appended to it). The publish scan reads both
+// itself; the other guards peel them with this.
+func commandRunnerCut(argv []string) int {
+	if len(argv) < 2 {
+		return 0
+	}
+	switch filepath.Base(zshCommandName(argv[0])) {
+	case "busybox", "toybox":
+		if strings.HasPrefix(argv[1], "-") {
+			return 0 // busybox --list
 		}
-		hadWrapper = true
-		valOpts := wrapperValueOpts[prog]
+		return 1
+	case "parallel":
 		j := 1
 		for j < len(argv) {
 			a := argv[j]
 			switch {
-			case valOpts[a]:
-				j += 2 // this option consumes the next token as its value
+			case a == "--":
+				j++
+				goto done
+			case strings.HasPrefix(a, ":::"):
+				return 0 // no command: the arguments are the commands
+			case parallelValueOpts[a]:
+				j += 2
 			case strings.HasPrefix(a, "-"):
-				j++ // valueless or self-contained (--opt=val) flag
-			case prog == "env" && strings.Contains(a, "="):
-				j++ // env VAR=value
-			case isDurationOrNumber(a):
-				j++ // timeout 5 / nice 10 operand
+				j++
 			default:
 				goto done
 			}
 		}
 	done:
-		if j > len(argv) {
-			j = len(argv)
+		if j >= len(argv) || strings.HasPrefix(argv[j], ":::") {
+			return 0
 		}
-		argv = argv[j:]
+		return j
+	}
+	return 0
+}
+
+// unwrapCommandRunners is unwrapShellWrappers that also peels the command
+// runners of commandRunnerCut.
+func unwrapCommandRunners(argv []string) ([]string, bool) {
+	had := false
+	for {
+		rest, peeled := unwrapShellWrappers(argv)
+		had = had || peeled
+		cut := commandRunnerCut(rest)
+		if cut == 0 {
+			return rest, had
+		}
+		argv, had = rest[cut:], true
+	}
+}
+
+// unwrapShellWrappers peels leading command wrappers so the real program is
+// classified, returning the remaining argv and whether any wrapper was peeled.
+// Each wrapper is read with its grammar in wrapperSpecs (readWrapper): its
+// options and their values, its operands (chroot DIR, taskset MASK), the
+// NAME=VALUE words of env and sudo, and the sub-command word of a project
+// runner (poetry run). A wrapper with no command is peeled to nothing, which
+// classifies as Unknown (→ escalated), never Reversible. A wrapper that takes
+// no trailing command (su, script) is not peeled: wrapperRuns reads what it
+// runs.
+func unwrapShellWrappers(argv []string) ([]string, bool) {
+	hadWrapper := false
+	// No depth limit: every pass removes at least the wrapper word, so the
+	// loop ends within len(argv) passes. A fixed limit let nine nested `env`
+	// hide the command behind the last unpeeled `env`.
+	for len(argv) > 0 {
+		if name := zshCommandName(argv[0]); name != argv[0] {
+			// zsh `=cmd` runs cmd; zf_rm is the rm of zsh/files.
+			argv = append([]string{name}, argv[1:]...)
+		}
+		if zshPrecommandWords[argv[0]] {
+			// zsh noglob, nocorrect and - run the next word.
+			argv, hadWrapper = argv[1:], true
+			continue
+		}
+		spec, ok := wrapperSpecs[filepath.Base(argv[0])]
+		if !ok {
+			return argv, hadWrapper
+		}
+		r, ok := readWrapper(spec, argv)
+		if !ok || spec.noCmd && !r.cmd {
+			return argv, hadWrapper
+		}
+		hadWrapper = true
+		argv = argv[r.n:]
 	}
 	return argv, hadWrapper
 }
 
-// isDurationOrNumber reports whether s is a bare number or a simple duration
-// (5, 0.5, 5s, 1m, 2h) — the operand shapes timeout/nice take before the
-// command they wrap.
+// isAssignmentLiteral reports whether s is NAME=VALUE with NAME a shell
+// variable name ([A-Za-z_][A-Za-z0-9_]*).
+func isAssignmentLiteral(s string) bool {
+	name, _, ok := strings.Cut(s, "=")
+	if !ok || name == "" {
+		return false
+	}
+	for j := 0; j < len(name); j++ {
+		c := name[j]
+		if c != '_' && (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (j == 0 || c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// isDurationOrNumber reports whether s is a number or a duration — the
+// operand shapes timeout/nice take before the command they wrap: 5, 0.5, 5s,
+// 1m, 2h, and the forms GNU timeout reads with strtod: +5, 1e1, 0x10, inf.
 func isDurationOrNumber(s string) bool {
+	s = strings.TrimPrefix(s, "+")
 	if s == "" {
 		return false
 	}
@@ -1585,18 +1647,14 @@ func isDurationOrNumber(s string) bool {
 			s = s[:n-1]
 		}
 	}
-	dot := false
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c == '.' && !dot {
-			dot = true
-			continue
-		}
-		if c < '0' || c > '9' {
-			return false
-		}
+	if strings.Contains(s, "_") {
+		return false // ParseFloat reads 0x1_0; strtod does not
 	}
-	return s != ""
+	if _, err := strconv.ParseFloat(s, 64); err == nil || errors.Is(err, strconv.ErrRange) {
+		return true
+	}
+	_, err := strconv.ParseInt(s, 0, 64) // 0x10: strtod reads hex without an exponent
+	return err == nil || errors.Is(err, strconv.ErrRange)
 }
 
 // hasRecursiveFlag reports whether any argv element requests recursion, in
@@ -1618,15 +1676,19 @@ func hasRecursiveFlag(args []string) bool {
 }
 
 // isGitForcePush reports whether the git argv is a force-push (which rewrites
-// remote history and cannot be cleanly undone).
+// remote history and cannot be cleanly undone) by any git push program
+// (gitPushProgs: push, send-pack, http-push).
 func isGitForcePush(args []string) bool {
 	push := false
 	force := false
 	for _, a := range args {
 		switch {
-		case a == "push":
+		case gitPushProgs[a]:
 			push = true
-		case a == "-f" || a == "--force" || strings.HasPrefix(a, "--force-with-lease"):
+		case a == "--force" || strings.HasPrefix(a, "--force-with-lease") || shortClusterHas(a, "f", "o"):
+			// -f also inside a cluster (-fu, -uf), before -o and its
+			// value. --force-if-includes alone does not force: git
+			// ignores it without --force-with-lease.
 			force = true
 		case len(a) > 1 && a[0] == '+' && !strings.Contains(a, "://"):
 			// A leading '+' on a refspec forces that ref: `git push origin +main`,
@@ -1635,6 +1697,79 @@ func isGitForcePush(args []string) bool {
 		}
 	}
 	return push && force
+}
+
+// sortWritesOutput reports whether a sort call writes a file: -o alone, in a
+// cluster (-uo, -nro) before a letter that takes a value (k, t, T, S), or
+// --output abbreviated as getopt_long accepts (--outp=, --o=).
+func sortWritesOutput(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if strings.HasPrefix(a, "--") {
+			if name, _, _ := strings.Cut(a[2:], "="); name != "" && strings.HasPrefix("output", name) {
+				return true
+			}
+			continue
+		}
+		if shortClusterHas(a, "o", "ktTS") {
+			return true
+		}
+	}
+	return false
+}
+
+// sortRunsProgram reports whether a sort call names a program to run:
+// --compress-program, spelled out or abbreviated as getopt_long accepts
+// (--co, --compress). The value of an option (sort -T --co) is not one.
+func sortRunsProgram(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			return false
+		}
+		if strings.HasPrefix(a, "--") {
+			name, _, hasVal := strings.Cut(a[2:], "=")
+			if len(name) >= 2 && strings.HasPrefix("compress-program", name) {
+				return true
+			}
+			if !hasVal && name != "" && sortLongValueOption(name) {
+				i++
+			}
+			continue
+		}
+		// A short option that takes a value at the end of a cluster
+		// (-T DIR, -rk 2) takes the next word.
+		if len(a) > 1 && a[0] == '-' {
+			for k := 1; k < len(a); k++ {
+				if strings.IndexByte("kotST", a[k]) >= 0 {
+					if k == len(a)-1 {
+						i++
+					}
+					break
+				}
+			}
+		}
+	}
+	return false
+}
+
+// sortLongValueOptions are the long options of sort that take a value.
+var sortLongValueOptions = []string{
+	"batch-size", "buffer-size", "field-separator", "files0-from", "key",
+	"output", "parallel", "random-source", "sort", "temporary-directory",
+}
+
+// sortLongValueOption reports whether name is one of sortLongValueOptions or
+// an abbreviation that names only it.
+func sortLongValueOption(name string) bool {
+	for _, o := range sortLongValueOptions {
+		if strings.HasPrefix(o, name) {
+			return true
+		}
+	}
+	return false
 }
 
 func anyHasPrefix(args []string, prefix string) bool {

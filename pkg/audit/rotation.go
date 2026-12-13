@@ -72,3 +72,57 @@ func RotationSetOldestFirst(activePath string) ([]string, error) {
 	}
 	return out, nil
 }
+
+// RotatedSiblings lists the numbered siblings of activePath oldest first,
+// as RotationSetOldestFirst does, and checks that they are the set a
+// rotating writer makes: <base>.1 to <base>.k with no gap, each a regular
+// file and not a symbolic link. A number in another spelling (<base>.01,
+// <base>.+2), which RotationSetOldestFirst also reads as a member, is an
+// error, and so is a gap: a missing segment or a planted <base>.999. The
+// active file itself is not listed; it may be absent.
+func RotatedSiblings(activePath string) ([]string, error) {
+	dir, base := filepath.Split(activePath)
+	if dir == "" {
+		dir = "."
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	prefix := base + "."
+	seen := map[int]string{}
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		suffix := name[len(prefix):]
+		idx, err := strconv.Atoi(suffix)
+		if err != nil {
+			continue // FILE.lock, FILE.judge-key
+		}
+		if idx < 1 || strconv.Itoa(idx) != suffix {
+			return nil, fmt.Errorf("audit rotation file %s is not named <log>.N with N from 1", filepath.Join(dir, name))
+		}
+		seen[idx] = filepath.Join(dir, name)
+	}
+	out := make([]string, 0, len(seen))
+	for i := 1; i <= len(seen); i++ {
+		p, ok := seen[i]
+		if !ok {
+			return nil, fmt.Errorf("audit rotation set of %s has a gap: %s.%d is missing", activePath, activePath, i)
+		}
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return nil, err
+		}
+		if !fi.Mode().IsRegular() {
+			return nil, fmt.Errorf("audit rotation file %s is not a regular file (%s)", p, fi.Mode().Type())
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}

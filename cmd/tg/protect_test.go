@@ -356,3 +356,92 @@ func TestProtectStatusFailsWhenManagedPolicyDisappears(t *testing.T) {
 		t.Fatalf("status did not report missing policy: %s", stdout.String())
 	}
 }
+
+func TestTgPathWarning(t *testing.T) {
+	tmp := filepath.Join(t.TempDir(), "tg")
+	if w := tgPathWarning(tmp); !strings.Contains(w, "in the temporary directory") || !strings.Contains(w, "-tg PATH") {
+		t.Fatalf("temp-dir tg: warning %q", w)
+	}
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := ""
+	for d := cwd; ; d = filepath.Dir(d) {
+		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
+			root = d
+			break
+		}
+		if filepath.Dir(d) == d {
+			break
+		}
+	}
+	if root == "" {
+		t.Skip("the source is not in a Git working tree")
+	}
+	if strings.Contains(tgPathWarning(filepath.Join(os.TempDir(), "x")), "Git") {
+		t.Fatal("a temp-dir tg was reported as a Git tree")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	inTree := filepath.Join(cwd, "tg")
+	if w := tgPathWarning(inTree); !strings.Contains(w, "inside the Git working tree") {
+		if !strings.Contains(w, "temporary directory") {
+			t.Fatalf("in-tree tg: warning %q", w)
+		}
+	}
+	// A home directory kept in Git does not make its own bin directories warn.
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	if w := tgPathWarning(inTree); strings.Contains(w, "Git working tree") {
+		t.Fatalf("tg below a Git home: warning %q", w)
+	}
+}
+
+func TestProtectApplyPrintsNextSteps(t *testing.T) {
+	out := protectNextSteps("/opt/tg/bin/tg")
+	for _, want := range []string{
+		"Next:\n",
+		"1. Restart Claude Code.",
+		"2. Ask Claude Code to run: " + protectTestCommand,
+		"3. Run: /opt/tg/bin/tg status claude",
+		"Exit 3 means not protected.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("next steps lack %q:\n%s", want, out)
+		}
+	}
+
+	// The test command the steps name must be denied by the starter policy.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	managed := filepath.Join(t.TempDir(), "tool-guard")
+	for _, d := range []string{"policies", "audit", "claude"} {
+		if err := os.MkdirAll(filepath.Join(managed, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	policy := filepath.Join(managed, "policies", "coding-agent-baseline.yaml")
+	if err := os.WriteFile(policy, []byte(codingAgentStarterPolicy(home, filepath.Dir(policy))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(managed, "claude", "settings.json")
+	args := claudeHookArgs(protectPaths{
+		config: config, policy: policy,
+		audit:  filepath.Join(managed, "audit", "claude.jsonl"),
+		backup: config + ".tool-guard.bak", state: config + ".tool-guard-state.json",
+	})[1:]
+	stdin, err := json.Marshal(map[string]any{
+		"hook_event_name": "PreToolUse", "tool_name": "Bash",
+		"tool_input": map[string]string{"command": protectTestCommand}, "cwd": home,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hookOut, code := runHookStr(t, string(stdin), args...)
+	if decision, reason := hookDecisionReason(t, hookOut); code != 0 || decision != "deny" {
+		t.Fatalf("test command: exit %d, decision %q (%s)", code, decision, reason)
+	}
+}

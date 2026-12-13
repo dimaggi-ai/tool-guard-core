@@ -51,10 +51,45 @@ See [docs/protect.md](docs/protect.md).
   harness reported. Embedders that construct envelopes positionally must use
   keyed fields; an empty value keeps the previous resolution against the
   guard's own process directory.
-- **New audit records use canonical `v3`** (v2 plus the judge evidence).
+- **`tg hook` fails closed by default.** When it cannot decide (unparseable
+  input, a policy that does not load, an empty policy directory, an engine
+  error) and no fail flag is set, it denies calls in the groups `shell`,
+  `filesystem_writes` and `network_egress` and allows the rest, such as
+  reads. 0.8 allowed every call. `-fail-open` restores the old behaviour.
+  A payload with no `tool_name` is unparseable input, so it is denied by
+  default too.
+- **The baseline policy `tg protect claude` installs changed.** It reads
+  shell commands with a parser in place of three regex rules. It now denies
+  `curl ... | sh`, `bash -c 'rm -rf /'`, `dd of=/dev/sda`, `mkfs` and a
+  force-push to `main` and other release branches, and no longer asks for
+  `git push origin <feature branch>`, `git rebase` or `rm -rf ./dist`.
+  CHANGELOG.md lists every case.
+- **The baseline guards credentials.** It denies reads of 65 credential
+  stores in the home directory, denies a credential variable sent to a
+  network program in encoded form or through DNS, and asks before one is sent as is
+  (`curl -H "Authorization: Bearer $GITHUB_TOKEN" ...`). An existing install
+  keeps its policy file; run `tg protect claude -apply -refresh-policy` to
+  take the new baseline. The old file is kept as `<name>.previous`.
+- **`tg hook` scans what a shell call would publish to GitHub, by default.**
+  Before `git add`, `git commit`, `git push`, `gh gist`, `gh release` or
+  `gh api --input`, it runs the pinned gitleaks provider rules over the
+  content and writes the verdict into `parameters.publish_scan`.
+  `coding_agent_secret_egress.yaml` denies a `found` verdict.
+  `-publish-scan=false` turns the scan off.
+- **New audit records use canonical `v3`**: v2 plus the judge evidence and
+  the nine fields v2 left outside the hash (`parameters_redacted`,
+  `context_snapshot`, the escalation fields and the agent token and cost
+  counters). Every field of a v3 record is hashed. `tg verify` rejects a
+  record with a repeated key, and a v3 record with a key it does not know;
+  for v1 and v2 records it lists unhashed and unknown keys in the report.
+  Decision receipts carry `canonical_trace_version: v3` and a `receipt_uri`
+  with `v3`, and `api/openapi.yaml` changed both from `v2`. A v3 log written
+  by an earlier unreleased 0.9.0 build does not verify with this build;
+  start a new log and keep the old file.
   Upgrade the verifier before the emitter, or rotate the audit log at the
   upgrade: a 0.8 verifier refuses a v3 record with `unsupported canonical
-  trace version "v3"`, while this build verifies v1, v2 and v3, including a
+  trace version "v3"`, and a 0.8.1 `tg hook` writes no record after a v3
+  record. This build verifies v1, v2 and v3, including a
   chain that moves through all three inside one file
   (measured in `pkg/audit/chain_versions_test.go`). One exception is measured
   and not papered over: a rotated archive written before provenance stamping
@@ -110,8 +145,8 @@ See [docs/protect.md](docs/protect.md).
   carried such a prefix starts enforcing it on upgrade, in either direction, so
   read your allow-lists as well as your deny lists after the update.
 - **`tg hook` no longer treats a payload with no usable `tool_name` as a Bash
-  call.** Such a payload now counts as malformed input: the hook fails closed
-  when a fail-closed mode is set and fails open otherwise.
+  call.** Such a payload now counts as malformed input: the hook denies it
+  unless `-fail-open` or `-mode shadow` is set.
 - **An `or` condition that does not fire now returns the details of its
   branches**, joined by `; `. It returned an empty string before.
 
@@ -186,6 +221,9 @@ different version or permission mode can behave differently.
   retained hashes. `tg verify` and `tg export` reject a pruned chain unless
   `-allow-pruned` or `-checkpoint-hash` is given. Writing the pruned file
   currently requires Linux. See [Audit Pruning](docs/audit-prune.md).
+- **`tg verify -expect-hash`** and `tg export -expect-hash` require the log
+  to contain a record with a `trace_hash` saved from an earlier run. This
+  detects deletion of the newest records, which a hash chain alone does not.
 
 ### Selected fixes
 
