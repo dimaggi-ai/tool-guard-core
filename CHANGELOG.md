@@ -1768,16 +1768,24 @@ They reported the same set independently. Each fix carries a test.
   describes a harness as gated or supported without a verified row.
 ### Changed
 
-- Tool Guard now requires Go 1.26.0 and sets the preferred toolchain to Go 1.26.11,
+- Tool Guard now requires Go 1.26.0 and sets the preferred toolchain to Go 1.26.12,
   which includes the fixes for
-  [GO-2026-6809](https://pkg.go.dev/vuln/GO-2026-6809) (crypto/x509) and
-  [GO-2026-6859](https://pkg.go.dev/vuln/GO-2026-6859) (net/http) in the standard
-  library. Tool Guard also includes the golang.org/x/sys v0.49.0 update from PR #51.
+  [GO-2026-6809](https://pkg.go.dev/vuln/GO-2026-6809) (crypto/x509),
+  [GO-2026-6859](https://pkg.go.dev/vuln/GO-2026-6859) (net/http),
+  [GO-2026-7037](https://pkg.go.dev/vuln/GO-2026-7037) (net/http),
+  [GO-2026-7039](https://pkg.go.dev/vuln/GO-2026-7039) (mime/multipart),
+  [GO-2026-7049](https://pkg.go.dev/vuln/GO-2026-7049) (net/http),
+  [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051) (net/http) and
+  [GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052) (net/http) in the standard
+  library. golang.org/x/net moves to v0.64.0, which fixes GO-2026-7051 and
+  GO-2026-7052 in its copy of the code. `govulncheck` reports no reachable
+  vulnerability on Go 1.26.12. Tool Guard also includes the golang.org/x/sys
+  v0.49.0 update from PR #51.
 - Three existing structural-validation messages now list `command_classify`: empty
   conditions, multiple populated forms and classifiers beneath `not`.
 - CI pins govulncheck to v1.9.0 instead of `@latest`, and a new weekly
   workflow scans `main` for newly published Go advisories.
-- The policy-protection workflow builds with Go 1.26.11, matching the other
+- The policy-protection workflow builds with Go 1.26.12, matching the other
   workflows (it was still on 1.25.11).
 - The Kubernetes example in `docs/integration.md` uses image tag `0.8.1`.
   The old `v0.2.0` tag does not match the published tag format, which has

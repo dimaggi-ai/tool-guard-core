@@ -12,7 +12,7 @@ per-change record see [CHANGELOG.md](CHANGELOG.md).
 Antigravity CLI, and [docs/support-matrix.md](docs/support-matrix.md) records
 what each harness did in a run against real installs. The release also adds
 `secret_classify`, `command_classify` and audit pruning, and moves the build
-to Go 1.26.11.
+to Go 1.26.12.
 
 0.9.0 also brings file reads under policy. An agent CLI's "path is outside the
 allowed working directories" prompt is a permission default, not a boundary: a
@@ -30,8 +30,11 @@ See [docs/protect.md](docs/protect.md).
 
 - **Go 1.26 is required.** The `go` line in `go.mod` moves from 1.25.0 to
   1.26.0, so a module that imports Core must build with Go 1.26 or later. The
-  preferred toolchain is Go 1.26.11. It includes the fixes for GO-2026-6809 in
-  `crypto/x509` and GO-2026-6859 in `net/http`.
+  preferred toolchain is Go 1.26.12. It includes the fixes for GO-2026-6809 in
+  `crypto/x509`, GO-2026-6859 in `net/http` and GO-2026-7037, GO-2026-7039,
+  GO-2026-7049, GO-2026-7051 and GO-2026-7052 in `net/http` and
+  `mime/multipart`. `golang.org/x/net` moves to v0.64.0 for GO-2026-7051 and
+  GO-2026-7052.
 - **Three new policies enforce when you load the whole `policies/` directory.**
   `coding_agent_secret_egress` denies a call that carries a value in a known
   API-key or token format, unless the URL names a host in its carve-out list.

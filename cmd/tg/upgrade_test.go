@@ -16,6 +16,7 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -69,11 +70,19 @@ type upgradeEntry struct {
 	dir     bool
 }
 
+// buildUpgradeArchive compresses at flate.BestSpeed. The entries hold real
+// tg and tg-proxy binaries, and the default level under -race took about
+// 450 seconds across TestUpgradeFlows, which put the package at the
+// 10-minute test timeout on macOS CI. The stream is still deflate, so the
+// reader under test is the same.
 func buildUpgradeArchive(t *testing.T, assetName string, entries []upgradeEntry) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	if strings.HasSuffix(assetName, ".zip") {
 		zw := zip.NewWriter(&buf)
+		zw.RegisterCompressor(zip.Deflate, func(w io.Writer) (io.WriteCloser, error) {
+			return flate.NewWriter(w, flate.BestSpeed)
+		})
 		for _, e := range entries {
 			h := &zip.FileHeader{Name: e.name, Method: zip.Deflate}
 			switch {
@@ -102,7 +111,10 @@ func buildUpgradeArchive(t *testing.T, assetName string, entries []upgradeEntry)
 		}
 		return buf.Bytes()
 	}
-	gz := gzip.NewWriter(&buf)
+	gz, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tw := tar.NewWriter(gz)
 	for _, e := range entries {
 		h := &tar.Header{Name: e.name, Mode: e.mode, Size: int64(len(e.body)), Typeflag: tar.TypeReg, ModTime: time.Unix(0, 0)}
