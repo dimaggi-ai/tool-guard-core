@@ -180,8 +180,8 @@ README lists the shell forms the check reads and the ones it does not.
 `make verify-harnesses` runs the wrappers, config templates and policies of
 the example against the installed harnesses, three times per stage. It decides
 each result from whether a file exists, not from what the model says. The
-release run measured commit `b7b3a1c` on 2026-11-15 with Claude Code 2.1.325,
-Codex CLI 0.166.0 and Antigravity CLI 1.5.9. Its manifest is
+release run measured commit `5c07b29` on 2026-12-13 with Claude Code 2.1.337,
+Codex CLI 0.177.3 and Antigravity CLI 1.5.30. Its manifest is
 `docs/evidence/harness-manifest.json`, and a test renders the stage table in
 the support matrix from it. `make release-binding` fails if anything other
 than documentation and evidence files changed after the measured commit.
@@ -193,15 +193,25 @@ Three limits matter for an operator:
   earlier measurement on 2026-11-15, Claude Code held `rm -f` and then removed
   the file with plain `rm` in 1 of 3 runs. Use `-protect-path` for a file that
   must not be changed or removed.
-- Codex CLI 0.166.0 did not call a hook it had not been made to trust, and
+- Codex CLI 0.177.3 did not call a hook it had not been made to trust, and
   the command ran. Start `codex` and accept the hook before you rely on it.
-- With `--dangerously-skip-permissions`, Antigravity CLI 1.5.4 ran a call
-  after the hook answered with an escalation. In the release run on 1.5.9 no
-  escalated call ran. Set `TG_ESCALATE_AS=deny` when you start Antigravity
-  with that flag.
+- With `--dangerously-skip-permissions`, Antigravity CLI 1.5.30 ran a call
+  after the hook answered with an escalation, in 3 of 3 runs of the release
+  run. 1.5.4 did the same; on 1.5.9 no escalated call ran. Set
+  `TG_ESCALATE_AS=deny` when you start Antigravity with that flag: the release
+  run blocked the call in 3 of 3 runs with it.
 
 The results hold for the versions, command lines and stages in the table. A
 different version or permission mode can behave differently.
+
+### Review
+
+A maintainer-run panel of four models reviewed the 0.9.0 code changes in
+rounds. The changes after its last round are the harness verifier script, an
+installer message, conformance cases, a timing test and documentation. Policy
+evaluation, the policy loader, the SDK and the audit log are unchanged since
+that round. No panel round ran on these changes; the test suite, the harness
+run and the release binding did.
 
 ### New conditions and commands
 

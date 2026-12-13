@@ -317,6 +317,22 @@ passes have real precedent instead of a starting from scratch.
   the snapshot lands before the release measurement.
   → pillars 5 and 6.
 
+- **2026-12 · 0.9.0 harness isolation.** A release run started Antigravity
+  CLI with the operator's own home directory, and Antigravity CLI also
+  applies the hooks in `~/.gemini/config/hooks.json`. A hook installed there
+  decided calls during the run, so the run did not measure the wrapper alone.
+  `verify_harnesses.py` now refuses to start when the run includes Antigravity
+  CLI and that file exists. The docs tests require a payload captured from a
+  real install at each version the release run names; Codex CLI and
+  Antigravity CLI updated themselves after the last capture, so a capture pass
+  of Codex CLI 0.177.3 and Antigravity CLI 1.5.30 came before the run that is
+  recorded. The last panel round covered the code before these changes. The
+  changes after it are the verifier script, an installer message,
+  conformance cases, a timing test and documentation. Policy evaluation, the
+  policy loader, the SDK and the audit log are unchanged since that round;
+  preflight records the panel skip with that reason.
+  → pillars 5 and 6.
+
 ## Where this fits in the release checklist
 
 `RELEASING.md`'s "Before tagging at all" section should include running
