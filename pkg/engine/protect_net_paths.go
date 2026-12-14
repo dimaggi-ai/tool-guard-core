@@ -37,8 +37,18 @@ func rootedWord(v string) bool {
 	return strings.HasPrefix(v, "/") || windowsVolumeWord(v)
 }
 
+// gitBashSwitchWord reports a word that Git Bash gives a Windows program as
+// a switch: two slashes and a name with no other slash (cmd //c, start
+// //wait). Git Bash removes one slash. The word names no file: a UNC path
+// needs a host and a share, and the drive form of Git Bash (/c/x) has one
+// slash.
+func gitBashSwitchWord(p string) bool {
+	return len(p) > 2 && p[0] == '/' && p[1] == '/' && p[2] != '/' && !strings.ContainsAny(p[2:], `/\`)
+}
+
 // netInternal returns the net form of a path of the system. On a system
-// other than Windows it returns the path unchanged.
+// other than Windows it returns the path unchanged. A word of
+// gitBashSwitchWord is read with one slash.
 func netInternal(p string) string {
 	if !netWindows {
 		return p
@@ -49,6 +59,8 @@ func netInternal(p string) string {
 		if len(p) >= 4 && strings.EqualFold(p[:4], "UNC/") {
 			return "/UNC/" + p[4:]
 		}
+	} else if gitBashSwitchWord(p) {
+		return p[1:]
 	} else if strings.HasPrefix(p, "//") {
 		return "/UNC/" + strings.TrimLeft(p, "/")
 	}
@@ -125,9 +137,11 @@ func (p *netPattern) readsBesides(set []int32, c byte) bool {
 //   - the Git bash form /c/Users/x names C:/Users/x;
 //   - //?/C:/x and //./C:/x name the drive path.
 //
-// unc is true when the reading can start with two slashes: a UNC path,
-// \\server\share, which the check does not look into.
-func (p *netPattern) netRootStarts(abs []int32) (out []netWalkState, unc bool) {
+// unc is true when the reading can start with a UNC path, \\server\share,
+// which the check does not look into: two slashes, a name and a slash. Two
+// slashes and a name with nothing after it name a server and no file: Git
+// Bash gives a Windows program such a word as a switch (cmd //c).
+func (p *netPattern) netRootStarts(b *netBudget, abs []int32) (out []netWalkState, unc bool) {
 	for _, d := range netDriveNames() {
 		dir := "/" + d
 		out = append(out, netWalkState{dir: dir, set: abs})
@@ -149,7 +163,7 @@ func (p *netPattern) netRootStarts(abs []int32) (out []netWalkState, unc bool) {
 			}
 		}
 	}
-	return out, true
+	return out, len(p.step(p.anyPart(b, two), '/', false)) > 0
 }
 
 // stepWritten is step through the atoms whose text is written, not

@@ -1418,7 +1418,7 @@ func recursiveReadCommand(words []shellToken, prefixes, cur []string, vars map[s
 			if rootedWord(v) {
 				forms := []string{path.Clean(v)}
 				if netWindows && strings.HasPrefix(v, "/") {
-					forms = append(forms, windowsRootedForms(path.Clean(v))...)
+					forms = append(forms, windowsRootedForms(path.Clean(v), !gitBashSwitchWord(v))...)
 				}
 				for _, pref := range prefixes {
 					for _, form := range forms {
@@ -1450,7 +1450,7 @@ func recursiveReadCommand(words []shellToken, prefixes, cur []string, vars map[s
 			}
 		}
 		return recursiveReadText(strings.Join(parts, " "), prefixes, cur, vars, depth+1)
-	case shellInterpreters[prog]:
+	case isShellInterpreter(prog):
 		for _, c := range parseShellCall(name, stripped[1:]).commands {
 			text := c.marked
 			if v, ok := expandReadWord(c, vars, cur); ok {
@@ -1559,7 +1559,7 @@ func globReachesDenied(pattern string, prefixes, cur []string) bool {
 		// On Windows /U* is under the root of a drive and /c/U* is the
 		// Git bash form of C:/U*.
 		if netWindows {
-			for _, form := range windowsRootedForms(path.Clean(pattern)) {
+			for _, form := range windowsRootedForms(path.Clean(pattern), true) {
 				cands = append(cands, filepath.ToSlash(form))
 			}
 		}

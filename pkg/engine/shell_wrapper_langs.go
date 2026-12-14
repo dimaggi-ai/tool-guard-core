@@ -986,7 +986,7 @@ func feedsCode(text string) bool {
 		return true
 	}
 	p = filepath.Base(p)
-	return guardShells[p] || guardInterpreters[p] || shellInterpreters[p] || codeReaders[p]
+	return guardShells[p] || guardInterpreters[p] || isShellInterpreter(p) || codeReaders[p]
 }
 
 // unreadTexts reads a value whose commands the guard cannot read (vim
@@ -2589,10 +2589,15 @@ func powershellRest(argv []string, j int) []wrapperText { return pwshCall(argv, 
 // commands from standard input; -EncodedCommand B64 runs the UTF-16LE text
 // it encodes; -File runs a script file. The first word that is not a
 // parameter is the file for pwsh and the command for Windows PowerShell.
+// With no command and no file, and with - as the command, the commands come
+// from standard input.
 func pwshCall(argv []string, j int, winps bool) []wrapperText {
 	for k := j; k < len(argv); k++ {
 		a := argv[k]
-		if !strings.HasPrefix(a, "-") || a == "-" {
+		if a == "-" {
+			return []wrapperText{{stdin: true, opt: a}}
+		}
+		if !strings.HasPrefix(a, "-") {
 			if winps {
 				return []wrapperText{{i: k, n: len(argv) - k, read: pwshTexts, opt: "-Command"}}
 			}
@@ -2604,7 +2609,7 @@ func pwshCall(argv []string, j int, winps bool) []wrapperText {
 			case k+1 >= len(argv):
 				return nil
 			case argv[k+1] == "-":
-				return []wrapperText{{i: k + 1, read: unreadTexts, opt: a}}
+				return []wrapperText{{stdin: true, opt: a + " -"}}
 			}
 			return []wrapperText{{i: k + 1, n: len(argv) - k - 1, read: pwshTexts, opt: a}}
 		case p == "encodedcommand":
@@ -2620,7 +2625,7 @@ func pwshCall(argv []string, j int, winps bool) []wrapperText {
 			k++
 		}
 	}
-	return nil
+	return []wrapperText{{stdin: true}}
 }
 
 // pwshDynamic matches PowerShell that runs code or a program the guard

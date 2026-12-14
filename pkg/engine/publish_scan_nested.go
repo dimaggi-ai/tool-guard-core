@@ -237,7 +237,7 @@ func (r *pubReader) command(words []shellToken, sc pubSegCtx, vars *pubVars, dep
 		// Before the wrappers that take no command: the scan reads the
 		// command and its ::: arguments itself.
 		return r.parallel(words[1:], sc, vars, depth)
-	case shellInterpreters[prog], prog == "eval", prog == "trap", prog == "watch", wrapperSpecs[prog].noCmd,
+	case isShellInterpreter(prog), prog == "eval", prog == "trap", prog == "watch", isNoCmdWrapper(w0.value),
 		prog == "compgen", prog == "complete", prog == "bind", prog == "print":
 		return r.runs(prog, commandRuns(words), sc, vars, depth)
 	case prog == "find":

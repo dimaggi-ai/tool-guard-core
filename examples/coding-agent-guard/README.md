@@ -277,7 +277,9 @@ is denied. The floor does look up paths on such a mount.
 
 After a directory change that the hook cannot resolve, such as `cd "$D"`,
 `env -C "$D"` or `sudo -D "$D"`, the hook denies a relative word whose last
-part can be the protected file name, and a relative path with `..`. It
+part can be the protected file name, a relative word with a part that is
+the name of a protected directory followed by more parts (`.claude/x`), and
+a relative path with `..`. It
 denies a relative redirect target after such a change only when the shell
 that opens the redirect makes the change: a `cd`, `pushd`, `popd` or
 `chdir` in the same `( )` group or in a group around it. A `CDPATH`
@@ -303,7 +305,11 @@ carriage return. It does not read these as bash does.
 - an output redirect,
 - the commands `rm`, `cp`, `mv`, `tee`, `truncate`, `ln`, `install`, `chmod`,
   `chown`, `chgrp`, `mkdir`, `rmdir`, `touch`, `shred`, `unlink`, `link`,
-  `sed -i` and `dd of=`,
+  `mklink`, `takeown`, `fsutil`, `sed -i` and `dd of=`, the cmd.exe
+  commands that do the same (copy, move, del, rd, md and others), icacls,
+  cacls, attrib, compact and cipher when a switch (or an attrib +R or -R
+  word) changes the file, and each of these names in any letter case or
+  with .exe,
 - a path that starts with `~`,
 - a path built from a variable or a command substitution, which it denies,
   and any other word of one of these commands that holds a variable, as in
@@ -318,8 +324,9 @@ carriage return. It does not read these as bash does.
   together make one of the paths: a file with the protected name copied
   into its directory, or a directory copied to a place above one of the
   paths,
-- `rm`, `mv`, `rmdir`, `ln`, `chmod`, `chown` or `chgrp` on a directory above
-  one of the paths, for example `mv ~/.claude ~/.claude-old`,
+- `rm`, `mv`, `rmdir`, `ln`, `chmod`, `chown`, `chgrp`, `icacls`, `cacls`,
+  `attrib` or `takeown` on a directory above one of the paths, for example
+  `mv ~/.claude ~/.claude-old`,
 - a command that follows a shell keyword such as `if`, `then`, `do`, `{` or
   `!`,
 - a command that follows one of these wrappers: `env`, `sudo`, `doas`,
@@ -332,7 +339,7 @@ carriage return. It does not read these as bash does.
   `dbus-run-session`, `unbuffer`, `torsocks`, `sshpass`, `ssh-agent`,
   `caffeinate`, `numactl`, `poetry`, `pipenv`, `pdm`, `hatch`, `rye`, `bundle`, `direnv`,
   `conda`, `mamba`, `micromamba`, `uv`, `npx`, `npm`, `pnpm`, `yarn`,
-  `bunx`, `bun`, `perf`, `screen` and `entr`. The package and environment
+  `bunx`, `bun`, `perf`, `screen`, `winpty`, `entr` and `coreutils`. The package and environment
   runners take the command after their subcommand, as in `poetry run CMD`
   and `direnv exec DIR CMD`,
 - a brace list such as `rm ~/.claude/{a,b}`, and a file name pattern with

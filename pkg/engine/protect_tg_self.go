@@ -175,7 +175,7 @@ func tgRunWrites(words []shellToken, viaXargs, shells bool, prefixes []string, d
 		}
 		return shellTouchesProtectedRec(strings.Join(parts, " "), prefixes, depth+1, bases, nil)
 	}
-	if shells && shellInterpreters[prog] {
+	if shells && isShellInterpreter(prog) {
 		for _, arg := range parseShellCall(prog, words[1:]).writeCheckTexts() {
 			if depth >= maxShellSubstDepth {
 				return true, shortRaw(arg.raw)
@@ -216,7 +216,7 @@ func tgCommandWrites(words []shellToken, viaXargs bool) bool {
 		return tgArgsWrite(tgKnown, words[1:], viaXargs)
 	case (name == "go" || strings.EqualFold(name, "go.exe")) && len(words) > 1 && words[1].value == "run":
 		return goRunTGWrites(words[2:], viaXargs)
-	case readOnlyProgs[name] || shellInterpreters[name]:
+	case readOnlyProgs[name] || isShellInterpreter(name):
 		// echo and printf print the words; a shell runs a text that is
 		// checked as a command of its own.
 		return false

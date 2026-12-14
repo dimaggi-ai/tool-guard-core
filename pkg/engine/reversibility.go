@@ -1531,12 +1531,19 @@ func commandRunnerCut(argv []string) int {
 	if len(argv) < 2 {
 		return 0
 	}
-	switch filepath.Base(zshCommandName(argv[0])) {
+	switch programName(zshCommandName(argv[0])) {
 	case "busybox", "toybox":
 		if strings.HasPrefix(argv[1], "-") {
 			return 0 // busybox --list
 		}
 		return 1
+	case "coreutils":
+		// coreutils --coreutils-prog=rm ARGS: the next word names the
+		// program (coreutilsProgName). coreutils rm ARGS is a wrapper.
+		if coreutilsProgName(argv[1]) != argv[1] {
+			return 1
+		}
+		return 0
 	case "parallel":
 		j := 1
 		for j < len(argv) {
@@ -1603,7 +1610,13 @@ func unwrapShellWrappers(argv []string) ([]string, bool) {
 			argv, hadWrapper = argv[1:], true
 			continue
 		}
-		spec, ok := wrapperSpecs[filepath.Base(argv[0])]
+		if n := commandRunnerCut(argv); n > 0 && programName(argv[0]) == "coreutils" {
+			// coreutils --coreutils-prog=rm: the next word names the
+			// program, read at the top of the loop.
+			argv, hadWrapper = argv[n:], true
+			continue
+		}
+		spec, _, ok := wrapperSpecOf(argv[0])
 		if !ok {
 			return argv, hadWrapper
 		}

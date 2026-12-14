@@ -314,7 +314,7 @@ func gitArgv(words []shellToken) ([]shellToken, bool) {
 	if len(words) == 0 || words[0].unresolved {
 		return nil, false
 	}
-	prog := filepath.Base(words[0].value)
+	prog := programName(words[0].value)
 	if prog == "git" {
 		return words[1:], true
 	}
@@ -898,7 +898,7 @@ func (c *gitCall) envValue(name string, ev commandEnvVar, v shellToken, reads bo
 			}
 		}
 	case envShell:
-		if !v.unresolved && shellInterpreters[filepath.Base(strings.TrimSpace(text))] {
+		if !v.unresolved && isShellInterpreter(filepath.Base(strings.TrimSpace(text))) {
 			return
 		}
 		run(text)

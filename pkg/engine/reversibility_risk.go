@@ -509,7 +509,7 @@ func segmentRisk(words []shellToken, docs []hereDoc, cwd string, depth int, r *r
 		r.add(RiskTransfer, fmt.Sprintf("%q moves data over the network", shown))
 	case prog == "git":
 		gitRisk(args, shown, r)
-	case shellInterpreters[prog]:
+	case isShellInterpreter(prog):
 		c := parseShellCall(words[0].value, words[1:])
 		if c.stdin || c.runsInput || !c.known {
 			r.add(RiskStdinShell, fmt.Sprintf("%q runs commands it reads from standard input", shown))

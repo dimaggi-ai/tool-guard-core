@@ -5,6 +5,7 @@ import (
 	stdpath "path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -192,15 +193,28 @@ func decodeWindowsShellEscapes(s string) string {
 // program, and there a backslash before $ or ` keeps the expansion from
 // happening (`echo \$HOME` prints $HOME). Those backslashes stay, so the
 // body is not read as the path /$HOME.
+//
+// A backslash before a shell operator (find -exec rm {} \;) is an escape
+// in Git Bash and a path separator or nothing in a native shell. Each text
+// is also read with those escapes kept, so a path with backslashes and an
+// escaped ; are read together; the reading with the separator stays, so
+// this adds a reading and removes none.
 func windowsNativeTexts(cmd string) []string {
-	texts := []string{cmd, decodeWindowsShellEscapes(cmd)}
-	for i, text := range texts {
-		texts[i] = windowsNativeSlashes(text)
+	var texts []string
+	for _, text := range []string{cmd, decodeWindowsShellEscapes(cmd)} {
+		for _, keep := range []bool{false, true} {
+			if t := windowsNativeSlashes(text, keep); !slices.Contains(texts, t) {
+				texts = append(texts, t)
+			}
+		}
 	}
 	return texts
 }
 
-func windowsNativeSlashes(s string) string {
+// windowsNativeSlashes returns s with its backslashes as slashes. With
+// keepOps a backslash outside single quotes before a shell operator
+// character stays an escape of that character.
+func windowsNativeSlashes(s string, keepOps bool) string {
 	var b strings.Builder
 	var due []hereDocDue
 	single, double := false, false
@@ -210,6 +224,11 @@ func windowsNativeSlashes(s string) string {
 		case c == '\\':
 			// Outside single quotes the next byte is escaped for a POSIX
 			// shell: it neither opens nor closes a quote.
+			if keepOps && !single && i+1 < len(s) && strings.IndexByte(";&|<>()", s[i+1]) >= 0 {
+				b.WriteString(s[i : i+2])
+				i++
+				continue
+			}
 			b.WriteByte('/')
 			if !single && i+1 < len(s) && s[i+1] != '\\' {
 				i++
@@ -1230,7 +1249,7 @@ func segmentOnlyReads(seg []shellToken, depth int) bool {
 	if shellClosers[prog] && len(words) == 1 {
 		return true
 	}
-	if shellInterpreters[prog] {
+	if isShellInterpreter(prog) {
 		// "SHELL -c COMMAND" is read through, because the text of the
 		// command is read the same way and a rule that denies it denies the
 		// same text when the shell runs it. The options of the shell are

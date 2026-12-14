@@ -4,6 +4,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -517,6 +519,17 @@ func assignAbsolute(v string) bool {
 	return windowsVolumeWord(v) && strings.HasPrefix(v[len(vol):], "/")
 }
 
+// assignDarwinMktemp: mktemp is the program of macOS, which makes a file
+// with no directory given in the per-user directory, not in TMPDIR.
+var assignDarwinMktemp = runtime.GOOS == "darwin"
+
+// assignUserTemp returns the temp directory of the user, where Git Bash
+// mounts /tmp on Windows.
+var assignUserTemp = os.TempDir
+
+// assignDarwinUserTemp matches the per-user directory of macOS.
+var assignDarwinUserTemp = regexp.MustCompile(`^(/private)?/var/folders/[A-Za-z0-9_+-]+/[A-Za-z0-9_+-]+/T/?$`)
+
 // assignMktempChars are the characters of a word of $(mktemp ...).
 const assignMktempChars = assignLiteralChars + "=~"
 
@@ -532,11 +545,17 @@ const assignMktempChars = assignLiteralChars + "=~"
 //     a prefix);
 //   - a template alone: where it says, which must be an absolute path.
 //
+// On macOS the forms with no directory are read only when TMPDIR is the
+// per-user directory (assignDarwinUserTemp): the mktemp of macOS makes the
+// file there whatever TMPDIR says.
+//
 // Other options (-d, -q, -u and their long forms, --suffix=S) do not move
 // the file. It is not read when -t and a directory are both given (GNU
 // prefers TMPDIR, BSD the directory), when the command text names TMPDIR (it
 // can assign it), when TMPDIR is set but empty or not a plain absolute path,
-// for more than one template, or for any other option.
+// for a tilde after = or : in a word, for a tilde in the file name, for more
+// than one template, or for any other option. A tilde elsewhere in a
+// directory is part of a name (C:/Users/RUNNER~1).
 func assignMktemp(inner, cmd string) (v assignValue, ok bool) {
 	fields := strings.Fields(inner)
 	if len(fields) == 0 || fields[0] != "mktemp" || strings.ContainsAny(inner, "\n") {
@@ -545,6 +564,13 @@ func assignMktemp(inner, cmd string) (v assignValue, ok bool) {
 	for _, f := range fields {
 		for k := 0; k < len(f); k++ {
 			if strings.IndexByte(assignMktempChars, f[k]) < 0 {
+				return v, false
+			}
+			// A tilde inside a word is plain text (C:/Users/RUNNER~1). After
+			// = or : zsh's MAGIC_EQUAL_SUBST expands it (--tmpdir=~/x,
+			// --tmpdir=/a:~/b). A tilde that starts a word is read below as
+			// the home directory; one right after -p is refused there.
+			if f[k] == '~' && k > 0 && (f[k-1] == '=' || f[k-1] == ':') {
 				return v, false
 			}
 		}
@@ -566,9 +592,6 @@ func assignMktemp(inner, cmd string) (v assignValue, ok bool) {
 			dirSet = true
 		case strings.HasPrefix(a, "--tmpdir="):
 			dirSet, dir = true, strings.TrimPrefix(a, "--tmpdir=")
-			if strings.Contains(dir, "~") {
-				return v, false // tilde after "=": bash expands it, zsh does not
-			}
 		case strings.HasPrefix(a, "--") || a == "-":
 			return v, false
 		case strings.HasPrefix(a, "-"):
@@ -581,6 +604,12 @@ func assignMktemp(inner, cmd string) (v assignValue, ok bool) {
 					dirSet = true
 					if p+1 < len(a) {
 						dir = a[p+1:]
+						if strings.HasPrefix(dir, "~") {
+							// -p~/x: no shell expands a tilde inside a
+							// word, so mktemp gets ~/x, a directory
+							// named ~ in the working directory.
+							return v, false
+						}
 					} else if k+1 < len(args) {
 						k++
 						dir = args[k]
@@ -603,23 +632,40 @@ func assignMktemp(inner, cmd string) (v assignValue, ok bool) {
 	if len(templates) == 1 {
 		name = templates[0]
 	}
+	fromEnv := false // TMPDIR is text the shell does not expand
 	switch {
 	case tflag || dirSet || len(templates) == 0:
 		if strings.Contains(name, "/") {
 			return v, false
 		}
 		if dir == "" {
-			// GNU and BSD read TMPDIR here. A text that names it can
+			// GNU and FreeBSD read TMPDIR here. A text that names it can
 			// assign it.
 			if strings.Contains(cmd, "TMPDIR") {
 				return v, false
 			}
+			env, set := os.LookupEnv("TMPDIR")
+			// The mktemp of macOS takes the per-user directory
+			// _CS_DARWIN_USER_TEMP_DIR (/var/folders/xx/yyyy/T/) and reads
+			// TMPDIR only when that is not available. GNU mktemp, which
+			// can come first in PATH, reads TMPDIR. The two agree when
+			// TMPDIR is that directory, as launchd sets it.
+			if assignDarwinMktemp && (!set || !assignDarwinUserTemp.MatchString(env)) {
+				return v, false
+			}
 			dir = "/tmp"
-			if env, set := os.LookupEnv("TMPDIR"); set {
-				dir = env
+			switch {
+			case set:
+				dir, fromEnv = env, true
 				if netWindows {
 					dir = filepath.ToSlash(env)
 				}
+			case netWindows:
+				// Git Bash and MSYS2 mount /tmp on the temp directory of
+				// the user (usertemp), the one os.TempDir reads. The
+				// mount is fixed when the first shell starts: a command
+				// that sets TEMP or TMP does not move it.
+				dir, fromEnv = filepath.ToSlash(assignUserTemp()), true
 			}
 		}
 	default:
@@ -632,7 +678,7 @@ func assignMktemp(inner, cmd string) (v assignValue, ok bool) {
 			dir = "/"
 		}
 	}
-	if dir == "~" || strings.HasPrefix(dir, "~/") {
+	if !fromEnv && (dir == "~" || strings.HasPrefix(dir, "~/")) {
 		home, err := shellHomeDir()
 		if err != nil || home == "" {
 			return v, false
@@ -643,7 +689,10 @@ func assignMktemp(inner, cmd string) (v assignValue, ok bool) {
 	if name == "" || name == "." || name == ".." || strings.Contains(name, "~") {
 		return v, false
 	}
-	if !assignAbsolute(dir) || strings.Trim(dir, assignLiteralChars) != "" {
+	// A tilde left in the directory is part of a name: one that started a
+	// word was read as the home directory above or made the path relative
+	// (~user/x), which assignAbsolute refuses.
+	if !assignAbsolute(dir) || strings.Trim(dir, assignLiteralChars+"~") != "" {
 		return v, false
 	}
 	vol := ""

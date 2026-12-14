@@ -217,6 +217,23 @@ Two writes name their target only indirectly, and the floor reads both:
   separate parts, as in `os.path.join(home, ".claude", "hooks")`, or builds over
   several lines, is not read; the policy decides that command.
 
+A shell command that another program starts is read like the command itself:
+the text after `bash -c`, `su -c`, `cmd /c`, `wsl` or a git alias, the
+command of `find -exec` or `parallel`, the literal command that `perl -e`
+code runs with `system` or backticks or that `node -e` code runs with
+`execSync`, and the text a shell reads on standard input. A write there
+through a name the check cannot read, as in
+`su -c 'd=$(cat f); echo x > "$d"'` or `cmd /c copy a %X%`, is denied. cmd
+runs the text after the first `/c`, `/k` or `/r` anywhere on its command line,
+and reads its standard input as cmd lines after `/k` or when there is no such
+switch; the
+check reads both as cmd does, with the Git Bash path conversion that turns a
+lone `/c` into `C:/`. A shell command inside program
+code the check does not parse, such as `os.system("…")` in `python -c`,
+`system("…")` in `awk` or a `make --eval` recipe, counts only by the protected
+paths written in it; a write there through a name the check cannot read is not
+denied, and the policy decides that command.
+
 ## Read mediation
 
 An agent CLI's "path is outside allowed working directories" prompt is a

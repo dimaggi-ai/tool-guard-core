@@ -317,6 +317,208 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   was denied because the check could not read `$D/build`. A tilde in the
   value is now read as plain text unless it is at the start of the value or
   after a colon, where bash and zsh can expand it.
+- The same tilde left the path of `$(mktemp)` unread when its directory
+  held one: `TMPDIR=C:/Users/RUNNER~1/AppData/Local/Temp`,
+  `mktemp -p C:/Users/RUNNER~1/x` or `mktemp --tmpdir=C:/Users/RUNNER~1/x`.
+  Every later use of the variable, such as `rm -f "$tmp"`, was denied. A
+  tilde inside a directory name is now read as plain text. A tilde after
+  `=` or `:` is still not read, because zsh expands it there when
+  `MAGIC_EQUAL_SUBST` is set. A tilde at the start of `TMPDIR` is no longer
+  read as the home directory, because the shell does not expand it there.
+  `mktemp -p~/x` was read as `x` in the home directory. The shell passes
+  `~/x` unchanged, so mktemp uses a directory named `~` in the working
+  directory. Such a value is now not read.
+- When no directory was given (`mktemp`, `mktemp -d`, `mktemp -t x`), the
+  check read the path of `$(mktemp)` as being in `TMPDIR`, or in `/tmp` when
+  `TMPDIR` was not set. On macOS, `/usr/bin/mktemp` uses the per-user
+  directory `/var/folders/…/T/` instead and does not read `TMPDIR`. Such a
+  path is now read only when `TMPDIR` is that directory, as launchd sets
+  it. Otherwise the path is not read, and a later use such as
+  `rm -f "$tmp"` is denied. On Windows, Git Bash mounts `/tmp` on the
+  user's temp directory (`%TMP%` or `%TEMP%`). With `TMPDIR` not set, the
+  check now reads that directory.
+- A command that another program starts lost the protected-path check of
+  a write through a name the check could not read. The check read the
+  text that a shell runs only when the command itself was a shell it
+  knew (`bash -c`, `/bin/bash -c`), so `su -c 'd=$(cat f); echo x > "$d"'` was
+  allowed while the same text after `bash -c` was denied. It now reads
+  each text that a command starts as a command of its own, with all the
+  rules of the check: `su -c`, `script -c`, `watch`, `csh -c` and
+  `tcsh -c` (also with other flags in the same word, as in `tcsh -cf`),
+  `flock -c`, `entr -s`, `coreutils`, `find -exec`, `-execdir`, `-ok` and
+  `-okdir`, `parallel`, a shell named with `.exe` in any letter case
+  (`Bash.EXE`, `C:/Program Files/Git/bin/bash.exe`), `cmd /c`, `/k` and
+  `/r`, `start`, `wsl`, `winpty`, `mintty`, `pwsh -Command`, git aliases,
+  and the inline code of `perl -e` and `node -e`. A command that reads
+  its commands from standard input (`wsl`, `wsl --`, `wsl --debug-shell`,
+  `sudo -s`, `sudo -i`, `pwsh` with no command or file, `pwsh -`, or
+  `pwsh -Command -`) is checked as a shell that reads standard input.
+  `cmd` with no `/c`, or with `/k`, reads its standard input as cmd lines,
+  and the check reads that input so. In the text after `cmd /c`, a `%NAME%`
+  or `!NAME!` variable and the characters a shell reads differently from
+  cmd (quotes, `#`, `` ` ``, `$`, `^`, `%`, `!`) are read as unknown text,
+  and `copy`, `move`, `del`, `xcopy`, `robocopy` and the other cmd
+  commands that write the files they name are checked as `cp`, `mv` and
+  `rm` are. An argument or option of `wsl` or `mintty` that the check does
+  not know denies the command. The file that `wsl --export` writes, the
+  directory that `wsl --import` makes, and the log file of `mintty -l`,
+  `--log`, `--trace` or `-o Log=` are checked as files written.
+  `coreutils --coreutils-prog=NAME` is checked as `NAME`, and
+  `start /dDIR` with a slash in `DIR` is read both ways: as the directory
+  and as the command.
+  Program code the check does not parse (a Makefile, Python or awk) keeps
+  the limit described in docs/protect.md.
+- cmd.exe starts a command in more places than the check read: after a
+  redirection (`2>nul del F`), after `@` and `, ; =` at the start of a
+  command, after `if`, `for … do`, `call` and `else`, in the text of
+  `for /f` in single quotes or backquotes, and on each line of its
+  standard input. The check now reads each of them. It also reads what
+  reaches the standard input of cmd through a heredoc, a here-string,
+  process substitution, the escapes of `printf` and `echo -e`, and a
+  shell that starts cmd or another shell (`… | bash -c cmd`,
+  `… | bash -c bash`). A redirection file ends at `, ; =` for cmd.
+  `^%` and `^!` are read as unknown text. A double-quoted program name
+  with a blank in it is read as cmd's rules for quotes after `/c` allow.
+  A `(` or `)` inside a command, as in `$(…)` or `echo a(b)`, is now read
+  as text; before, the check read it as the start or end of a block and
+  could miss a write in a `bash -c` text that cmd starts. cmd
+  ends the name of its own commands at `. \ : + [ ] (` and runs them:
+  `del.\F` deletes `.\F`. The check now reads such a name the same way;
+  a program name such as `git.exe` is still read whole.
+  The check now also reads these cmd forms. Each was run on Windows 11,
+  except the `start` title and `/machine` forms, which follow the syntax
+  that `start /?` documents:
+  - The lines that `echo` and `printf` write to cmd
+    (`echo del F | cmd`).
+  - All lines of cmd's standard input as one session (`cd` on one line,
+    `del` on the next).
+  - A variable that is not set, which `cmd /c` leaves as written, so the
+    operators in its name act (`echo %&del F&%`).
+  - A `(` glued to a word in an `if` condition (`if exist a(b) del F`),
+    which is plain text.
+  - A quoted path that Git Bash writes for a later word, which moves the
+    quote that cmd removes after `/c`.
+  - A variable with a double quote in a quoted redirection file.
+  - The sides of a pipe, which a second cmd reads after one level of `^`
+    is removed (`echo a | echo b ^& del F`).
+  - A `^` at a line end, which makes the first character of the next line
+    plain.
+  - The switches and title of `start`, which cmd reads as part of its line
+    (`start /d "x|del F" prog`), a path word as the title, and the
+    `/machine` switch.
+- The Windows programs that change the access list, owner or attributes
+  of a file (`icacls`, `cacls`, `attrib`, `takeown`), its compression or
+  encryption (`compact`, `cipher`), or its data (`fsutil`) are now checked
+  as programs that change the files they name:
+  `icacls %USERPROFILE%\x /grant Everyone:F` and `attrib +r "$(cat f)"/x`
+  are denied. Before, they were allowed. As for `chmod`, a directory above
+  a protected path is also denied for `icacls`, `cacls`, `attrib` and
+  `takeown` (`icacls ~ //grant Everyone:F`). A form
+  that only shows the file (`icacls F`, `attrib F`) is not a write, unless
+  a word the check cannot read could hold a switch: cmd splits `%X%`
+  after it expands it, and on Windows 11 `attrib %X%` with `X=+r F` made
+  `F` read-only. Whether such a command writes is read from its words as
+  written: a relative path that the check also reads under a directory
+  that another word names, such as `build` under `/c`, is not a switch
+  (`icacls build /t /c` only shows the access lists).
+- On Windows the check also reads a command with each backslash as a
+  slash, as a native shell reads a path. That reading also turned the
+  `\;` that ends `find -exec rm {} \;` into a slash, so
+  `find C:\Users\NAME\.claude -exec rm {} \;` was allowed. The check now
+  also reads the text with a backslash before `; & | < > ( )` kept, and
+  the command is denied.
+- cmd reads the words of its own commands (`del`, `copy`) at blanks and
+  `, ; =`, with a backslash as part of a path; a program such as
+  `bash.exe` gets the text and splits it itself. The check read every
+  command both ways, so `cmd /c bash -c 'echo "$HOME"'` was read as
+  `echo /$HOME/`, a network path, and denied. It now reads a command the
+  first way only when its name can be a command of cmd. A program gets
+  the text from its name on. cmd also ends a program name at `, ; = / (`
+  and gives the program the rest as its arguments: on Windows 11,
+  `argv, a b` gave `argv` the words `,`, `a` and `b`. The check reads
+  that form too, so `cmd /c 'rm; -rf %USERPROFILE%'` and
+  `cmd /c 'call,bash -c "cd; rm .claude/settings.json"'` are denied. In the
+  condition of an `if`, the check does not read a word with a variable as
+  a command, and now treats a program name with a variable the same way,
+  so `cmd /c 'if "%1"=="" echo usage'` is allowed. The check found the
+  command of an `if` only after words split at blanks, and it took an `==`
+  inside quotes as the test. On Windows 11, cmd splits the words of an
+  `if` at blanks, `,`, `;` and `=`, passes over an `==` before a word, and
+  gives an operand glued to the `==` of `A==B` all text up to the next
+  blank, `,` or `;`. It also runs the command after a lone `@` and opens
+  a block at `@(`. So in `if,1==1 %X% F`, `if exist .==%X% F`,
+  `if not 1==1==x %X% F` and `for %i in (1) do @ del F`, cmd runs `%X%`
+  or `del`. A `(` in the condition of an `if` is text to cmd, not the
+  start of a block: `if not (a)==rem %X% F` runs `%X%`. The check read
+  that `(` as a block and missed the command. The check now denies these
+  forms when F is a protected path. A program name in double
+  quotes is cut at `,` the same way: `"rm", -f F` runs `rm`. cmd also ends
+  a word at other space characters, such as a form feed or U+00A0: on
+  Windows 11, `del` followed by a form feed and F deleted F. The check now
+  also reads a cmd line with each of these characters written as a blank.
+  When the check
+  reads a cmd command in more than one way, each reading is now checked
+  on its own; before, the readings were checked as if they ran one after
+  another, so a directory change in one moved the paths of the next.
+- A review of the cmd and wsl readers found more forms that ran a command
+  the check did not read. They are now denied. The forms marked
+  (Windows 11) were run there with Git Bash:
+  - The lines that `cmd /c "echo …"` writes to a second cmd, through a
+    pipe (Windows 11), `<(…)` or a heredoc (Windows 11), also with
+    `echo.` and `echo:` (Windows 11). This includes the output of a group
+    with a pipe after it (`( … ) | cmd`, `{ …; } | cmd`, `if … fi | cmd`)
+    and a write to `>(cmd)`.
+  - `echo` and `printf` after `builtin`, `command` or `env`.
+  - The `\u` and `\U` escapes of `printf`, and its precision, width, `%c`
+    and number conversions, as bash writes them (Windows 11).
+  - The command of an `if` with `EQU` and the other comparison words,
+    blanks around `==`, `not`, `defined` or `exist` (Windows 11).
+  - A variable that holds a double quote (`echo %Q% " & del F`,
+    Windows 11).
+  - A value that `set` gives a name on one input line, used on a later
+    line (`set "X=& del F"`, then `echo %X%`; Windows 11).
+  - `, ; =` after `>` (`echo hi >, F`; Windows 11).
+  - More than one level of `^` in nested pipes (Windows 11).
+  - A program path with a blank, quoted or not
+    (`C:\Program Files\Git\bin\bash.exe -c …`): cmd also runs the longer
+    name when the shorter one is no file (Windows 11). A quoted program
+    path with a blank and no arguments reads standard input (Windows 11).
+  - `wsl --cd DIR` and `wsl ~` run the command in `DIR` or in the home
+    folder, and `/mnt//c/` and `/mnt/./c/` name drive C: in a
+    distribution. WSL is not installed on the test machine; these follow
+    the options that `wsl --help` documents.
+- After a directory change the check cannot resolve (`cd "$D"`), a
+  relative path with a part that is the name of a protected directory
+  followed by more parts, such as `.claude/hooks/x.sh` when `~/.claude` is
+  protected, was allowed unless its last part was a name already in that
+  directory. It is now denied. The same holds for a path after a value the
+  check cannot read, such as `%USERPROFILE%\.claude\x` in a cmd line.
+- On Windows, Git Bash gives a program a word such as `//c` or `//wait`
+  as `/c` or `/wait`. The check read such a word as a network path, or
+  `/c` as drive `C:`. It now reads it as Git Bash passes it.
+- cmd.exe runs the text after the first `/c`, `/k` or `/r` on its command
+  line, also when the switch is inside quotes or glued to other text, as
+  in `cmd x/c del …`, and it ignores the words before the switch. The
+  check read a switch only as a word of its own. It now finds the switch
+  as cmd does, and the words before it no longer deny the command
+  (`cmd serve --root /srv/www`). Git Bash changes a word that starts like a
+  path before cmd starts: `/c` alone becomes `C:/`, so that cmd reads its
+  standard input, and `/tmp/x` becomes a path in the user's temp
+  directory, which can hold a switch. The check reads both forms of such
+  a word. An expansion such as `$X` can also hold a switch: one before
+  the switch, or anywhere after a lone `/c`, denies the command. `//c` is
+  the form that Git Bash passes as `/c`.
+- `split` and `csplit` write pieces named by a prefix and a suffix:
+  `split -l 1 big.txt ~/.bash` writes `~/.bashaa`, `~/.bashab` and so on,
+  and can write `~/.bashrc`. The check read the prefix only as the path
+  written. It now denies a prefix that a protected path in the same
+  directory starts with, an empty prefix in a directory with such a path,
+  a prefix or suffix it cannot read (also an unquoted `$P` that the shell
+  may split into several words), a suffix with `*`, `?`, `[` or `\`, which
+  the check reads as any text, and an existing name of that form that is
+  a symbolic link. In a `split --filter` text, `$FILE` is read as the
+  prefix followed by a suffix; when the text sets `FILE` itself,
+  `$FILE` is read as a name the check cannot read.
 - The protected-path checks asked the file system about the same paths many
   times in one decision when `tg hook` was not the caller, for example in
   `tg-proxy`: one check of `cd .. && grep -r PRIVATE .` made 76,121 lookups

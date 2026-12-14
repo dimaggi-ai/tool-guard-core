@@ -139,7 +139,7 @@ func shellReversibilityWhyDocs(cmd string, depth int, split bool) (Reversibility
 		// classified by the commands of the body instead of by its name.
 		prog := stripCommandPrefix(commandWords(seg))
 		runsBody := len(mine) > 0 && len(prog) > 0 && !prog[0].unresolved &&
-			shellInterpreters[filepath.Base(prog[0].value)] && shellReadsStdin(prog[0].value, prog[1:])
+			isShellInterpreter(filepath.Base(prog[0].value)) && shellReadsStdin(prog[0].value, prog[1:])
 		for _, a := range prog[min(1, len(prog)):] {
 			if !hereDocShellArg.MatchString(a.raw) {
 				runsBody = false
@@ -240,7 +240,7 @@ func shellReversibilityWhyDocs(cmd string, depth int, split bool) (Reversibility
 // other command.
 func shellDashCReversibility(words []shellToken, depth int) (ReversibilityClass, string, bool) {
 	if len(words) < 2 || words[0].unresolved || words[0].raw != words[0].value ||
-		!shellInterpreters[filepath.Base(words[0].value)] {
+		!isShellInterpreter(filepath.Base(words[0].value)) {
 		return "", "", false
 	}
 	c := parseShellCall(words[0].value, words[1:])

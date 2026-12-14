@@ -1,7 +1,7 @@
 package engine
 
 import (
-	"path/filepath"
+	stdpath "path"
 	"slices"
 	"strings"
 )
@@ -44,6 +44,9 @@ type wrapperSpec struct {
 	longSelf bool
 	// dash: a lone "-" is an option (env -).
 	dash bool
+	// flagText: text options that are a letter of a cluster, whose text
+	// is the next word (tcsh -cf TEXT, -fc TEXT).
+	flagText []string
 	// operands is the number of words before the command (chroot DIR,
 	// taskset MASK, flock FILE); optsAfter: options may follow them
 	// (setarch ARCH -R CMD).
@@ -183,17 +186,18 @@ var wrapperSpecs = map[string]wrapperSpec{
 		long: longs("user:1 group:1 other-user:1 prompt:1 close-from:1 host:1 role:1 type:1 command-timeout:1 chdir:1 chroot:1 " +
 			"preserve-env login shell non-interactive background edit askpass stdin bell reset-timestamp remove-timestamp " +
 			"list validate set-home preserve-groups version help")},
-	"doas":    {flags: "Lns", vals: "uC", shellOpts: []string{"-s"}},
-	"nice":    {vals: "n", numbers: true, long: longs("adjustment:1")},
-	"ionice":  {flags: "tq", vals: "cnpPu", long: longs("class:1 classdata:1 pid:1 pgid:1 uid:1 ignore")},
-	"nohup":   {},
-	"setsid":  {flags: "cfw", long: longs("ctty fork wait")},
-	"stdbuf":  {vals: "ioe", long: longs("input:1 output:1 error:1")},
-	"timeout": {flags: "v", vals: "sk", operands: 1, long: longs("signal:1 kill-after:1 preserve-status foreground verbose")},
-	"chroot":  {operands: 1, shell: true, long: longs("userspec:1 groups:1 skip-chdir")},
-	"command": {flags: "pvV", stopOpts: []string{"-v", "-V"}},
-	"exec":    {flags: "cl", vals: "a"},
-	"builtin": {},
+	"doas":      {flags: "Lns", vals: "uC", shellOpts: []string{"-s"}},
+	"nice":      {vals: "n", numbers: true, long: longs("adjustment:1")},
+	"ionice":    {flags: "tq", vals: "cnpPu", long: longs("class:1 classdata:1 pid:1 pgid:1 uid:1 ignore")},
+	"nohup":     {},
+	"coreutils": {},
+	"setsid":    {flags: "cfw", long: longs("ctty fork wait")},
+	"stdbuf":    {vals: "ioe", long: longs("input:1 output:1 error:1")},
+	"timeout":   {flags: "v", vals: "sk", operands: 1, long: longs("signal:1 kill-after:1 preserve-status foreground verbose")},
+	"chroot":    {operands: 1, shell: true, long: longs("userspec:1 groups:1 skip-chdir")},
+	"command":   {flags: "pvV", stopOpts: []string{"-v", "-V"}},
+	"exec":      {flags: "cl", vals: "a"},
+	"builtin":   {},
 	"xargs": {flags: "0prtx", vals: "InPsLdEaJR", optVals: "ile",
 		long: longs("arg-file:1 delimiter:1 max-args:1 max-procs:1 max-chars:1 process-slot-var:1 " +
 			"null no-run-if-empty interactive verbose exit open-tty show-limits replace max-lines eof")},
@@ -514,6 +518,21 @@ var wrapperSpecs = map[string]wrapperSpec{
 	// pwsh -Command TEXT, -EncodedCommand B64; powershell TEXT.
 	"pwsh":       {noCmd: true, whole: true, rest: pwshRest},
 	"powershell": {noCmd: true, whole: true, rest: powershellRest},
+	// The Windows programs that start a command (shell_wrapper_wincmd.go):
+	// cmd /c TEXT, start [/wait] CMD…, wsl [-e] CMD…, mintty [-e] CMD…
+	// winpty [-Xplain] CMD… runs CMD as given. cmd and wsl with no command
+	// start a shell that reads standard input (echo TEXT | wsl): their
+	// readers return a wrapperText with stdin set.
+	"cmd":    {noCmd: true, whole: true, rest: cmdRest},
+	"start":  {noCmd: true, whole: true, rest: startRest},
+	"wsl":    {noCmd: true, whole: true, rest: wslRest},
+	"mintty": {noCmd: true, whole: true, rest: minttyRest},
+	"winpty": {flags: "h", optVals: "X", long: longs("mouse showkey version help"),
+		stopOpts: []string{"--showkey", "--version", "-h", "--help"}},
+	// tcsh -c TEXT, csh -c TEXT; with no text and no script, the commands
+	// come from standard input.
+	"tcsh": {noCmd: true, shell: true, flags: "bdefFilmnqstvVxX", optVals: "D", text: []string{"-c"}, flagText: []string{"-c"}},
+	"csh":  {noCmd: true, shell: true, flags: "bdefFilmnqstvVxX", optVals: "D", text: []string{"-c"}, flagText: []string{"-c"}},
 }
 
 // awkSpec is the grammar of awk, gawk, mawk and nawk: options end at the
@@ -588,6 +607,9 @@ type wrapperText struct {
 	// input: the program the text names reads the files the command
 	// reads (wrapperSpec.input).
 	input bool
+	// stdin: no text; the program reads commands from standard input
+	// (cmd with no /c, cmd /k after its text, pwsh -Command -).
+	stdin bool
 }
 
 // envOptSpec returns the option grammar of prog, for the options a
@@ -638,6 +660,8 @@ func readWrapper(spec wrapperSpec, argv []string) (r wrapperRead, ok bool) {
 		j++
 	}
 	if spec.whole {
+		// The reader marks a shell that reads standard input itself
+		// (wrapperText.stdin: cmd with no /c, wsl with no command).
 		r.texts = spec.rest(argv, j)
 		r.n = len(argv)
 		return r, true
@@ -811,6 +835,15 @@ func readWrapperOpt(spec wrapperSpec, argv []string, j int, r *wrapperRead, st *
 		c := a[k]
 		opt := "-" + string(c)
 		cmd = mark(opt) || cmd
+		if slices.Contains(spec.flagText, opt) {
+			for _, f := range []byte(a[k+1:]) {
+				if strings.IndexByte(spec.flags, f) < 0 {
+					r.unsure = true
+				}
+			}
+			n, _ := value(opt, 0, false)
+			return n, cmd
+		}
 		if n, ok := value(opt, k+1, k+1 < len(a)); ok {
 			return n, cmd
 		}
@@ -933,6 +966,10 @@ var wrapperValueOpts = func() map[string]map[string]bool {
 func wrapperCallRuns(prog string, r wrapperRead, words []shellToken) []shellRun {
 	var runs []shellRun
 	for _, t := range r.texts {
+		if t.stdin {
+			runs = append(runs, shellRun{stdin: true, what: strings.TrimSpace(prog + " " + t.opt), fresh: true})
+			continue
+		}
 		w := words[t.i]
 		what := prog + " -c"
 		if t.split {
@@ -949,12 +986,15 @@ func wrapperCallRuns(prog string, r wrapperRead, words []shellToken) []shellRun 
 			if t.off <= len(text) {
 				text = text[t.off:]
 			}
-			tr = []shellRun{{text: text, unread: w.unresolved, what: what, fresh: true, src: []shellToken{w}}}
+			tr = []shellRun{{text: text, marked: markedFrom(wordMarked(w), t.off), unread: w.unresolved, what: what, fresh: true, src: []shellToken{w}}}
 		}
 		if t.input {
 			for k := range tr {
 				tr[k].reads = words[1:]
 			}
+		}
+		if t.opt == "--filter" && (prog == "split" || prog == "gsplit") {
+			tr = splitFilterRuns(prog, tr, words)
 		}
 		runs = append(runs, tr...)
 	}
@@ -1002,7 +1042,7 @@ func wrapperTextRuns(t wrapperText, words []shellToken, what string) []shellRun 
 	var runs []shellRun
 	for _, text := range texts {
 		mark := string(rune(shellUnresolvedMark))
-		runs = append(runs, shellRun{text: strings.ReplaceAll(text, mark, ""), unread: strings.Contains(text, mark),
+		runs = append(runs, shellRun{text: strings.ReplaceAll(text, mark, ""), marked: text, unread: strings.Contains(text, mark),
 			what: what, fresh: true, src: src})
 	}
 	if !ok {
@@ -1025,13 +1065,39 @@ func markedFrom(m string, off int) string {
 	return m
 }
 
+// wrapperSpecOf returns the grammar of the wrapper that word names, and
+// the wrapperSpecs key it found. The base name is tried as written first,
+// so a name in upper case that is its own program (R, Rscript) is found;
+// then without .exe; then as programName reads it (cmd.EXE and SU on
+// Windows and macOS, whose file names ignore case).
+func wrapperSpecOf(word string) (wrapperSpec, string, bool) {
+	base := stdpath.Base(strings.ReplaceAll(word, `\`, "/"))
+	if spec, ok := wrapperSpecs[base]; ok {
+		return spec, base, true
+	}
+	if n := len(base) - len(".exe"); n > 0 && strings.EqualFold(base[n:], ".exe") {
+		if spec, ok := wrapperSpecs[base[:n]]; ok {
+			return spec, base[:n], true
+		}
+	}
+	prog := programName(word)
+	spec, ok := wrapperSpecs[prog]
+	return spec, prog, ok
+}
+
+// isNoCmdWrapper reports whether word names a wrapper that takes no
+// trailing command (su, script, cmd).
+func isNoCmdWrapper(word string) bool {
+	spec, _, ok := wrapperSpecOf(word)
+	return ok && spec.noCmd
+}
+
 // noCmdWrapperRuns returns what a wrapper that takes no trailing command
 // runs (su -c TEXT, script with no -c), when words start with one. The
 // readers do not peel it (unwrapShellWrappers), so commandRuns reads it as
 // the command.
 func noCmdWrapperRuns(words []shellToken) ([]shellRun, bool) {
-	prog := filepath.Base(words[0].value)
-	spec, ok := wrapperSpecs[prog]
+	spec, prog, ok := wrapperSpecOf(words[0].value)
 	if !ok || !spec.noCmd {
 		return nil, false
 	}
@@ -1054,8 +1120,7 @@ func wrapperRuns(words []shellToken) (runs []shellRun, unsure bool) {
 		if len(words) == 0 || words[0].unresolved {
 			return runs, unsure
 		}
-		prog := filepath.Base(zshCommandName(words[0].value))
-		spec, ok := wrapperSpecs[prog]
+		spec, prog, ok := wrapperSpecOf(zshCommandName(words[0].value))
 		if cut := commandRunnerCut(wordValues(words)); cut > 0 {
 			// parallel CMD ::: ARGS: the texts it runs, then the command.
 			if r, read := readWrapper(spec, wordValues(words)); ok && spec.noCmd && read {

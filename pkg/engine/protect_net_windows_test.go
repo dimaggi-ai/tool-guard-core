@@ -51,6 +51,19 @@ func TestNetWindowsPathForms(t *testing.T) {
 		// A glob gives only names a directory has, and no Windows name
 		// holds a colon: * is no drive-relative path C:name.
 		{`chmod 644 *.txt`, false},
+		// Two slashes and a name with no share name no file: the switch
+		// Git Bash gives a Windows program. A server and a share is UNC.
+		{`cmd //c "echo x > out.txt"`, false},
+		{`taskkill //F //IM x.exe`, false},
+		{`cp a //server/share`, true},
+		{`cp a //server/share/x`, true},
+		{`cp a //serv*/x`, true},
+		{`cd //server/share && rm -rf x`, true},
+		// Windows reads \; as \ and ;: find with no ; runs nothing, and
+		// \ is no operand of rm. (find . -exec rm runs in h, which holds
+		// the protected file.)
+		{`find out -type f -exec rm {} \;`, false},
+		{`find . -type f -exec rm {} \;`, true},
 		{`find . -name '*.go' | xargs grep foo`, false},
 	}
 	// The short 8.3 names, when the volume makes them.

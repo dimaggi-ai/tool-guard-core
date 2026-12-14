@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"path/filepath"
 	"strings"
 )
 
@@ -48,7 +47,7 @@ func promptRuns(words []shellToken) []shellRun {
 		if len(words) == 0 || words[0].unresolved {
 			return runs
 		}
-		prog := filepath.Base(zshCommandName(words[0].value))
+		prog := programName(zshCommandName(words[0].value))
 		if flowDeclarations[prog] {
 			for _, w := range words[1:] {
 				if isAssignmentWord(w) {
@@ -57,7 +56,7 @@ func promptRuns(words []shellToken) []shellRun {
 			}
 			return runs
 		}
-		spec, ok := wrapperSpecs[prog]
+		spec, _, ok := wrapperSpecOf(zshCommandName(words[0].value))
 		if !ok {
 			if cut := commandRunnerCut(wordValues(words)); cut > 0 {
 				words = words[cut:]

@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"path/filepath"
 	"strings"
 )
 
@@ -68,7 +67,7 @@ var knownShellLongOptions = map[string]bool{
 // after the program name. fish has an option list of its own; every other
 // shell in shellInterpreters is read as a POSIX shell.
 func parseShellCall(prog string, args []shellToken) shellCall {
-	if filepath.Base(prog) == "fish" {
+	if programName(prog) == "fish" {
 		return fishCallAsPOSIX(parseFishCall(args))
 	}
 	return parsePOSIXShellCall(args)

@@ -8,6 +8,7 @@ import (
 	stdpath "path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -700,7 +701,7 @@ func canonicalCandidatesLexical(p string) []string {
 		out = append(out, resolved)
 	}
 	if posixAbs && netWindows {
-		out = append(out, windowsRootedForms(abs)...)
+		out = append(out, windowsRootedForms(abs, !gitBashSwitchWord(p))...)
 	}
 	return out
 }
@@ -708,13 +709,15 @@ func canonicalCandidatesLexical(p string) []string {
 // windowsRootedForms returns the Windows paths a path that starts with a
 // slash names, the way the net reads it (netRootStarts): /Users/x is under
 // the root of the current drive, so it is read under each drive, and the
-// Git bash form /c/Users/x is C:/Users/x. abs is clean.
-func windowsRootedForms(abs string) []string {
+// Git bash form /c/Users/x is C:/Users/x. abs is clean. msys is false for
+// a word that Git Bash gives a program as a switch (gitBashSwitchWord:
+// //c), which has no Git bash form.
+func windowsRootedForms(abs string, msys bool) []string {
 	var out []string
 	for _, d := range netDriveNames() {
 		out = append(out, filepath.Clean(d+abs))
 	}
-	if len(abs) >= 2 && isDriveLetter(abs[1]) && (len(abs) == 2 || abs[2] == '/') {
+	if msys && len(abs) >= 2 && isDriveLetter(abs[1]) && (len(abs) == 2 || abs[2] == '/') {
 		msys := filepath.Clean(strings.ToUpper(abs[1:2]) + ":/" + abs[2:])
 		out = append(out, msys)
 		if resolved := resolveSymlinksBestEffort(msys); resolved != "" && resolved != msys {
@@ -1051,7 +1054,7 @@ func shellCommandRunOptionNamesProtected(cmd string, prefixes, work []string) bo
 		if len(words) < 2 || words[0].unresolved || words[0].raw != words[0].value {
 			continue
 		}
-		if !shellInterpreters[filepath.Base(words[0].value)] {
+		if !isShellInterpreter(filepath.Base(words[0].value)) {
 			continue
 		}
 		call := parseShellCall(words[0].value, words[1:])
@@ -1295,7 +1298,7 @@ func nestedTexts(cmd string) (texts []string, ok bool) {
 			continue
 		}
 		switch prog := filepath.Base(words[0].value); {
-		case shellInterpreters[prog]:
+		case isShellInterpreter(prog):
 			for _, arg := range parseShellCall(prog, words[1:]).writeCheckTexts() {
 				texts = append(texts, arg.marked)
 			}
@@ -1399,7 +1402,7 @@ func textCannotRun(cmd string) bool {
 				return false
 			}
 			switch base := filepath.Base(w.value); {
-			case shellInterpreters[base], base == "eval", base == "source", base == ".":
+			case isShellInterpreter(base), base == "eval", base == "source", base == ".":
 				return false
 			}
 		}
@@ -1703,7 +1706,7 @@ func onlyReadsOrLinks(cmd string, depth int) bool {
 			continue
 		}
 		if prog == "ln" || prog == "eval" ||
-			(shellInterpreters[prog] && len(parseShellCall(prog, words[1:]).commands) > 0) {
+			(isShellInterpreter(prog) && len(parseShellCall(prog, words[1:]).commands) > 0) {
 			continue // ln, or a text that is read below
 		}
 		if !segmentOnlyReads(seg, 0) {
@@ -1725,7 +1728,7 @@ func onlyReadsOrLinks(cmd string, depth int) bool {
 // namesShell reports whether a fragment is the name of a shell.
 func namesShell(frags []string) bool {
 	for _, f := range frags {
-		if shellInterpreters[filepath.Base(f)] {
+		if isShellInterpreter(filepath.Base(f)) {
 			return true
 		}
 	}
@@ -1831,11 +1834,21 @@ func shellTokensTouchProtected(toks []shellToken, prefixes []string, depth int, 
 	for si, seg := range splitShellSegments(toks) {
 		words := expandBraceWords(stripCommandPrefix(commandWords(seg)))
 		// A shell that reads its commands from standard input
-		// (`echo 'rm f' | bash`, `bash <<< 'rm f'`): the text it will run
-		// is elsewhere in the command, so every word is checked.
-		if base == "" && len(words) > 0 && shellInterpreters[filepath.Base(words[0].value)] && shellReadsStdin(words[0].value, words[1:]) {
-			if hit, target := stdinShellTouchesProtected(toks, prefixes, depth, bases); hit {
-				return true, target
+		// (`echo 'rm f' | bash`, `bash <<< 'rm f'`), also through a shell
+		// or cmd its text starts (`bash -c bash`, `bash -c cmd`): the text
+		// it will run is elsewhere in the command, so every word is
+		// checked.
+		if base == "" && len(words) > 0 && isShellInterpreter(filepath.Base(words[0].value)) {
+			sh, cmd := shellStdinReaders(words[0].value, words[1:], depth)
+			if sh {
+				if hit, target := stdinShellTouchesProtected(toks, prefixes, depth, bases); hit {
+					return true, target
+				}
+			}
+			if cmd {
+				if hit, target := cmdStdinTouchesProtected(toks, prefixes, depth, bases); hit {
+					return true, target
+				}
 			}
 		}
 		// tg's own subcommands that change the guard's install
@@ -1845,17 +1858,34 @@ func shellTokensTouchProtected(toks []shellToken, prefixes []string, depth int, 
 				return true, target
 			}
 		}
+		// split and csplit write names that start with a prefix, also
+		// with no operand (protect_split.go).
+		if len(words) > 0 {
+			if hit, target := splitOutputTouchesProtected(programName(words[0].value), words[1:], base, prefixes); hit {
+				return true, target
+			}
+		}
+		// The commands this one starts (su -c TEXT, cmd /c, wsl, find
+		// -exec, a git alias), each read like a command of its own
+		// (protect_launched.go). Read once, not under each base.
+		if base == "" {
+			if hit, target := launchedTextsTouchProtected(toks, seg, prefixes, depth, bases); hit {
+				return true, target
+			}
+		}
 		if len(words) < 2 {
 			continue
 		}
-		vals := wordValues(words)
-		prog := filepath.Base(words[0].value)
+		// Each rule below can only add a deny: the program is read as
+		// Windows and macOS find it, and a cmd.exe writer as its POSIX
+		// program (commandProgram: RM, rm.exe, del).
+		prog := commandProgram(words[0].value)
 		// A shell started with -c runs an argument as a command, so that
 		// argument is checked like the command itself. So is the value of a
 		// command-bearing option (fish -C, --init-command) and the command
 		// glued into such an option after the -c command, which reads as a
 		// single word (fish -c 'echo ok' -C'echo x > $X').
-		if shellInterpreters[prog] {
+		if isShellInterpreter(prog) {
 			// A file the shell writes because an option names it
 			// (fish -o FILE, --profile FILE) is read as a redirection
 			// target is: under each base, through links, with its braces.
@@ -1865,7 +1895,7 @@ func shellTokensTouchProtected(toks []shellToken, prefixes []string, depth int, 
 				}
 			}
 		}
-		if base == "" && shellInterpreters[prog] {
+		if base == "" && isShellInterpreter(prog) {
 			call := parseShellCall(prog, words[1:])
 			for _, arg := range call.writeCheckTexts() {
 				if depth >= maxShellSubstDepth {
@@ -1882,7 +1912,6 @@ func shellTokensTouchProtected(toks []shellToken, prefixes []string, depth int, 
 		// is read as a last operand "." and rebased below like the others.
 		if prog == "ln" && lnOperandCount(words[1:]) == 1 {
 			words = append(words[:len(words):len(words)], shellToken{kind: tokWord, value: ".", raw: ".", marked: "."})
-			vals = wordValues(words)
 		}
 		// The words as written: rebasing reads an option such as -delete as
 		// a path glued to an option.
@@ -1894,7 +1923,6 @@ func shellTokensTouchProtected(toks []shellToken, prefixes []string, depth int, 
 				rebased[i] = rebaseWord(words[i], base)
 			}
 			words = rebased
-			vals = wordValues(words)
 		}
 		if words[0].unresolved {
 			// The program is not known ($CMD ~/.claude). It may be one that
@@ -1944,7 +1972,20 @@ func shellTokensTouchProtected(toks []shellToken, prefixes []string, depth int, 
 				}
 			}
 		}
-		if !isMutatingProg(prog, vals) {
+		// Whether the program changes files is read from the words as
+		// written: a relative operand read under a base starts with / and
+		// would be read as a switch (icacls . /t under the base /c).
+		if !isMutatingProg(prog, wordValues(plain)) {
+			// A word the check cannot read can hold a switch that changes
+			// the file (cmd splits %X% after it expands it: attrib %X%
+			// with X=+r FILE).
+			if _, ok := winAttrShowSwitches[prog]; ok {
+				for _, w := range words[1:] {
+					if w.unresolved {
+						return true, shortRaw(w.raw)
+					}
+				}
+			}
 			continue
 		}
 		sawDashDash := false
@@ -2015,6 +2056,13 @@ func findMutationTouchesProtected(args, rebased []shellToken, base string, prefi
 			if end == i+1 {
 				continue
 			}
+			// With no ; or + after it find stops with an error and runs
+			// nothing (findExecRuns), unless a word the check cannot read
+			// is the end.
+			if end == len(vals) && !anyUnresolved(args[i+1:end]) {
+				i = end
+				continue
+			}
 			if args[i+1].unresolved {
 				mutates = true
 				break
@@ -2024,8 +2072,17 @@ func findMutationTouchesProtected(args, rebased []shellToken, base string, prefi
 				mutates = true
 				break
 			}
-			prog := filepath.Base(inner[0])
-			mutates = isMutatingProg(prog, inner) || shellInterpreters[prog]
+			// The program changes files: a writer, a shell, split or
+			// csplit, or one that starts another command (su -c, cmd /c,
+			// coreutils PROG), whose command can change the files under
+			// the roots too. A program that writes a tree has its own
+			// rule (protect_extract.go).
+			prog := commandProgram(inner[0])
+			src := args[i+1 : end]
+			runs, _ := wrapperRuns(src)
+			runs = append(runs, commandRuns(stripCommandPrefix(src))...)
+			_, splits := splitProgs[prog]
+			mutates = isMutatingProg(prog, inner) || isShellInterpreter(prog) || splits || len(runs) > 0
 			i = end
 		}
 	}
@@ -2141,7 +2198,7 @@ func stripShellGrammar(words []shellToken) []shellToken {
 			}
 			continue
 		}
-		if name := zshCommandName(first); name != first && (strings.HasPrefix(words[0].raw, "=") || name == zshFilesName(first)) {
+		if name := zshCommandName(first); name != first && (strings.HasPrefix(words[0].raw, "=") || name == zshFilesName(first) || name == coreutilsProgName(first)) {
 			w := words[0]
 			w.value, w.marked = name, name
 			words = append([]shellToken{w}, words[1:]...)
@@ -2175,12 +2232,30 @@ func zshFilesName(s string) string {
 	return s
 }
 
+// coreutilsProgName returns NAME for the word --coreutils-prog=NAME (or
+// --coreutils-prog-shebang=NAME): coreutils --coreutils-prog=rm ARGS runs
+// rm ARGS (commandRunnerCut peels coreutils). Any other word is returned
+// unchanged. A program with this name does not exist, so reading the word
+// as NAME where no coreutils is before it can only add a finding.
+func coreutilsProgName(s string) string {
+	for _, p := range []string{"--coreutils-prog=", "--coreutils-prog-shebang="} {
+		if name, ok := strings.CutPrefix(s, p); ok && name != "" {
+			return name
+		}
+	}
+	return s
+}
+
 // zshCommandName returns cmd for a word `=cmd`: zsh (EQUALS option, on by
 // default) expands it to the path of the command cmd. A zsh/files builtin
-// zf_NAME is returned as NAME (zshFilesName). Any other word is returned
-// unchanged.
+// zf_NAME is returned as NAME (zshFilesName), and so is the program of the
+// coreutils multi-call option --coreutils-prog=NAME (coreutilsProgName).
+// Any other word is returned unchanged.
 func zshCommandName(s string) string {
 	if name := zshFilesName(s); name != s {
+		return name
+	}
+	if name := coreutilsProgName(s); name != s {
 		return name
 	}
 	if len(s) < 2 || s[0] != '=' {
@@ -2193,12 +2268,38 @@ func zshCommandName(s string) string {
 	return s
 }
 
+// programName returns the name under which the shell and wrapper tables
+// know the program of a command word: its base name, also after a Windows
+// path (C:\Program Files\Git\bin\bash.exe), in lower case and without .exe.
+// Windows and macOS find a program whatever the case of its name, and
+// Windows also without .exe (bash.exe, BASH, Bash.EXE run bash). On Linux
+// the name read can be one that no program has; that adds a text to read
+// and removes none.
+func programName(word string) string {
+	return strings.TrimSuffix(strings.ToLower(stdpath.Base(strings.ReplaceAll(word, `\`, "/"))), ".exe")
+}
+
 // shellReadsStdin reports whether a shell started with these arguments reads
 // its commands from standard input: it has the -s option, or it has no -c
 // command and no script file.
 func shellReadsStdin(prog string, args []shellToken) bool {
 	c := parseShellCall(prog, args)
 	return c.stdin || !c.known
+}
+
+// shellStdinReaders reports what reads the standard input of a shell
+// started with these arguments as commands: the shell itself
+// (shellReadsStdin) or a shell its text starts with no text of its own
+// (bash -c bash), as a shell (sh), and cmd its text starts (bash -c cmd),
+// as cmd lines (cmd). depth is the depth of the shell's command.
+func shellStdinReaders(prog string, args []shellToken, depth int) (sh, cmd bool) {
+	c := parseShellCall(prog, args)
+	sh = c.stdin || !c.known
+	for _, t := range c.commands {
+		s, k := textReadsStdin(wordMarked(t), depth+1)
+		sh, cmd = sh || s, cmd || k
+	}
+	return sh, cmd
 }
 
 // stdinShellTouchesProtected is the check for a command that holds a shell
@@ -2608,6 +2709,12 @@ var shellInterpreters = map[string]bool{
 	"ash": true, "mksh": true, "rbash": true, "fish": true,
 }
 
+// isShellInterpreter reports whether the command word names one of
+// shellInterpreters (programName: bash.exe, C:\Git\bin\bash.exe).
+func isShellInterpreter(word string) bool {
+	return shellInterpreters[programName(word)]
+}
+
 // shellCommandArgTouchesProtected checks one word that a shell runs as a
 // command. The marked text of the word is tokenized again: each expansion of
 // the outer command is a mark there, so an inner word built from one stays
@@ -2683,6 +2790,7 @@ var intoDirectoryProgs = map[string]bool{"cp": true, "mv": true, "ln": true, "in
 var ancestorMutatingProgs = map[string]bool{
 	"rm": true, "mv": true, "rmdir": true, "ln": true,
 	"chmod": true, "chown": true, "chgrp": true,
+	"icacls": true, "cacls": true, "attrib": true, "takeown": true,
 }
 
 // maxPairedOperands is the longest operand list of cp, mv, ln and install in
@@ -3189,12 +3297,81 @@ var mutatingProgs = map[string]bool{
 	"rm": true, "cp": true, "mv": true, "tee": true, "truncate": true,
 	"ln": true, "install": true, "chmod": true, "chown": true, "chgrp": true,
 	"mkdir": true, "rmdir": true, "touch": true, "shred": true,
-	"unlink": true, "link": true,
+	"unlink": true, "link": true, "mklink": true,
+	// takeown makes the caller the owner. fsutil changes a file in most
+	// of its forms (fsutil file setZeroData, fsutil hardlink create).
+	"takeown": true, "fsutil": true,
+}
+
+// cmdWriterAliases are the cmd.exe commands and Windows programs that
+// create, change or delete the files they name, each with the POSIX
+// program that does the same to its operands: a text that cmd /c runs
+// (cmdTexts) writes with them as a shell text writes with cp, mv, rm and
+// mkdir, and the rules of that program apply (a directory operand, a
+// directory above a protected path). rd /s removes a tree as rm -r does.
+// mklink LINK TARGET makes its first operand, so it is not ln, which makes
+// its last: it is a program of its own in mutatingProgs.
+var cmdWriterAliases = map[string]string{
+	"copy": "cp", "xcopy": "cp", "robocopy": "cp", "replace": "cp",
+	"move": "mv", "ren": "mv", "rename": "mv",
+	"del": "rm", "erase": "rm", "rd": "rm",
+	"md": "mkdir",
+}
+
+// winAttrShowSwitches are the Windows programs that change the access
+// list, owner, attributes, compression or encryption of the files they
+// name, each with the switches it also takes when it only shows them
+// (icacls F, attrib F, cipher F). A switch is read without its value
+// (/s:DIR) and in any case. takeown and fsutil are in mutatingProgs.
+var winAttrShowSwitches = map[string][]string{
+	"icacls":  {"t", "c", "l", "q"},
+	"cacls":   {"t", "c", "l", "m"},
+	"attrib":  {"s", "d", "l"},
+	"compact": {"s", "a", "i", "q"},
+	"cipher":  {"s", "a", "h"},
+}
+
+// winAttrChanges reports whether a program of winAttrShowSwitches changes
+// the files named by args: a switch that is not in show, or an attrib +R
+// or -R word. A word that starts with / or // (the Git Bash form) is a
+// switch.
+func winAttrChanges(prog string, show []string, args []string) bool {
+	for _, a := range args {
+		if prog == "attrib" && len(a) > 1 && (a[0] == '+' || a[0] == '-') {
+			return true
+		}
+		if !strings.HasPrefix(a, "/") {
+			continue
+		}
+		name := strings.ToLower(strings.TrimPrefix(a[1:], "/"))
+		if i := strings.IndexByte(name, ':'); i >= 0 {
+			name = name[:i]
+		}
+		if !slices.Contains(show, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// commandProgram returns the program whose rules apply to a command word:
+// programName (any case, .exe, a Windows path), and for a cmd.exe writer
+// the POSIX program of cmdWriterAliases. Use it where a rule can only add a
+// deny: on Linux the name read can be one that no program has.
+func commandProgram(word string) string {
+	p := programName(word)
+	if a, ok := cmdWriterAliases[p]; ok {
+		return a
+	}
+	return p
 }
 
 func isMutatingProg(prog string, fields []string) bool {
 	if mutatingProgs[prog] {
 		return true
+	}
+	if show, ok := winAttrShowSwitches[prog]; ok {
+		return winAttrChanges(prog, show, fields[1:])
 	}
 	switch prog {
 	case "sed":

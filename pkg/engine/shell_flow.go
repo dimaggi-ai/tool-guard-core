@@ -559,6 +559,11 @@ type shellRun struct {
 	// out; unread is true when there was one.
 	text   string
 	unread bool
+	// marked is the text with shellUnresolvedMark at each expansion left
+	// out of text, for the readers that tokenize it again (the net of
+	// protect_net.go). It is empty when the reader of the text kept no
+	// marks; markedText then returns text, or reports an unread text.
+	marked string
 	// what names how the text runs, for a reason: "bash -c", "eval",
 	// "trap", "su -c", "watch".
 	what string
@@ -581,6 +586,31 @@ type shellRun struct {
 	reads []shellToken
 }
 
+// markedText returns the text of the run with shellUnresolvedMark at each
+// expansion that is not known. ok is false when the run is not a text
+// (a shell reading standard input) or holds such an expansion and its
+// reader kept no marks.
+func (r shellRun) markedText() (string, bool) {
+	switch {
+	case r.stdin:
+		return "", false
+	case r.marked != "":
+		return r.marked, true
+	case !r.unread:
+		return r.text, true
+	}
+	return "", false
+}
+
+// wordMarked returns the word with shellUnresolvedMark at each expansion
+// that is not known: its marked form, or its value when it has none.
+func wordMarked(w shellToken) string {
+	if w.marked != "" {
+		return w.marked
+	}
+	return w.value
+}
+
 // commandRuns returns the command texts a command runs. words are the
 // command after its wrappers (stripCommandPrefix, pubPeel): a shell with
 // -c or reading standard input, eval, trap, watch, compgen and complete -C
@@ -593,15 +623,22 @@ func commandRuns(words []shellToken) []shellRun {
 	if len(words) == 0 || words[0].unresolved {
 		return nil
 	}
-	prog := filepath.Base(words[0].value)
+	// prog is the name of a program on disk (programName: bash.exe is
+	// bash); name is the word as a shell builtin reads it, in which the
+	// case counts (eval, trap, r).
+	prog := programName(words[0].value)
+	name := filepath.Base(words[0].value)
 	join := func(ws []shellToken, what string, fresh bool) []shellRun {
 		run := shellRun{what: what, fresh: fresh}
 		parts := make([]string, 0, len(ws))
+		marked := make([]string, 0, len(ws))
 		for _, w := range ws {
 			run.unread = run.unread || w.unresolved
 			parts = append(parts, w.value)
+			marked = append(marked, wordMarked(w))
 		}
 		run.text = strings.Join(parts, " ")
+		run.marked = strings.Join(marked, " ")
 		run.src = ws
 		return []shellRun{run}
 	}
@@ -617,11 +654,11 @@ func commandRuns(words []shellToken) []shellRun {
 		return interpCodeRuns(fam, words)
 	}
 	switch {
-	case shellInterpreters[prog]:
+	case isShellInterpreter(prog):
 		c := parseShellCall(words[0].value, words[1:])
 		var out []shellRun
 		for _, t := range c.commands {
-			out = append(out, shellRun{text: t.value, unread: t.unresolved, what: prog + " -c", fresh: true, fish: prog == "fish"})
+			out = append(out, shellRun{text: t.value, marked: wordMarked(t), unread: t.unresolved, what: prog + " -c", fresh: true, fish: prog == "fish"})
 		}
 		switch {
 		case !c.known:
@@ -630,20 +667,20 @@ func commandRuns(words []shellToken) []shellRun {
 			out = append(out, shellRun{stdin: true, what: prog, fresh: true, fish: prog == "fish"})
 		}
 		return out
-	case prog == "eval":
+	case name == "eval":
 		return join(words[1:], "eval", false)
-	case prog == "compgen" || prog == "complete":
-		return completionRuns(prog, words[1:])
-	case prog == "bind":
+	case name == "compgen" || name == "complete":
+		return completionRuns(name, words[1:])
+	case name == "bind":
 		return bindRuns(words[1:])
-	case prog == "print":
+	case name == "print":
 		return printPromptRuns(words[1:])
-	case prog == "r":
+	case name == "r":
 		// zsh r is fc -e -: it runs a history entry again.
 		return fcRuns(append([]shellToken{plainWord("-e"), plainWord("-")}, words[1:]...))
 	case prog == "gh":
 		return ghConfigRuns(words[1:])
-	case prog == "trap":
+	case name == "trap":
 		args := words[1:]
 		if len(args) > 0 && args[0].value == "--" {
 			args = args[1:]
@@ -652,11 +689,11 @@ func commandRuns(words []shellToken) []shellRun {
 			return nil
 		}
 		return join(args[:1], "trap", false)
-	case prog == "mapfile" || prog == "readarray":
-		return mapfileRuns(prog, words[1:])
-	case prog == "fc":
+	case name == "mapfile" || name == "readarray":
+		return mapfileRuns(name, words[1:])
+	case name == "fc":
 		return fcRuns(words[1:])
-	case prog == "history":
+	case name == "history":
 		// history -s ARGS adds ARGS to the history as one entry, which fc
 		// runs again.
 		args := words[1:]

@@ -2774,7 +2774,7 @@ func (c *netCtx) walk(p *netPattern, base string, collect, strict bool) (names, 
 	if abs := p.step(init, '/', false); len(abs) > 0 {
 		stack = append(stack, netWalkState{dir: "/", set: abs})
 		if netWindows {
-			starts, unc := p.netRootStarts(abs)
+			starts, unc := p.netRootStarts(c.b, abs)
 			stack = append(stack, starts...)
 			if unc {
 				magic = true
@@ -2992,7 +2992,10 @@ func (c *netCtx) walk(p *netPattern, base string, collect, strict bool) (names, 
 
 // lastPartPossible reports whether the last part of some reading can be
 // the name of a protected path, or a name in a protected directory. A
-// match made by expansions alone is no evidence.
+// part that is the name of a protected directory and is followed by more
+// parts counts too: under cd "$X", .claude/x is inside ~/.claude when the
+// directory is the home, as "$X/.claude/x" is (freeUseReachesProtected).
+// A match made by expansions alone is no evidence.
 func (c *netCtx) lastPartPossible(p *netPattern) bool {
 	init := map[int32]bool{}
 	for _, x := range p.closureOf(p.starts) {
@@ -3012,9 +3015,13 @@ func (c *netCtx) lastPartPossible(p *netPattern) bool {
 		}
 	}
 	var names []string
+	dirs := map[string]bool{}
 	for _, t := range c.targets {
 		names = append(names, t.base)
 		names = append(names, t.names...)
+		if t.dir {
+			dirs[t.base] = true
+		}
 	}
 	for _, name := range names {
 		// A state is a position and whether a character came from text
@@ -3045,7 +3052,7 @@ func (c *netCtx) lastPartPossible(p *netPattern) bool {
 			cur = nxt
 		}
 		for s := range cur {
-			if s[1] == 1 && p.isEnd[s[0]] {
+			if s[1] == 1 && (p.isEnd[s[0]] || dirs[name] && p.next(s[0], '/', true) >= 0) {
 				return true
 			}
 		}
@@ -3697,7 +3704,7 @@ func netWriteTargets(toks []shellToken) []netWriteTarget {
 		if len(words) < 2 || words[0].unresolved {
 			continue
 		}
-		prog := filepath.Base(words[0].value)
+		prog := commandProgram(words[0].value)
 		if !isMutatingProg(prog, wordValues(words)) {
 			continue
 		}
@@ -3728,7 +3735,10 @@ func netWriteTargets(toks []shellToken) []netWriteTarget {
 // whether one of them starts with a program name the check cannot know.
 // noGlob[i] is true when texts[i] is run by a new shell that has no zsh or
 // ksh glob groups (sh -c, bash -c, the operands of bash script.sh): the
-// zsh glob rewrite of netZshGlobText does not apply to it.
+// zsh glob rewrite of netZshGlobText does not apply to it. A text that a
+// reader cannot read (program code that is not parsed, docs/protect.md)
+// adds nothing: the launchers whose words the grammar does not know give a
+// text that is a mark, which unknownProg reports.
 func netShellTexts(toks []shellToken) (texts []string, noGlob []bool, unknownProg bool) {
 	plain := false
 	addText := func(text string) {
@@ -3740,9 +3750,41 @@ func netShellTexts(toks []shellToken) (texts []string, noGlob []bool, unknownPro
 			}
 		}
 	}
-	stdinShell, stdinPlain := false, true
+	stdinShell, stdinPlain, cmdIn := false, true, false
+	// addRuns adds what the shared readers find a command runs
+	// (wrapperRuns, commandRuns: su -c TEXT, script -c TEXT, watch,
+	// cmd /c, wsl, pwsh -Command, git aliases, inline interpreter code).
+	addRuns := func(runs []shellRun) {
+		plain = false
+		for _, r := range runs {
+			if cmdStdinRun(r) {
+				cmdIn = true
+				continue
+			}
+			if r.stdin {
+				stdinShell, stdinPlain = true, false
+				continue
+			}
+			if text, ok := r.markedText(); ok {
+				addText(text)
+				// A shell or cmd that the text starts with no text of its
+				// own reads the standard input of this command
+				// (cmd //c cmd, git -c alias.x='!bash' x).
+				sh, cmd := textReadsStdin(text, 1)
+				if sh {
+					stdinShell, stdinPlain = true, false
+				}
+				cmdIn = cmdIn || cmd
+			}
+		}
+	}
 	for _, seg := range splitShellSegments(toks) {
-		words := stripCommandPrefix(commandWords(seg))
+		cw := commandWords(seg)
+		// What the wrappers before the command run (sudo -s, env -S
+		// TEXT, cmd /c TEXT).
+		wr, _ := wrapperRuns(cw)
+		addRuns(wr)
+		words := stripCommandPrefix(cw)
 		if len(words) == 0 || words[0].unresolved {
 			continue
 		}
@@ -3768,8 +3810,9 @@ func netShellTexts(toks []shellToken) (texts []string, noGlob []bool, unknownPro
 			}
 			continue
 		}
-		prog := filepath.Base(words[0].value)
-		if !shellInterpreters[prog] {
+		prog := programName(words[0].value)
+		if !isShellInterpreter(prog) {
+			addRuns(commandRuns(words))
 			continue
 		}
 		plain = !netGlobGroupShells[prog]
@@ -3777,6 +3820,13 @@ func netShellTexts(toks []shellToken) (texts []string, noGlob []bool, unknownPro
 		if call.stdin || !call.known {
 			stdinShell = true
 			stdinPlain = stdinPlain && plain
+		}
+		// A shell or cmd that the text starts with no text of its own
+		// reads the standard input too (bash -c bash, bash -c cmd).
+		if sh, cmd := shellStdinReaders(prog, words[1:], 0); sh || cmd {
+			stdinShell = stdinShell || sh
+			stdinPlain = stdinPlain && plain
+			cmdIn = cmdIn || cmd
 		}
 		if len(words) < 2 {
 			continue
@@ -3801,6 +3851,12 @@ func netShellTexts(toks []shellToken) (texts []string, noGlob []bool, unknownPro
 				texts = append(texts, t.marked)
 				noGlob = append(noGlob, stdinPlain)
 			}
+		}
+	}
+	// cmd.exe reads its standard input as cmd lines.
+	if cmdIn {
+		for _, text := range cmdStdinTexts(toks) {
+			addText(text)
 		}
 	}
 	return texts, noGlob, unknownProg
