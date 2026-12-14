@@ -18,7 +18,18 @@ import (
 // the file system, and the same charge on the budget of the check, so a
 // command near the limit of the check is judged as it is without the
 // scope. Only the file system is read once per scope and not once per run.
-// Outside a scope (a server that runs for a long time) nothing is kept.
+//
+// A scope also keeps the answers of the file system (fsAsk, fsChain) when
+// RememberFileLookups is off. Each protect check that no caller put in a
+// scope opens one of its own (checkScope). The maps are new at the start of
+// each check, so a server that runs for a long time keeps what a check
+// found until that check ends or another check starts; the check that was
+// running then asks the system again. Every answer kept in a scope was
+// found after the scope began: a result found before is not kept (gen).
+// Without the scope one check asked the system about the same few paths
+// tens of thousands of times (cd .. && grep -r x . asked 76,121 times
+// about 31 paths), and on Windows, where a lookup is slow, the check ran
+// past its budget.
 
 type netTemplate struct {
 	targets []netTarget
@@ -33,33 +44,67 @@ type netTemplate struct {
 var netScope struct {
 	mu    sync.Mutex
 	depth int
-	m     map[string]*netTemplate
+	// held counts the open scopes of callers (BeginCallScope). While one is
+	// open, a check does not open its own (checkScope).
+	held int
+	m    map[string]*netTemplate
 	// canon holds the answers of canonicalCandidates. The protected
 	// paths are made canonical again for each word a check compares with
 	// them (isProperAncestor, equalsProtected), and each time links are
 	// followed on the file system: on Windows one decision spent seconds
 	// on it.
 	canon map[string][]string
+	// gen counts the times the maps above were replaced. A result found
+	// with other maps in place is not kept.
+	gen uint64
 }
 
 // BeginCallScope opens a call scope for one decision and returns the
 // function that closes it. A new scope starts with nothing kept, so a
-// decision never reads what an earlier decision found. Scopes that are
+// decision never reads what was found before it began. Scopes that are
 // open at the same time share what is kept until the last one closes.
 func BeginCallScope() (end func()) {
+	return beginScope(true)
+}
+
+// checkScope opens a scope for one protect check, as BeginCallScope does,
+// unless a caller has one open: the check then uses that one.
+func checkScope() (end func()) {
+	return beginScope(false)
+}
+
+func beginScope(held bool) (end func()) {
 	netScope.mu.Lock()
+	if !held && netScope.held > 0 {
+		netScope.mu.Unlock()
+		return func() {}
+	}
 	netScope.depth++
+	if held {
+		netScope.held++
+	}
 	netScope.m = map[string]*netTemplate{}
 	netScope.canon = map[string][]string{}
+	netScope.gen++
+	fsLookups.Lock()
+	fsLookups.scope = newFSMemo()
+	fsLookups.Unlock()
 	netScope.mu.Unlock()
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			netScope.mu.Lock()
 			netScope.depth--
+			if held {
+				netScope.held--
+			}
 			if netScope.depth == 0 {
 				netScope.m = nil
 				netScope.canon = nil
+				netScope.gen++
+				fsLookups.Lock()
+				fsLookups.scope = nil
+				fsLookups.Unlock()
 			}
 			netScope.mu.Unlock()
 		})
@@ -87,21 +132,24 @@ func netTemplateKey(prefixes []string, stdFree [3]bool) string {
 	return b.String()
 }
 
-func netTemplateGet(key string) *netTemplate {
+// netTemplateGet returns the state kept for key, and the generation of the
+// maps it looked in for netTemplatePut.
+func netTemplateGet(key string) (*netTemplate, uint64) {
 	netScope.mu.Lock()
 	defer netScope.mu.Unlock()
 	if netScope.m == nil {
-		return nil
+		return nil, netScope.gen
 	}
-	return netScope.m[key]
+	return netScope.m[key], netScope.gen
 }
 
 // netTemplatePut keeps the state of c, made by newNetCtx for key before it
-// read the command, when a scope is open.
-func netTemplatePut(key string, c *netCtx) {
+// read the command, when a scope is open and the maps are still those of
+// gen.
+func netTemplatePut(key string, c *netCtx, gen uint64) {
 	netScope.mu.Lock()
 	defer netScope.mu.Unlock()
-	if netScope.m == nil {
+	if netScope.m == nil || netScope.gen != gen {
 		return
 	}
 	if _, ok := netScope.m[key]; ok {
@@ -119,22 +167,23 @@ func netTemplatePut(key string, c *netCtx) {
 }
 
 // scopedCanonical returns a copy of the canonical forms of p kept in the
-// open scope.
-func scopedCanonical(p string) ([]string, bool) {
+// open scope, and the generation of the maps for keepCanonical.
+func scopedCanonical(p string) ([]string, uint64, bool) {
 	netScope.mu.Lock()
 	defer netScope.mu.Unlock()
 	out, ok := netScope.canon[p]
 	if !ok {
-		return nil, false
+		return nil, netScope.gen, false
 	}
-	return append([]string(nil), out...), true
+	return append([]string(nil), out...), netScope.gen, true
 }
 
-// keepCanonical keeps the canonical forms of p when a scope is open.
-func keepCanonical(p string, out []string) {
+// keepCanonical keeps the canonical forms of p when a scope is open and
+// the maps are still those of gen.
+func keepCanonical(p string, out []string, gen uint64) {
 	netScope.mu.Lock()
 	defer netScope.mu.Unlock()
-	if netScope.canon != nil {
+	if netScope.canon != nil && netScope.gen == gen {
 		netScope.canon[p] = append([]string(nil), out...)
 	}
 }

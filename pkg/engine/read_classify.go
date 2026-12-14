@@ -573,6 +573,8 @@ func ViolatesProtectedReadPaths(env *domain.ActionEnvelope, prefixes []string) (
 	if env == nil || len(prefixes) == 0 {
 		return false, ""
 	}
+	// The check asks the file system about each path once (checkScope).
+	defer checkScope()()
 	// The same budget and recover the write-side primitive uses. A read check
 	// that panics or runs long is a DENY: the harness treats a crashed or
 	// timed-out hook as a non-blocking error and runs the call, so a check that
@@ -582,7 +584,9 @@ func ViolatesProtectedReadPaths(env *domain.ActionEnvelope, prefixes []string) (
 		reason string
 	}
 	done := make(chan verdict, 1)
+	protectRunning.Add(1)
 	go func() {
+		defer protectRunning.Done()
 		defer func() {
 			if r := recover(); r != nil {
 				done <- verdict{true, "protected path: the read check failed, so the call is denied by -protect-read-path"}

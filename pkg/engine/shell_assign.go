@@ -71,7 +71,8 @@ type assignFresh struct {
 //     commands with a single-quoted action may stand between them. The value
 //     is one of:
 //     literal text of letters, digits and _ . / + : @ % , -, with no
-//     expansion, no glob, no tilde and no space;
+//     expansion, no glob and no space, and a tilde only where the shell
+//     does not expand it (assignTildeLiteral);
 //     such text with $$, $RANDOM or ${RANDOM} in its last part, after an
 //     absolute directory (/tmp/x.$$); the reading writes each as "0";
 //     with subst, $(mktemp ...) whose options and template are plain words
@@ -448,7 +449,7 @@ scan:
 			i += len("${RANDOM}")
 		case strings.HasPrefix(body[i:], "$RANDOM") && (i+7 == len(body) || !isNameChar(body[i+7])):
 			i += len("$RANDOM")
-		case strings.IndexByte(assignLiteralChars, c) >= 0:
+		case strings.IndexByte(assignLiteralChars, c) >= 0 || c == '~' && assignTildeLiteral(body, i):
 			if c == '/' {
 				if pieces > 0 {
 					return v, 0, false
@@ -490,6 +491,19 @@ scan:
 		v.dir += "/"
 	}
 	return v, n, true
+}
+
+// assignTildeLiteral reports whether the tilde at body[i] of a value is
+// plain text. Bash and zsh expand a tilde in an assignment at the start of
+// the value or after a colon (D=~/x, P=/a:~/b). Elsewhere it is part of the
+// name: Windows gives a long name a short form with one
+// (C:/Users/RUNNER~1), and a value with one was left unresolved, so "$D/x"
+// read as a word the check cannot read. A tilde at the start or after a
+// colon stays unresolved in double quotes too: the reading puts the value
+// in place of each use, where a leading tilde reads as the home directory,
+// and under zsh's GLOB_SUBST the shell expands it there as well.
+func assignTildeLiteral(body string, i int) bool {
+	return i > 0 && body[i-1] != ':'
 }
 
 // assignAbsolute reports whether a value in slash form names its place

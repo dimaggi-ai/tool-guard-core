@@ -59,9 +59,6 @@ func remoteMountPoints() []string {
 // directory dir, each with the name of its entry. An entry whose name is
 // already short has none.
 func netShortNames(dir string) map[string]string {
-	if fsTrace != nil {
-		fsTrace("findfirst", dir)
-	}
 	pat, err := syscall.UTF16PtrFromString(filepath.Join(dir, "*"))
 	if err != nil {
 		return nil

@@ -60,8 +60,28 @@ func TestLeadingAssignReadings(t *testing.T) {
 		{"S=/tmp/a || echo > $S/x", "", "", false},
 		{"S=/tmp/a echo > $S/x", "", "", false},
 		{"false && S=/tmp/a; echo > $S/x", "", "", false},
-		// A value that is not literal.
+		// A tilde the shell does not expand: inside the name (a Windows
+		// short name) or at the end.
+		{"S=/c/RUNNER~1/a; echo > $S/y", "S=/c/RUNNER~1/a; echo > /c/RUNNER~1/a/y", `S=/c/RUNNER~1/a; echo > ""/y`, true},
+		{`S="/c/RUNNER~1/a"; rm -rf "$S/y"`, `S="/c/RUNNER~1/a"; rm -rf "/c/RUNNER~1/a/y"`, `S="/c/RUNNER~1/a"; rm -rf "/y"`, true},
+		{"S=/a/b~; echo > $S/y", "S=/a/b~; echo > /a/b~/y", `S=/a/b~; echo > ""/y`, true},
+		// A value that is not literal. A tilde at the start or after a colon
+		// is the home directory, and zsh also expands one after a quote. In
+		// double quotes it is a directory named ~, but the reading would put
+		// it in place of an unquoted use, where it reads as the home
+		// directory: rm -rf $S with S="~" removes ./~.
+		{`S="~"; rm -rf $S`, "", "", false},
+		{`S="~/x"; echo > "$S/y"`, "", "", false},
+		{`S="/a:~/x"; echo > "$S/y"`, "", "", false},
 		{"S=~/x; echo > $S/y", "", "", false},
+		{"S=~; echo > $S/y", "", "", false},
+		{"S=/a:~/x; echo > $S/y", "", "", false},
+		{"S=/a:~; echo > $S/y", "", "", false},
+		{`S=""~/x; echo > $S/y`, "", "", false},
+		{`S="/a"~/x; echo > $S/y`, "", "", false},
+		{`S=/a":"~/x; echo > $S/y`, "", "", false},
+		{"S=/a':'~/x; echo > $S/y", "", "", false},
+		{`S=/a\~b; echo > $S/y`, "", "", false},
 		{"S=$HOME; echo > $S/y", "", "", false},
 		{"S=/tmp/*; rm $S", "", "", false},
 		{"S='/tmp/a b'; rm $S", "", "", false},
@@ -138,6 +158,11 @@ func TestProtectedPathsLeadingAssignment(t *testing.T) {
 		// The assigned path is the protected one.
 		{"Bash", "S=" + guarded + "; echo x > $S/policy.yaml", true},
 		{"Bash", "S=" + root + "; rm -rf $S/guard", true},
+		// A tilde inside a name, as in a Windows short name (RUNNER~1), is
+		// plain text: the path is read, allowed outside and denied inside.
+		{"Bash", "S=" + root + "/RUN~1/out; rm -rf \"$S/build\"", false},
+		{"Bash", "S=" + root + "/gu~1/../guard; rm -rf \"$S/x\"", true},
+		{"Bash", "S=\"" + guarded + "/a~1\"; echo x > $S/p", true},
 		// With the use empty, the rest of the word is the protected path.
 		{"Bash", "S=" + scratch + "; echo x > $S" + guarded + "/policy.yaml", true},
 		// A name the command never gives a value to is read from the

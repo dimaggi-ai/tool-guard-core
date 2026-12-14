@@ -663,7 +663,7 @@ func TestProtectedPathCheckHasATimeLimit(t *testing.T) {
 		fmt.Fprintf(&slow, "cd /tmp/d%d ; ", i)
 	}
 	slow.WriteString("cp a")
-	for i := 0; i < 2000; i++ {
+	for i := 0; i < 200; i++ {
 		fmt.Fprintf(&slow, " %sw%d", strings.Repeat("../", 30), i)
 	}
 	raw, _ := json.Marshal(map[string]string{"command": slow.String()})
@@ -671,4 +671,6 @@ func TestProtectedPathCheckHasATimeLimit(t *testing.T) {
 	if !hit || !strings.Contains(why, "did not end in") {
 		t.Errorf("slow check: hit = %v, reason %q", hit, why)
 	}
+	// The check goes on after the deny; it must not run into the next test.
+	protectRunning.Wait()
 }

@@ -289,6 +289,41 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- On macOS, a read of a descriptor path such as `cat /dev/fd/3` was allowed
+  when the protected path ignored letter case or the command used a glob
+  (`cat /dev/fd/9?7`). The check listed `/dev/fd` to match the name. On macOS
+  that listing shows the descriptors of the guard, not those of the agent's
+  shell, so a descriptor the guard did not have open was read as a missing
+  file. `/dev/fd` and the names under it are now read as paths the check
+  cannot resolve, as `/proc/self/fd/N` already was, and the read is denied.
+  `/dev/fd/0` to `2` stay allowed when the command leaves them free.
+- A command that changed into `/dev`, `/proc` or the directory of a process
+  and then named a descriptor relative to it was allowed. On Windows,
+  Git Bash shows `/dev` and `/proc` but the system has no such directories:
+  the check read them as missing, so `cd /dev && cat fd/3` was read as if
+  the `cd` had failed. On Linux, a glob under a process
+  directory (`cd /proc/self && cat f*/987`) listed the descriptors of the
+  guard, not those of the agent's shell, so a descriptor the guard did not
+  have open was read as a missing file. For the same reason, the check
+  read a task directory the guard does not have
+  (`cd /proc/self/task/<id>`) as missing.
+  After a directory change the check cannot resolve (`cd "$X"`, `cd -`,
+  `cd /proc/$$`), a name with a part `fd` followed by a number
+  (`cat fd/987`, `cat fd//987`, `cat fd/./987`, `cat fd/987/x`,
+  `cat "$X/fd/987"`) was allowed and is now read as a descriptor, or as a
+  path below one. Such reads and writes are now denied.
+- A shell command that set a variable to a path with a tilde inside a name,
+  such as a Windows short name (`D="C:/Users/RUNNER~1/proj"; rm -rf "$D/build"`),
+  was denied because the check could not read `$D/build`. A tilde in the
+  value is now read as plain text unless it is at the start of the value or
+  after a colon, where bash and zsh can expand it.
+- The protected-path checks asked the file system about the same paths many
+  times in one decision when `tg hook` was not the caller, for example in
+  `tg-proxy`: one check of `cd .. && grep -r PRIVATE .` made 76,121 lookups
+  of 31 paths. On Windows such a check could run past its 8 s budget and be
+  denied. Each check now keeps the answers it gets until it ends or another
+  check starts.
+  `tg hook` keeps them for the whole decision, as before.
 - The shell guard allowed commands that git runs for you. Examples:
   `git -c alias.p=push p --force origin main`,
   `git -c alias.x='!mkfs.ext4 /dev/sda1' x`,

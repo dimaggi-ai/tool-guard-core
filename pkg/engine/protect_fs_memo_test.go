@@ -500,6 +500,182 @@ func TestRememberedWalksKeepProtectDecisions(t *testing.T) {
 	}
 }
 
+// checkLookups runs check with fsTrace set and returns how many times the
+// system was asked about each operation and path. The working directory is
+// left out: it is looked up for each relative path, as it may change.
+func checkLookups(m memoTree, check func()) map[string]int {
+	asked := map[string]int{}
+	fsTrace = func(op, p string) {
+		if op != "stat" || p != m.work {
+			asked[op+" "+p]++
+		}
+	}
+	defer func() { fsTrace = nil }()
+	check()
+	return asked
+}
+
+// TestCheckAsksTheSystemOncePerPath checks that one check of the write or
+// the read floor, with lookups not remembered and no call scope open, asks
+// the system about each path once. Before each check kept its answers, one
+// check of cd .. && grep -r PRIVATE . asked 76,121 times about 31 paths,
+// and on Windows it ran past protectBudget.
+func TestCheckAsksTheSystemOncePerPath(t *testing.T) {
+	m, _ := walkTree(t)
+	prefixes := []string{m.guard, filepath.Join(m.root, "mnt", "sub")}
+	envs := append(memoEnvelopes(m), memoEnv("bash", "shell", map[string]any{"command": "cd .. && grep -r PRIVATE ."}, m.work))
+	for _, e := range envs {
+		for name, check := range map[string]func(){
+			"write": func() { ViolatesProtectedPaths(e, prefixes) },
+			"read":  func() { ViolatesProtectedReadPaths(e, prefixes) },
+		} {
+			for q, n := range checkLookups(m, check) {
+				if n > 1 {
+					t.Errorf("%s check of %s asked %q %d times", name, e.Parameters, q, n)
+				}
+			}
+		}
+	}
+}
+
+// TestCheckScopeEndsWithTheCheck checks that the scope a check opens is
+// closed when the check returns, and that a check after a link changed sees
+// the new target.
+func TestCheckScopeEndsWithTheCheck(t *testing.T) {
+	m := newMemoTree(t)
+	prefixes := []string{m.guard}
+	e := memoEnv("bash", "shell", map[string]any{"command": "cat ../link/ok.txt"}, m.work)
+	if hit, _ := ViolatesProtectedReadPaths(e, prefixes); !hit {
+		t.Fatal("a read through the link to the protected directory was allowed")
+	}
+	ViolatesProtectedPaths(e, prefixes)
+	netScope.mu.Lock()
+	depth, canon := netScope.depth, netScope.canon
+	netScope.mu.Unlock()
+	fsLookups.Lock()
+	scope := fsLookups.scope
+	fsLookups.Unlock()
+	if depth != 0 || canon != nil || scope != nil {
+		t.Fatalf("after the checks a scope is still open: depth %d, forms kept %v, answers kept %v", depth, canon != nil, scope != nil)
+	}
+	if err := os.Remove(m.link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(m.work, m.link); err != nil {
+		t.Fatal(err)
+	}
+	if hit, reason := ViolatesProtectedReadPaths(e, prefixes); hit {
+		t.Fatalf("after the link was changed the read is denied: %s", reason)
+	}
+}
+
+// TestCheckUsesTheCallersScope checks that a check in a scope a caller
+// opened (BeginCallScope) uses it: a second check in the scope asks the
+// system nothing new.
+func TestCheckUsesTheCallersScope(t *testing.T) {
+	m, _ := walkTree(t)
+	prefixes := []string{m.guard}
+	e := memoEnv("bash", "shell", map[string]any{"command": "cd .. && grep -r PRIVATE ."}, m.work)
+	end := BeginCallScope()
+	defer end()
+	ViolatesProtectedPaths(e, prefixes)
+	ViolatesProtectedReadPaths(e, prefixes)
+	asked := checkLookups(m, func() {
+		ViolatesProtectedPaths(e, prefixes)
+		ViolatesProtectedReadPaths(e, prefixes)
+	})
+	if len(asked) != 0 {
+		t.Fatalf("checks in the caller's scope asked the system again: %v", asked)
+	}
+}
+
+// TestScopeKeepsNoResultFoundBefore checks that a result found while one
+// scope was open is not kept in the scope that replaced it: a lookup, a
+// walk, the targets of newNetCtx and the canonical forms of a path.
+func TestScopeKeepsNoResultFoundBefore(t *testing.T) {
+	m, _ := walkTree(t)
+	end := BeginCallScope()
+	t.Cleanup(func() { end() })
+	// renew ends the open scope and opens a new one.
+	renew := func() {
+		end()
+		end = BeginCallScope()
+	}
+	scopeHas := func() (answers, chains int) {
+		fsLookups.Lock()
+		defer fsLookups.Unlock()
+		if fsLookups.scope == nil {
+			t.Fatal("no scope is open")
+		}
+		return len(fsLookups.scope.answers), len(fsLookups.scope.chains)
+	}
+
+	q := fsQuestion{op: "lstat", path: m.guard}
+	fsAsk(q, func() fsAnswer {
+		renew()
+		return fsAnswer{name: "old"}
+	})
+	if a, _ := scopeHas(); a != 0 {
+		t.Fatalf("the new scope kept %d answers found before it began", a)
+	}
+	asked := 0
+	if a := fsAsk(q, func() fsAnswer { asked++; return fsAnswer{name: "new"} }); asked != 1 || a.name != "new" {
+		t.Fatalf("lookup in the new scope: asked %d times, answer %q; want 1, new", asked, a.name)
+	}
+
+	// ForgetFileLookups during a lookup keeps the scope open but forgets
+	// what it held: the lookup in progress is not kept either.
+	q2 := fsQuestion{op: "lstat", path: m.work}
+	fsAsk(q2, func() fsAnswer {
+		ForgetFileLookups()
+		return fsAnswer{name: "old"}
+	})
+	if a, _ := scopeHas(); a != 0 {
+		t.Fatalf("after ForgetFileLookups the scope kept %d answers", a)
+	}
+	asked = 0
+	if a := fsAsk(q2, func() fsAnswer { asked++; return fsAnswer{name: "new"} }); asked != 1 || a.name != "new" {
+		t.Fatalf("lookup after ForgetFileLookups: asked %d times, answer %q; want 1, new", asked, a.name)
+	}
+
+	once := false
+	fsTrace = func(op, p string) {
+		if !once && op == "lstat" && p == m.link {
+			once = true
+			renew()
+		}
+	}
+	t.Cleanup(func() { fsTrace = nil })
+	if d, err := fsChain(m.link+"/secret", true); err != nil || d != filepath.Join(m.guard, "secret") {
+		t.Fatalf("walk: %q %v", d, err)
+	}
+	if !once {
+		t.Fatal("the walk did not look up the link")
+	}
+	fsTrace = nil
+	scopeHas()
+	fsLookups.Lock()
+	_, kept := fsLookups.scope.chains[fsChainWalk{abs: m.link + "/secret", follow: true}]
+	fsLookups.Unlock()
+	if kept {
+		t.Fatal("the new scope kept a walk started before it began")
+	}
+
+	_, gen := netTemplateGet("k")
+	renew()
+	netTemplatePut("k", &netCtx{b: &netBudget{}, fs: &netFS{}}, gen)
+	if tpl, _ := netTemplateGet("k"); tpl != nil {
+		t.Fatal("the new scope kept targets found before it began")
+	}
+
+	_, gen, _ = scopedCanonical(m.guard)
+	renew()
+	keepCanonical(m.guard, []string{"/old"}, gen)
+	if out, _, ok := scopedCanonical(m.guard); ok {
+		t.Fatalf("the new scope kept canonical forms found before it began: %q", out)
+	}
+}
+
 // TestRememberedWalksConcurrent runs walks and ForgetFileLookups from
 // several goroutines. Run with -race.
 func TestRememberedWalksConcurrent(t *testing.T) {

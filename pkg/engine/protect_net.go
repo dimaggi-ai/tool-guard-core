@@ -460,10 +460,20 @@ func (p *netPattern) anyPart(b *netBudget, set []int32) []int32 {
 // directory of a process when top is false), can name a directory of a
 // process: any name, then cwd, root, exe, fd or map_files.
 func (p *netPattern) procMagic(b *netBudget, set []int32, top bool) bool {
-	after := p.skipEmptyParts(b, p.step(p.anyPart(b, p.skipEmptyParts(b, set)), '/', true))
+	after := p.step(p.anyPart(b, p.skipEmptyParts(b, set)), '/', true)
 	if len(after) == 0 {
 		return false
 	}
+	return p.procDirMagic(b, after, top)
+}
+
+// procDirMagic is procMagic read from the directory of a process (or of a
+// task when top is false): cwd, root, exe, fd or map_files, or task and
+// then a task. A walk starts there from a base: after cd /proc/self the
+// check's own process is listed, not the shell's (cd /proc/self && cat
+// f*/3).
+func (p *netPattern) procDirMagic(b *netBudget, after []int32, top bool) bool {
+	after = p.skipEmptyParts(b, after)
 	for _, name := range []string{"cwd", "root", "exe", "fd", "map_files"} {
 		if e := p.steps(b, after, name); len(e) > 0 && (p.accepts(e) || len(p.step(e, '/', false)) > 0) {
 			return true
@@ -478,13 +488,14 @@ func (p *netPattern) procMagic(b *netBudget, set []int32, top bool) bool {
 }
 
 // devFdMagic reports whether the pattern, read from /dev, can name a
-// descriptor link or a name under one: fd/N, a name under stdin, stdout or
+// descriptor link or a name under one: fd and fd/N, a name under stdin, stdout or
 // stderr, and stdin, stdout or stderr themselves unless the command leaves
 // that descriptor where it came from (stdFd), as a system with /dev reads
 // them.
 func (p *netPattern) devFdMagic(b *netBudget, fs *netFS, set []int32) bool {
 	set = p.skipEmptyParts(b, set)
-	if fd := p.step(p.steps(b, set, "fd"), '/', false); len(fd) > 0 && len(p.anyPart(b, p.skipEmptyParts(b, fd))) > 0 {
+	// fd itself too, as netMagicRe reads it: cd /dev/fd && cat 3.
+	if fd := p.steps(b, set, "fd"); len(fd) > 0 && (p.accepts(fd) || len(p.step(fd, '/', false)) > 0) {
 		return true
 	}
 	for _, name := range []string{"stdin", "stdout", "stderr"} {
@@ -2263,9 +2274,10 @@ func (f *netFS) lstat(p string) netEntry {
 	var e netEntry
 	e.read = true
 	if !onOS {
-		// The root of the drives is a directory; another name in it is
-		// not there.
-		if p == "/" {
+		// The root of the drives is a directory, and so are the
+		// directories Git Bash shows (netWinShellDirRe); another name
+		// is not there.
+		if p == "/" || netWindows && netWinShellDirRe.MatchString(p) {
 			e.kind = kDir
 		}
 		f.ent[p] = e
@@ -2295,6 +2307,14 @@ func (f *netFS) lstat(p string) netEntry {
 			}
 		}
 	}
+	if e.kind == kMissing && netProcDirRe.MatchString(p) {
+		// The directory of a process or a task: the shell's /proc/self is
+		// not the check's, and a task or a process the check does not see
+		// can be the shell's (cd /proc/self/task/<the shell's id>). Read it
+		// as a directory the check cannot list; the walk then finds the
+		// descriptors under it (procDirMagic).
+		e.kind = kDir
+	}
 	f.ent[p] = e
 	return e
 }
@@ -2312,8 +2332,9 @@ func (f *netFS) readDir(p string) *netDir {
 	osp, onOS := netOSPath(p)
 	if !onOS {
 		if p == "/" {
-			// The root of the drives lists the drives.
-			drives := netDriveNames()
+			// The root of the drives lists the drives, and dev and proc
+			// that Git Bash shows there (netWinShellDirRe).
+			drives := append(netDriveNames(), "dev", "proc")
 			d.ok = true
 			d.set = make(map[string]bool, len(drives))
 			for _, n := range drives {
@@ -2335,7 +2356,7 @@ func (f *netFS) readDir(p string) *netDir {
 		// The short names are not in the listing of os.ReadDir. A
 		// glob does not match them either, so they are not names of
 		// the listing: only a name written in full opens one.
-		if short := netShortNames(osp); len(short) > 0 {
+		if short := sysShortNames(osp); len(short) > 0 {
 			f.b.charge(len(short))
 			d.short = make(map[string]string, len(short))
 			for s, long := range short {
@@ -2370,8 +2391,6 @@ func (f *netFS) readDir(p string) *netDir {
 	return d
 }
 
-// netMagicRe matches a path whose meaning depends on the process that
-// opens it: the directories and open files of a process.
 // netProcRe matches a path under a directory of a process, whether that
 // process is there or not.
 var netProcRe = lazyRegexp(`^/proc/[^/]+/(task/[^/]+/)?(cwd|root|exe|fd|map_files)(/|$)`)
@@ -2382,8 +2401,21 @@ var netProcRe = lazyRegexp(`^/proc/[^/]+/(task/[^/]+/)?(cwd|root|exe|fd|map_file
 // to look into, so the path is read as text.
 var netDevFdRe = lazyRegexp(`^/dev/(fd/[^/]|(stdin|stdout|stderr)(/|$))`)
 
+// netWinShellDirRe matches /dev, /proc and the directory of a process under
+// /proc. Git Bash on Windows shows them although the system has none, and cd
+// enters them. Read as missing, cd /dev was a directory change that fails, so
+// a relative path after it (cd /dev && cat fd/3) was read under the old
+// directory and was allowed. They are read as directories the check cannot
+// list, so the names under them reach netMagicRe, netProcRe, netDevFdRe and
+// the walk (procDirMagic, devFdMagic).
+var netWinShellDirRe = lazyRegexp(`^/(dev|proc(/[^/]+)?)$`)
+
 // netProcTaskRe matches the task directory of a process.
 var netProcTaskRe = lazyRegexp(`^/proc/[^/]+/task$`)
+
+// netProcDirRe matches the directory of a process under /proc, or of one of
+// its tasks (the submatch is then not empty).
+var netProcDirRe = lazyRegexp(`^/proc/[^/]+(/task/[^/]+)?$`)
 
 // netStdFdRe matches the standard input, output and error of the process
 // that opens the path: /dev/stdin, /dev/fd/0, /proc/self/fd/0 and the same
@@ -2449,7 +2481,14 @@ func (f *netFS) stdFd(p string) bool {
 	return f.stdFree[n]
 }
 
-var netMagicRe = lazyRegexp(`^/proc/[^/]+/(task/[^/]+/)?(cwd|root|exe|fd/[^/]+|map_files/[^/]+)$|^/dev/fd/[^/]+$|^/dev/(stdin|stdout|stderr)$`)
+// netMagicRe matches a path whose meaning depends on the process that
+// opens it: the directories and open files of a process. It also matches
+// /dev/fd itself. On Linux that is a link to /proc/self/fd, which enter
+// does not follow under /dev; on macOS it is a directory that lists the
+// descriptors of the process that reads it. Listed here it showed the descriptors of the guard, not of the
+// agent's shell, so a name it lacked (cat /dev/fd/3 with the guard's
+// descriptor 3 closed) was read as missing and the command was allowed.
+var netMagicRe = lazyRegexp(`^/proc/[^/]+/(task/[^/]+/)?(cwd|root|exe|fd/[^/]+|map_files/[^/]+)$|^/dev/fd(/[^/]+)?$|^/dev/(stdin|stdout|stderr)$`)
 
 func parentDir(d string) string {
 	if d == "/" {
@@ -2485,8 +2524,10 @@ func (f *netFS) enter(dir, name string, hops int) (string, uint8, bool) {
 	if remote(p) {
 		return p, kMissing, true
 	}
-	if _, ok := f.ent[p]; !ok {
-		// One listing of the directory answers for all its names.
+	// One listing of the directory answers for all its names, except for
+	// the directory of a process or a task: /proc and /proc/<pid>/task list
+	// what the check sees, not what the shell sees (lstat).
+	if _, ok := f.ent[p]; !ok && !netProcDirRe.MatchString(p) {
 		if d := f.readDir(dir); d.ok && !d.set[name] {
 			if !netWindows {
 				return p, kMissing, false
@@ -2502,7 +2543,7 @@ func (f *netFS) enter(dir, name string, hops int) (string, uint8, bool) {
 			} else if strings.Contains(name, "~") {
 				if osp, ok := netOSPath(p); ok && f.b.lookup() {
 					walkLookups.Add(1)
-					if long := netLongName(osp); long != "" && d.set[long] {
+					if long := sysLongName(osp); long != "" && d.set[long] {
 						real = long
 					}
 				}
@@ -2614,11 +2655,11 @@ func newNetCtx(cmd string, prefixes []string) *netCtx {
 	b := &netBudget{}
 	c := &netCtx{b: b, fs: &netFS{b: b, ent: map[string]netEntry{}, dirs: map[string]*netDir{}, stdFree: netStdFdsFree(cmd)}}
 	key := netTemplateKey(prefixes, c.fs.stdFree)
-	if t := netTemplateGet(key); t != nil {
+	if t, gen := netTemplateGet(key); t != nil {
 		t.apply(c)
 	} else {
 		c.addTargets(prefixes)
-		netTemplatePut(key, c)
+		netTemplatePut(key, c, gen)
 	}
 	if netOptionNamed(cmd, "caseglob") {
 		c.fold = true
@@ -2836,6 +2877,18 @@ func (c *netCtx) walk(p *netPattern, base string, collect, strict bool) (names, 
 			magic = true
 			return
 		}
+		if strings.HasPrefix(st.dir, "/proc/") {
+			if m := netProcDirRe.FindStringSubmatch(st.dir); m != nil && p.procDirMagic(c.b, st.set, m[1] == "") {
+				magic = true
+				return
+			}
+		}
+		// The descriptor links under a base of /dev, which Windows has no
+		// directory to list (netDevFdRe).
+		if netWindows && st.dir == "/dev" && p.devFdMagic(c.b, c.fs, st.set) {
+			magic = true
+			return
+		}
 		if st.dir == "/" {
 			// A directory of a process under /proc, also on a system with
 			// no /proc to list (a process can still open such a path
@@ -2874,7 +2927,9 @@ func (c *netCtx) walk(p *netPattern, base string, collect, strict bool) (names, 
 			if len(name) > netMaxNameLen {
 				continue
 			}
-			if name != "." && name != ".." {
+			// The directory of a process or a task is not decided by the
+			// listing (enter).
+			if name != "." && name != ".." && !netProcDirRe.MatchString(joinDir(st.dir, name)) {
 				if d := c.fs.readDir(st.dir); d.ok {
 					if p.fold {
 						// Every name of the directory equal to it without
@@ -4280,7 +4335,7 @@ func (c *netCtx) check(cmd string, depth int, inherited []string, inhUncertain b
 		if cause&causeBase != 0 && r.dots {
 			return true, unknownReason(r.text, cause)
 		}
-		if cause&(causeDyn|causeBase) != 0 && c.anyLastPart(r) {
+		if cause&(causeDyn|causeBase) != 0 && (c.anyLastPart(r) || c.anyFdTail(r)) {
 			return true, unknownReason(r.text, cause)
 		}
 	}
@@ -4632,6 +4687,130 @@ func (c *netCtx) anyLastPart(r netReading) bool {
 	for _, p := range r.pats {
 		if c.lastPartPossible(p) {
 			return true
+		}
+	}
+	return false
+}
+
+// anyFdTail reports whether some reading of r can end in a part fd and a
+// part of digits (fd/3), the descriptor link of a process directory or of
+// /dev, or go on below them (fd/3/x). Under a base or a value the check
+// cannot read (cd "$X", cd /proc/$$, cd -, a glob it cannot list), such a
+// name can be a descriptor the shell has open, as /proc/$$/fd/3 or
+// /dev/fd/3 is.
+func (c *netCtx) anyFdTail(r netReading) bool {
+	for _, p := range r.pats {
+		if c.fdTailPossible(p) {
+			return true
+		}
+	}
+	return false
+}
+
+// fdTailPossible is anyFdTail for one pattern. As in lastPartPossible, a
+// match made by expansions alone is no evidence: f or d of the fd part
+// comes from the text, so cat "$X" and cat "$X"/3 do not match.
+func (c *netCtx) fdTailPossible(p *netPattern) bool {
+	init := map[int32]bool{}
+	for _, x := range p.closureOf(p.starts) {
+		init[x] = true
+	}
+	for x := int32(0); x < p.accept; x++ {
+		a := &p.atoms[p.atomOf[x]]
+		if (a.kind == aLit && a.s[p.offOf[x]] == '/') || a.kind == aDyn {
+			for _, y := range p.closureOf([]int32{x}) {
+				init[y] = true
+			}
+			if a.kind == aLit {
+				for _, y := range p.closureOf([]int32{x + 1}) {
+					init[y] = true
+				}
+			}
+		}
+	}
+	// A state is a position and whether a character of fd came from text
+	// that is not an expansion.
+	cur := map[[2]int32]bool{}
+	for x := range init {
+		cur[[2]int32{x, 0}] = true
+	}
+	step := func(cur map[[2]int32]bool, ch byte, mark bool) map[[2]int32]bool {
+		nxt := map[[2]int32]bool{}
+		for s := range cur {
+			y := p.next(s[0], ch, true)
+			if y < 0 {
+				continue
+			}
+			u := s[1]
+			if mark && p.atoms[p.atomOf[s[0]]].kind != aDyn {
+				u = 1
+			}
+			for _, z := range p.closureOf([]int32{y}) {
+				nxt[[2]int32{z, u}] = true
+			}
+		}
+		return nxt
+	}
+	for _, ch := range []byte("fd") {
+		if !c.b.charge(len(cur) + 1) {
+			return true
+		}
+		cur = step(cur, ch, true)
+	}
+	// Then the system reads the same descriptor through other spellings:
+	// one '/' or more with ./ parts among them (fd//3, fd/./3), digits of
+	// any number (leading zeros), and then the end or more of the path
+	// (fd/3/, fd/3/x: a descriptor open on a directory leads into it). The
+	// walk goes on until it finds no new state.
+	const (
+		fdAfterName = iota // after fd: a '/' is needed
+		fdSep              // in the '/' and ./ parts
+		fdDot              // after a '.' of those parts: a '/' is needed
+		fdNum              // in the digits
+	)
+	type fdState struct {
+		s  [2]int32
+		ph int
+	}
+	seen := map[fdState]bool{}
+	var work []fdState
+	for s := range cur {
+		st := fdState{s, fdAfterName}
+		seen[st] = true
+		work = append(work, st)
+	}
+	for len(work) > 0 {
+		st := work[len(work)-1]
+		work = work[:len(work)-1]
+		if !c.b.charge(13) {
+			return true
+		}
+		one := map[[2]int32]bool{st.s: true}
+		if st.ph == fdNum && st.s[1] == 1 && (p.isEnd[st.s[0]] || len(step(one, '/', false)) > 0) {
+			return true
+		}
+		moves := func(ch byte, ph int) {
+			for s := range step(one, ch, false) {
+				n := fdState{s, ph}
+				if !seen[n] {
+					seen[n] = true
+					work = append(work, n)
+				}
+			}
+		}
+		switch st.ph {
+		case fdAfterName, fdDot:
+			moves('/', fdSep)
+		case fdSep:
+			moves('/', fdSep)
+			moves('.', fdDot)
+			for d := byte('0'); d <= '9'; d++ {
+				moves(d, fdNum)
+			}
+		case fdNum:
+			for d := byte('0'); d <= '9'; d++ {
+				moves(d, fdNum)
+			}
 		}
 	}
 	return false

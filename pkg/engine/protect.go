@@ -64,6 +64,8 @@ func ViolatesProtectedPaths(env *domain.ActionEnvelope, prefixes []string) (bool
 	if env == nil || len(prefixes) == 0 {
 		return false, ""
 	}
+	// The check asks the file system about each path once (checkScope).
+	defer checkScope()()
 	// The check reads the file system and can be made slow by a long
 	// command. A check that does not end in protectBudget, or that panics,
 	// is a deny: the caller has a time limit of its own, and past it the
@@ -73,7 +75,9 @@ func ViolatesProtectedPaths(env *domain.ActionEnvelope, prefixes []string) (bool
 		reason string
 	}
 	done := make(chan verdict, 1)
+	protectRunning.Add(1)
 	go func() {
+		defer protectRunning.Done()
 		defer func() {
 			if r := recover(); r != nil {
 				done <- verdict{true, "protected path: the check failed, so the call is denied by -protect-paths"}
@@ -270,6 +274,12 @@ const assignFreshMaxFiles = 512
 // (hookCallBudget in cmd/tg), so that a slow check is denied with the
 // protected-path reason before the hook's own time limit ends the call.
 var protectBudget = 8 * time.Second
+
+// protectRunning counts the checks of ViolatesProtectedPaths and
+// ViolatesProtectedReadPaths still running, including one the caller
+// stopped waiting for at protectBudget. A test that
+// changes a setting the check reads (netWindows) waits on it first.
+var protectRunning sync.WaitGroup
 
 // maxResolvePathLen is the longest path whose symbolic links are followed.
 // One system call takes at most 4096 bytes; the room above that is for a
@@ -483,11 +493,12 @@ func expandPrefixes(prefixes []string) []string {
 // textual form is always tested, so resolution failure never fails open).
 func canonicalCandidates(p string) []string {
 	// In a call scope (BeginCallScope) the forms are found once per path.
-	if out, ok := scopedCanonical(p); ok {
+	out, gen, ok := scopedCanonical(p)
+	if ok {
 		return out
 	}
-	out := canonicalCandidatesBase("", p)
-	keepCanonical(p, out)
+	out = canonicalCandidatesBase("", p)
+	keepCanonical(p, out, gen)
 	return out
 }
 

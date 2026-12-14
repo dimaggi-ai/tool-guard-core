@@ -25,7 +25,8 @@ import (
 // RememberFileLookups: each sys* answer is then kept and given again for the
 // same path, so the write floor, the read floor and every policy rule that
 // resolves the same protected prefixes and their parent directories ask the
-// system once. The answers live in this process only.
+// system once. The answers live in this process only. With it off, a call
+// scope keeps the answers for one decision (protect_net_scope.go).
 
 // errRemoteMount is the error of a lookup that would reach a FUSE or
 // network mount.
@@ -35,8 +36,8 @@ var errRemoteMount = errors.New("on a network or FUSE file system")
 // about it. Only tests set it.
 var fsTrace func(op, p string)
 
-// fsLookups holds the remembered answers while RememberFileLookups is on.
-// The mutex guards the maps: a check that runs past its time budget goes on
+// fsLookups holds the remembered answers while RememberFileLookups is on,
+// and those of the open call scopes while it is off (scope). The mutex guards the maps: a check that runs past its time budget goes on
 // in its own goroutine while the caller moves on.
 var fsLookups struct {
 	sync.Mutex
@@ -50,6 +51,21 @@ var fsLookups struct {
 	// gen counts the times the kept answers were dropped. A lookup or walk
 	// that started before a drop does not keep its result after it.
 	gen uint64
+	// scope holds the answers kept for the open call scopes while the
+	// answers above are not kept (protect_net_scope.go). Each new scope
+	// and ForgetFileLookups replace it, so a lookup that started before
+	// keeps its result only in the one it started with.
+	scope *fsMemo
+}
+
+// fsMemo is the answers and walks kept for the open call scopes.
+type fsMemo struct {
+	answers map[fsQuestion]fsAnswer
+	chains  map[fsChainWalk]fsChainEnd
+}
+
+func newFSMemo() *fsMemo {
+	return &fsMemo{answers: map[fsQuestion]fsAnswer{}, chains: map[fsChainWalk]fsChainEnd{}}
 }
 
 // fsChainWalk is one walk of fsChain: the absolute path and whether a link
@@ -75,7 +91,10 @@ type fsAnswer struct {
 	info    os.FileInfo
 	name    string
 	entries []os.DirEntry
-	err     error
+	// short holds the short names of a listing (sysShortNames). Callers
+	// only read it.
+	short map[string]string
+	err   error
 }
 
 // RememberFileLookups makes the file lookups of the engine's checks give,
@@ -106,11 +125,15 @@ func ForgetFileLookups() {
 		fsLookups.chains = map[fsChainWalk]fsChainEnd{}
 		fsLookups.gen++
 	}
+	if fsLookups.scope != nil {
+		fsLookups.scope = newFSMemo()
+	}
 	fsLookups.Unlock()
 	netScope.mu.Lock()
 	if netScope.m != nil {
 		netScope.m = map[string]*netTemplate{}
 		netScope.canon = map[string][]string{}
+		netScope.gen++
 	}
 	netScope.mu.Unlock()
 }
@@ -127,11 +150,14 @@ func stopRememberingFileLookups() {
 }
 
 // fsAsk gives the remembered answer to q, or asks the system with look and
-// remembers its answer when lookups are remembered.
+// remembers its answer when lookups are remembered or a call scope is open.
 func fsAsk(q fsQuestion, look func() fsAnswer) fsAnswer {
 	fsLookups.Lock()
-	on, gen := fsLookups.on, fsLookups.gen
+	on, gen, scope := fsLookups.on, fsLookups.gen, fsLookups.scope
 	a, seen := fsLookups.answers[q]
+	if !on && scope != nil {
+		a, seen = scope.answers[q]
+	}
 	fsLookups.Unlock()
 	if seen {
 		return a
@@ -140,8 +166,9 @@ func fsAsk(q fsQuestion, look func() fsAnswer) fsAnswer {
 		fsTrace(q.op, q.path)
 	}
 	a = look()
-	if on {
-		fsLookups.Lock()
+	fsLookups.Lock()
+	switch {
+	case on:
 		if fsLookups.on && fsLookups.gen == gen && fsLookups.answers != nil {
 			if first, ok := fsLookups.answers[q]; ok {
 				// Another goroutine asked first: all give its answer.
@@ -150,8 +177,16 @@ func fsAsk(q fsQuestion, look func() fsAnswer) fsAnswer {
 				fsLookups.answers[q] = a
 			}
 		}
-		fsLookups.Unlock()
+	case scope != nil:
+		if !fsLookups.on && fsLookups.scope == scope {
+			if first, ok := scope.answers[q]; ok {
+				a = first
+			} else {
+				scope.answers[q] = a
+			}
+		}
 	}
+	fsLookups.Unlock()
 	return a
 }
 
@@ -212,6 +247,22 @@ func sysListDir(p string) ([]os.DirEntry, error) {
 	}))
 }
 
+// sysShortNames is netShortNames: the short 8.3 names of the entries of a
+// directory on Windows. A check that lists the same directory again gets
+// the kept answer, as for the listing itself.
+func sysShortNames(dir string) map[string]string {
+	return fsAsk(fsQuestion{"findfirst", dir}, func() fsAnswer {
+		return fsAnswer{short: netShortNames(dir)}
+	}).short
+}
+
+// sysLongName is netLongName: the long name of a short 8.3 name on Windows.
+func sysLongName(p string) string {
+	return fsAsk(fsQuestion{"longname", p}, func() fsAnswer {
+		return fsAnswer{name: netLongName(p)}
+	}).name
+}
+
 func sysEvalSymlinks(p string) (string, error) {
 	a := fsAsk(fsQuestion{"evalsymlinks", p}, func() fsAnswer {
 		name, err := filepath.EvalSymlinks(p)
@@ -266,19 +317,33 @@ func fsChain(p string, follow bool) (string, error) {
 	}
 	w := fsChainWalk{abs: abs, follow: follow}
 	fsLookups.Lock()
+	on, gen, scope := fsLookups.on, fsLookups.gen, fsLookups.scope
 	end, seen := fsLookups.chains[w]
-	gen := fsLookups.gen
+	if !on && scope != nil {
+		end, seen = scope.chains[w]
+	}
 	fsLookups.Unlock()
 	if seen {
 		return end.dest, end.err
 	}
 	end.dest, end.err = fsWalk(abs, follow)
 	fsLookups.Lock()
-	if fsLookups.on && fsLookups.gen == gen && fsLookups.chains != nil {
-		if first, ok := fsLookups.chains[w]; ok {
-			end = first
-		} else {
-			fsLookups.chains[w] = end
+	switch {
+	case on:
+		if fsLookups.on && fsLookups.gen == gen && fsLookups.chains != nil {
+			if first, ok := fsLookups.chains[w]; ok {
+				end = first
+			} else {
+				fsLookups.chains[w] = end
+			}
+		}
+	case scope != nil:
+		if !fsLookups.on && fsLookups.scope == scope {
+			if first, ok := scope.chains[w]; ok {
+				end = first
+			} else {
+				scope.chains[w] = end
+			}
 		}
 	}
 	fsLookups.Unlock()

@@ -1,9 +1,10 @@
 package main
 
 // Flow tests for tg upgrade. A local TLS server plays GitHub: the release
-// API, the release downloads and the attestations API. Archives hold real tg
-// and tg-proxy binaries built here with a release version stamped in, and
-// their provenance is signed by sigstore-go's in-memory Sigstore with the
+// API, the release downloads and the attestations API. Archives hold
+// binaries built here with a release version stamped in: the real tg and
+// tg-proxy in the end-to-end test and a small stub in the others. Their
+// provenance is signed by sigstore-go's in-memory Sigstore with the
 // release workflow's identity. Each test installs into its own temp dir; no
 // test touches an installed tg.
 //
@@ -62,6 +63,19 @@ func buildStampedBinary(t *testing.T, dir, pkg, version, out string) string {
 	return bin
 }
 
+// buildUpgradeStub builds testdata/upgradestub, which prints the version
+// line "name version (commit test, built test)" and nothing else.
+func buildUpgradeStub(t *testing.T, dir, name, version, out string) string {
+	t.Helper()
+	bin := filepath.Join(dir, out+exeSuffix())
+	ldflags := fmt.Sprintf("-X main.Name=%s -X main.Version=%s", name, version)
+	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", ldflags, "-o", bin, "./testdata/upgradestub")
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build upgradestub: %v\n%s", err, b)
+	}
+	return bin
+}
+
 type upgradeEntry struct {
 	name    string
 	body    []byte
@@ -70,11 +84,9 @@ type upgradeEntry struct {
 	dir     bool
 }
 
-// buildUpgradeArchive compresses at flate.BestSpeed. The entries hold real
-// tg and tg-proxy binaries, and the default level under -race took about
-// 450 seconds across TestUpgradeFlows, which put the package at the
-// 10-minute test timeout on macOS CI. The stream is still deflate, so the
-// reader under test is the same.
+// buildUpgradeArchive compresses at flate.BestSpeed, which is faster under
+// -race than the default level. The stream is still deflate, so the reader
+// under test is the same.
 func buildUpgradeArchive(t *testing.T, assetName string, entries []upgradeEntry) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -391,13 +403,23 @@ func TestUpgradeFlows(t *testing.T) {
 		}
 		return b
 	}
-	bins := upgradeBins{
+	// The end-to-end subtest installs the real tg and tg-proxy. The other
+	// subtests use the stub, which prints the same version line at about a
+	// twentieth of the size: each subtest builds, hashes and unpacks its own
+	// archive, and with the real binaries under -race that took most of the
+	// package's 10-minute test timeout on CI.
+	realBins := upgradeBins{
 		tg090:    read(buildStampedBinary(t, work, ".", "0.9.0", "tg090")),
-		tg099:    read(buildStampedBinary(t, work, ".", "0.9.9", "tg099")),
 		proxy090: read(buildStampedBinary(t, work, "../tg-proxy", "0.9.0", "proxy090")),
+	}
+	bins := upgradeBins{
+		tg090:    read(buildUpgradeStub(t, work, "tg", "0.9.0", "stub-tg090")),
+		tg099:    read(buildUpgradeStub(t, work, "tg", "0.9.9", "stub-tg099")),
+		proxy090: read(buildUpgradeStub(t, work, "tg-proxy", "0.9.0", "stub-proxy090")),
 	}
 
 	t.Run("upgrades tg and tg-proxy end to end", func(t *testing.T) {
+		bins := realBins
 		f := newUpgradeFixture(t, bins, "0.8.1")
 		// Run through a symlink, as a package manager install would.
 		if runtime.GOOS != "windows" {

@@ -5,12 +5,18 @@ import (
 	"testing"
 )
 
-// withNetWindows sets netWindows for one test.
+// withNetWindows sets netWindows for one test. It first waits for the checks
+// still running (protectRunning): a check that an earlier test stopped waiting
+// for reads netWindows.
 func withNetWindows(t *testing.T, on bool) {
 	t.Helper()
+	protectRunning.Wait()
 	old := netWindows
 	netWindows = on
-	t.Cleanup(func() { netWindows = old })
+	t.Cleanup(func() {
+		protectRunning.Wait()
+		netWindows = old
+	})
 }
 
 // TestNetInternalWindowsForms: with the Windows reading on, a drive path,
