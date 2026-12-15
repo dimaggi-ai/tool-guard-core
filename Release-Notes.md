@@ -5,7 +5,7 @@ per-change record see [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-## 0.9.0 — 2026-12-14
+## 0.9.0 — 2026-12-15
 
 0.9.0 adds guards for coding agents and states which of them were measured.
 `tg hook` now reads the hook payloads of Claude Code, OpenAI Codex CLI and
@@ -13,6 +13,11 @@ Antigravity CLI, and [docs/support-matrix.md](docs/support-matrix.md) records
 what each harness did in a run against real installs. The release also adds
 `secret_classify`, `command_classify` and audit pruning, and moves the build
 to Go 1.26.12.
+
+`tg upgrade` checks the archive checksum and verifies the build provenance
+with Sigstore before replacing the binary. CI compares the Go binaries and
+archives from two clean builds byte for byte. See the
+[rebuild instructions](docs/reproducible-builds.md).
 
 0.9.0 also brings file reads under policy. An agent CLI's "path is outside the
 allowed working directories" prompt is a permission default, not a boundary: a
@@ -270,19 +275,15 @@ run and the release binding did.
 ```sh
 go get github.com/dimaggi-ai/tool-guard-core@v0.9.0
 pip install "tool-guard-core==0.9.0"
-docker pull ghcr.io/dimaggi-ai/tool-guard-core:0.9.0
 ```
 
 From 0.8.x, check the upgrade requirements above. From 0.7 or earlier,
 follow the 0.8.0 upgrade notes below first.
 
-Verify a downloaded archive and the published image separately:
+Verify the downloaded Linux archive with the GitHub CLI:
 
 ```sh
 gh attestation verify ./tool-guard-core_0.9.0_linux_amd64.tar.gz -R dimaggi-ai/tool-guard-core
-cosign verify ghcr.io/dimaggi-ai/tool-guard-core:0.9.0 \
-  --certificate-identity-regexp '^https://github\.com/dimaggi-ai/tool-guard-core/\.github/workflows/release\.yml@refs/tags/v0\.9\.0$' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 ---
