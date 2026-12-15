@@ -196,8 +196,9 @@ directory starts with.
 `make verify-harnesses` runs the wrappers, config templates and policies of
 the example against the installed harnesses, three times per stage. It decides
 each result from whether a file exists, not from what the model says. The
-release run measured commit `5c07b29` on 2026-12-13 with Claude Code 2.1.337,
-Codex CLI 0.177.3 and Antigravity CLI 1.5.30. Its manifest is
+release run measured commit `99d15d7` on 2026-12-15 with Claude Code 2.1.337
+on `claude-haiku-5-5`, Codex CLI 0.177.3 on `gpt-6-luna` and Antigravity CLI
+1.5.30 on its default model. Its manifest is
 `docs/evidence/harness-manifest.json`, and a test renders the stage table in
 the support matrix from it. `make release-binding` fails if anything other
 than documentation and evidence files changed after the measured commit.

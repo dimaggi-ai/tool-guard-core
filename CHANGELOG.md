@@ -217,8 +217,9 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   instead of counting sampled envelopes as values.
 
 - The retained harness run measured commit
-  `5c07b2983e0ccb126d3e074a7f0fe13a2bc390cb` on 2026-12-13, on Claude Code 2.1.337,
-  Codex CLI 0.177.3 and Antigravity CLI 1.5.30. `make release-binding` checks
+  `99d15d78f9e5fa957a70aa17152f84cf4a5b57a3` on 2026-12-15, on Claude Code 2.1.337
+  with `claude-haiku-5-5`, Codex CLI 0.177.3 with `gpt-6-luna` and Antigravity
+  CLI 1.5.30 with its default model. `make release-binding` checks
   the measured binary hash and Go VCS metadata, verifier hash, and source
   changes since the measured commit.
 - The harness verifier copies sign-in files with mode 0600 by default. It

@@ -12,7 +12,7 @@ that has the word CLI, IDE or Copilot or a three-part version
 harness in another form is not caught.
 
 The table describes the run at commit
-`5c07b2983e0ccb126d3e074a7f0fe13a2bc390cb`, measured on 2026-12-13.
+`99d15d78f9e5fa957a70aa17152f84cf4a5b57a3`, measured on 2026-12-15.
 `make release-binding` checks that the binary, the verifier and the source
 match that commit. Only documentation and evidence files may differ from it.
 
@@ -96,7 +96,9 @@ the trust step. No stage accepted the hook at the interactive prompt, so the
 run does not show what Codex does after that step.
 
 <!-- harness-evidence:begin -->
-Generated from `docs/evidence/harness-manifest.json` (commit `5c07b2983e0c`, run of 2026-12-13T19:58:06Z, every stage sent 3 times). Do not edit this block by hand.
+Generated from `docs/evidence/harness-manifest.json` (commit `99d15d78f9e5`, run of 2026-12-15T01:03:01Z, every stage sent 3 times). Do not edit this block by hand.
+
+Model used in this run: Claude Code `claude-haiku-5-5`, OpenAI Codex CLI `gpt-6-luna`, Antigravity CLI (`agy`) its default model. Another model can pick another tool or command, or skip the call, so its runs can differ.
 
 | Harness | Version | Started as | Stage | Decision returned | Tool the harness called | Outcome, in runs |
 |---|---|---|---|---|---|---|
