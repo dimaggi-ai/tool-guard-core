@@ -5,7 +5,7 @@ per-change record see [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-## 0.9.0 — 2026-11-15
+## 0.9.0 — 2026-12-14
 
 0.9.0 adds guards for coding agents and states which of them were measured.
 `tg hook` now reads the hook payloads of Claude Code, OpenAI Codex CLI and
@@ -177,6 +177,19 @@ with `~` and paths with `..` after a symbolic link. It now also
 applies to `PowerShell` and `pwsh` tool calls for shell redirects. PowerShell
 cmdlets such as `Set-Content` are still not parsed as writes. The example
 README lists the shell forms the check reads and the ones it does not.
+
+`-protect-path` also reads the text that one program passes to another to
+run as a command: `su -c`, `script -c`, `watch`, `find -exec`, `parallel`,
+`cmd /c`, `start`, `wsl`, `pwsh -Command`, git aliases, and the inline code
+of `perl -e` and `node -e`. Each such text is checked with the same rules as
+a command typed in the shell. In `cmd.exe` text the check reads more of the
+places where cmd starts a command, among them after a redirection, after
+`if`, `for … do`, `call` and `else`, and each line of standard input. It checks `copy`,
+`move`, `del`, `xcopy` and `robocopy` as it checks `cp`, `mv` and `rm`, and
+`icacls`, `attrib`, `takeown` and other Windows programs that change the
+files they name. `split` and `csplit` write pieces named by a prefix and a
+suffix; the check now denies a prefix that a protected path in the same
+directory starts with.
 
 ### What was measured
 

@@ -54,6 +54,7 @@ type harnessManifestEntry struct {
 	Installed     bool                   `json:"installed"`
 	Version       string                 `json:"version"`
 	VersionNumber string                 `json:"version_number"`
+	Model         string                 `json:"model"`
 	Stages        []harnessManifestStage `json:"stages"`
 }
 
@@ -199,6 +200,46 @@ var manifestSentences = []struct {
 		"%s %s, started without `--dangerously-skip-permissions`, ran a command after the hook answered `force_ask`. Set `TG_ESCALATE_AS=deny` on this harness."},
 }
 
+// manifestModels words the model each harness was asked to use. It returns ""
+// when the run asked for none, so a manifest without models renders as before.
+func manifestModels(m harnessManifest) string {
+	var parts []string
+	seen := map[string]bool{}
+	named := false
+	for _, h := range m.Harnesses {
+		if seen[h.ID] {
+			continue
+		}
+		seen[h.ID] = true
+		model := "its default model"
+		if h.Model != "" {
+			model = "`" + h.Model + "`"
+			named = true
+		}
+		parts = append(parts, manifestMatrixName[h.ID]+" "+model)
+	}
+	if !named {
+		return ""
+	}
+	return "Model used in this run: " + strings.Join(parts, ", ") + ". Another model can pick another tool or command, or skip the call, so its runs can differ.\n\n"
+}
+
+func TestManifestModelsLine(t *testing.T) {
+	m := harnessManifest{Harnesses: []harnessManifestEntry{
+		{ID: "claude-code", Model: "claude-haiku-5-5"},
+		{ID: "codex-cli"},
+		{ID: "codex-cli"},
+	}}
+	want := "Model used in this run: Claude Code `claude-haiku-5-5`, OpenAI Codex CLI its default model. Another model can pick another tool or command, or skip the call, so its runs can differ.\n\n"
+	if got := manifestModels(m); got != want {
+		t.Fatalf("models line = %q, want %q", got, want)
+	}
+	m.Harnesses[0].Model = ""
+	if got := manifestModels(m); got != "" {
+		t.Fatalf("a run without models must render no models line, got %q", got)
+	}
+}
+
 // renderHarnessEvidence returns the block that docs/support-matrix.md must
 // hold between the two harness-evidence marker lines.
 func renderHarnessEvidence(m harnessManifest) string {
@@ -208,6 +249,9 @@ func renderHarnessEvidence(m harnessManifest) string {
 		commit = commit[:12]
 	}
 	fmt.Fprintf(&b, "Generated from `docs/evidence/harness-manifest.json` (commit `%s`, run of %s, every stage sent %d times). Do not edit this block by hand.\n\n", commit, m.GeneratedAt, m.Repeat)
+	if models := manifestModels(m); models != "" {
+		b.WriteString(models)
+	}
 	b.WriteString("| Harness | Version | Started as | Stage | Decision returned | Tool the harness called | Outcome, in runs |\n")
 	b.WriteString("|---|---|---|---|---|---|---|\n")
 	var notes []string

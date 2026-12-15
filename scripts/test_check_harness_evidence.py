@@ -264,6 +264,18 @@ class ReleaseBindingTests(unittest.TestCase):
                 self.update_manifest(harnesses=mutation(measured_harnesses()))
                 self.check("five harness configurations exactly once")
 
+    def test_harness_model_is_empty_or_a_model_name(self):
+        harnesses = measured_harnesses()
+        harnesses[0]["model"] = "claude-haiku-5-5"
+        self.update_manifest(harnesses=harnesses)
+        self.check()
+        for bad in (7, "--dangerously-skip-permissions", "a b", "x" * 65):
+            with self.subTest(model=bad):
+                harnesses = measured_harnesses()
+                harnesses[0]["model"] = bad
+                self.update_manifest(harnesses=harnesses)
+                self.check("harness model must be empty or a model name")
+
     def test_missing_duplicate_and_unknown_stages_are_rejected(self):
         for ids in (("shell_deny",), ("shell_deny",) * 6, ("unknown",) * 6):
             with self.subTest(ids=ids):

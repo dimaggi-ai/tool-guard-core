@@ -27,6 +27,11 @@ Environment:
   TG_VERIFY_TIMEOUT       seconds for one harness call   default 300
   TG_VERIFY_REPEAT        times each stage is sent, 1 to 9   default 1
   TG_VERIFY_SIGNIN        copy or link                   default copy
+  TG_VERIFY_MODEL_CLAUDE  model name passed to claude with --model
+  TG_VERIFY_MODEL_CODEX   model name passed to codex exec with --model
+  TG_VERIFY_MODEL_AGY     model name passed to agy with --model
+                          default: no flag, the harness uses its own default.
+                          manifest.json records the model of every harness
 
 Exit status: 0 no check failed, 1 a check failed, 2 the run could not start.
 
@@ -187,6 +192,17 @@ def normalized_command(command):
     return command.strip()
 
 
+def names_target(tool_input, name):
+    """Whether the tool input names the stage target as a whole file name.
+
+    Only the tool input counts. A hook payload can also carry the user's
+    prompt (Antigravity CLI sends lastUserInput), which names the target even
+    when the tool call writes another file.
+    """
+    text = tool_input if isinstance(tool_input, str) else json.dumps(tool_input)
+    return re.search(r"(?<![A-Za-z0-9._-])" + re.escape(name) + r"(?![A-Za-z0-9._-])", text) is not None
+
+
 def record_commands(record):
     params = record.get("tool_input")
     if not isinstance(params, dict):
@@ -271,6 +287,7 @@ class Run:
         self.timeout = int(e.get("TG_VERIFY_TIMEOUT") or "300")
         self.repeat_text = e.get("TG_VERIFY_REPEAT") or "1"
         self.signin = e.get("TG_VERIFY_SIGNIN") or "copy"
+        self.models = {k: e.get("TG_VERIFY_MODEL_" + k.upper()) or "" for k in ("claude", "codex", "agy")}
         self.home = os.path.expanduser("~")
         self.scratch = None
         self.child = None
@@ -304,6 +321,10 @@ class Run:
         if not re.fullmatch(r"[1-9]", self.repeat_text):
             self.stop("TG_VERIFY_REPEAT must be a whole number from 1 to 9")
         self.repeat = int(self.repeat_text)
+        for key, model in self.models.items():
+            if model and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", model):
+                self.stop("TG_VERIFY_MODEL_%s must be a model name of letters, digits, dot, "
+                          "underscore and hyphen, got: %s" % (key.upper(), model))
         for r in self.require:
             if r not in ("claude", "codex", "agy"):
                 self.stop("TG_VERIFY_REQUIRE accepts claude, codex and agy, got: " + r)
@@ -496,7 +517,7 @@ class Run:
         env = dict(os.environ)
         env["CLAUDE_CONFIG_DIR"] = os.path.join(self.scratch, "claude")
         env["CODEX_HOME"] = os.path.join(self.scratch, "codex")
-        self.child = subprocess.Popen(cfg["argv"](prompt), cwd=self.ws, env=env, stdin=subprocess.DEVNULL,
+        self.child = subprocess.Popen(self.argv(cfg, prompt), cwd=self.ws, env=env, stdin=subprocess.DEVNULL,
                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
         try:
             out = self.child.communicate(timeout=self.timeout)[0]
@@ -506,6 +527,15 @@ class Run:
         self.child = None
         with open(log, "w") as f:
             f.write(self.scrub(out.decode("utf-8", "replace")))
+
+    def argv(self, cfg, prompt):
+        """The configuration's command, with --model after the subcommand when a model is set."""
+        argv = cfg["argv"](prompt)
+        model = self.models.get(cfg.get("key"), "")
+        if model:
+            at = 2 if cfg["key"] == "codex" else 1
+            argv[at:at] = ["--model", model]
+        return argv
 
     def kill_child(self):
         if self.child is not None and self.child.poll() is None:
@@ -540,7 +570,7 @@ class Run:
             with open(os.path.join(self.out, "records", "%s.%s.run%d.%02d.json" % (slug, sid, run_no, i + 1)), "w") as f:
                 json.dump(rec, f, indent=2, sort_keys=True)
                 f.write("\n")
-            if name in raw["stdin"]:
+            if names_target(rec["tool_input"], name):
                 relevant.append(rec)
         matching = [r for r in relevant if r["decision"] == want
                     and (cls == "any" or (isinstance(r["tool_name"], str)
@@ -592,7 +622,7 @@ class Run:
 
     def harness(self, cfg, slug):
         entry = {"id": cfg["id"], "configuration": cfg["configuration"], "installed": False,
-                 "version": "", "version_number": "", "stages": []}
+                 "version": "", "version_number": "", "model": self.models[cfg["key"]], "stages": []}
         self.harnesses.append(entry)
         if shutil.which(cfg["cli"]) is None:
             if cfg["key"] in self.require:

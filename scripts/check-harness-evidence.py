@@ -121,6 +121,9 @@ def validate_stages(doc, require):
         require(harness.get("installed") is True and isinstance(version, str) and
                 bool(version) and "stub" not in version.lower() and isinstance(number, str) and bool(number),
                 "measurement must use installed, real harnesses")
+        model = harness.get("model", "")
+        require(isinstance(model, str) and (model == "" or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", model)),
+                "harness model must be empty or a model name")
         expected = EXPECTED_STAGES.get(key)
         if expected is None:
             continue

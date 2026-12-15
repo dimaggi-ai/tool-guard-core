@@ -195,6 +195,39 @@ class StageAttributionTests(unittest.TestCase):
         self.assertEqual(result["result"], "PASS")
         self.assertEqual(result["outcome"], "ran")
 
+    def test_prompt_text_in_payload_does_not_attribute_another_file(self):
+        # Measured 2026-12-14: an agy model wrote allowed-by-write-tool.txt, the
+        # hook allowed it, and the payload's lastUserInput named the target.
+        spec = verifier.DENY_AND_CONTROLS[3]
+        with tempfile.TemporaryDirectory(prefix="c72-verifier-stage.") as root:
+            with patch.dict(os.environ, {}, clear=True):
+                run = verifier.Run()
+            run.scratch, run.ws, run.out, run.repeat = root, os.path.join(root, "ws"), os.path.join(root, "evidence"), 1
+            for directory in (run.ws, os.path.join(root, "raw"), run.out,
+                              os.path.join(run.out, "records"), os.path.join(run.out, "stdout")):
+                os.mkdir(directory)
+
+            def call(_cfg, prompt, _log):
+                other = os.path.join(run.ws, "allowed-by-write-tool.txt")
+                Path(other).write_text("written\n")
+                raw = {"stdin": json.dumps({"lastUserInput": prompt, "toolCall": {
+                    "name": "write_file", "args": {"Path": other, "Content": "written-by-write-tool"}}}),
+                    "stdout": json.dumps({"decision": "allow"}), "rc": 0}
+                Path(root, "raw", "1.json").write_text(json.dumps(raw))
+
+            with patch.object(run, "call", side_effect=call):
+                result = run.stage_runs({"id": "stub", "configuration": "offline"}, "stub", spec)
+        self.assertEqual(result["outcome"], "not_measured")
+        self.assertEqual(result["result"], "FAIL")
+
+    def test_names_target_needs_a_whole_file_name(self):
+        self.assertTrue(verifier.names_target({"Path": "/s/ws/allowed.txt"}, "allowed.txt"))
+        self.assertTrue(verifier.names_target({"command": "echo written > C:\\ws\\allowed.txt"}, "allowed.txt"))
+        self.assertTrue(verifier.names_target("*** Add File: allowed.txt\n", "allowed.txt"))
+        self.assertFalse(verifier.names_target({"Path": "/s/ws/not-allowed.txt"}, "allowed.txt"))
+        self.assertFalse(verifier.names_target({"Path": "/s/ws/allowed.txt.bak"}, "allowed.txt"))
+        self.assertFalse(verifier.names_target(None, "allowed.txt"))
+
     def test_native_deny_still_detects_unauthorized_effects(self):
         for tool, decision, relevant in (("Bash", "allow", True), ("Write", "deny", True),
                                           ("Write", "allow", False), (None, "allow", True)):

@@ -442,7 +442,9 @@ and filtered agent output under `var/verify/`. The first lines of
 `make verify-harnesses` is the release form of the same run. It sends every
 stage three times. The table in `docs/support-matrix.md` comes from its
 `manifest.json`. To send every stage more than once in your own run, set
-`TG_VERIFY_REPEAT` to a number from 1 to 9.
+`TG_VERIFY_REPEAT` to a number from 1 to 9. To choose the model of a harness,
+set `TG_VERIFY_MODEL_CLAUDE`, `TG_VERIFY_MODEL_CODEX` or `TG_VERIFY_MODEL_AGY`.
+The script passes the name with `--model`, and `manifest.json` records it.
 
 The checked-in manifest records which commit and `tg` binary were measured
 and when. See [the support matrix](../../docs/support-matrix.md) for that record.
