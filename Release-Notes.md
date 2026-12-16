@@ -5,7 +5,7 @@ per-change record see [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-## 0.9.0 — 2026-12-15
+## 0.9.0 — 2026-12-16
 
 0.9.0 adds guards for coding agents and states which of them were measured.
 `tg hook` now reads the hook payloads of Claude Code, OpenAI Codex CLI and
