@@ -260,9 +260,7 @@ func TestReview090dPathologicalWords(t *testing.T) {
 	for _, c := range cases {
 		c := c
 		t.Run(c.name, func(t *testing.T) {
-			// The floor, the check of 22ed838, spends most of the time on
-			// "40000 open braces": 0.63 s of 1.03 s in a race build on 2
-			// cores. So that case has 5 s, and every other case 2 s.
+			// Leave headroom for the large brace case on race builds.
 			limit := 2 * time.Second
 			if c.name == "40000 open braces" {
 				limit = 5 * time.Second

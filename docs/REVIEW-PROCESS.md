@@ -326,11 +326,9 @@ passes have real precedent instead of a starting from scratch.
   real install at each version the release run names; Codex CLI and
   Antigravity CLI updated themselves after the last capture, so a capture pass
   of Codex CLI 0.177.3 and Antigravity CLI 1.5.30 came before the run that is
-  recorded. The last panel round covered the code before these changes. The
-  changes after it are the verifier script, an installer message,
-  conformance cases, a timing test and documentation. Policy evaluation, the
-  policy loader, the SDK and the audit log are unchanged since that round;
-  preflight records the panel skip with that reason.
+  recorded. The November panel reviewed an earlier 0.9.0 revision. Before
+  tagging, review the subsequent changes, rerun the Go and Python suites,
+  measure the updated policies and run `make release-binding`.
   → pillars 5 and 6.
 
 ## Where this fits in the release checklist

@@ -51,10 +51,6 @@ def guard_mcp_tool(
     tool_group : str
         Tool group to stamp on every envelope.  Defaults to ``"mcp"``.
     """
-    # Override framework stamps for MCP
-    client.framework = Framework.MCP
-    client.integration_type = IntegrationType.MCP_PROXY
-
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
         @functools.wraps(func)
         def wrapper(
@@ -63,11 +59,15 @@ def guard_mcp_tool(
             **kwargs: Any,
         ) -> Any:
             params = parameters or {}
-            # evaluate() raises on deny/escalate
+            # evaluate() raises on deny/escalate. Pass framework /
+            # integration_type per call so the caller's ToolGuard instance
+            # is never mutated in place.
             client.evaluate(
                 tool_name=tool_name,
                 parameters=params,
                 tool_group=tool_group,
+                framework=Framework.MCP,
+                integration_type=IntegrationType.MCP_PROXY,
             )
             return func(tool_name, params, **kwargs)
 

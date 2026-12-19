@@ -59,8 +59,9 @@ policies — `tg lint`, `tg evaluate`, `tg simulate`, `tg coverage`,
 (`pkg/policyload`); the error identifies the nested field path where
 possible. Note the failure consequences differ: `tg-proxy` refuses to
 start on a load error, while `tg hook` in its default configuration
-fails **open** (no policy enforced) — see the upgrade notes in
-`operating.md`. This prevents a typo
+fails **closed** for `shell`, `filesystem_writes`, and `network_egress`
+(allowing other groups unless `-fail-closed` is set; `-fail-open` restores
+fail-open behavior) — see the upgrade notes in `operating.md`. This prevents a typo
 such as `scpoe` or `scope.tool_namse` from being discarded and accidentally
 turning a narrowly scoped policy into a global one.
 
@@ -248,8 +249,10 @@ shell-meta / env-wrap / interpreter-substitution bypasses (`env`,
 
 ### Shell command classifier
 
-`command_classify` accepts a free-text shell command. It is opt-in and is not
-used by shipped policies. A match means the rule applies its effect; use an
+`command_classify` accepts a free-text shell command. Its `gh_read` profile
+is opt-in; the coding-agent profiles (`coding_agent_deny`, `coding_agent_ask`,
+`env_egress`, `credential_egress`, `credential_egress_hidden`) are used by the
+shipped coding-agent policies. A match means the rule applies its effect; use an
 `escalate` or `deny` effect, never `allow`. Validation does not reject an
 `allow` effect; that effect allows the unverified commands this condition matches.
 
@@ -753,7 +756,7 @@ conditions:
 
 `not:` may wrap a leaf condition (as above) but **not** a classifier
 (`sql_classify` / `path_classify` / `shell_classify` / `command_classify` / `llm_classify` /
-`write_classify` / `http_classify` / `secret_classify`).
+`write_classify` / `read_classify` / `http_classify` / `secret_classify`).
 Classifiers are fail-closed - they fire on malformed or adversarial input
 so a deny rule trips - and negating one inverts that into fail-OPEN.
 `ValidatePolicy` rejects any classifier under a `not:` node; express the

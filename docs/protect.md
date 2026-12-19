@@ -49,13 +49,20 @@ hook -policy <absolute-policy> -agent-id tool-guard-claude \
   -protect-path <absolute-pristine-backup> \
   -protect-path <absolute-managed-state> \
   -protect-path <absolute-audit-directory> \
+  -protect-path <absolute-tg-binary> \
   -protect-read-path <absolute-policy> \
   -protect-read-path <absolute-managed-state> \
   -protect-read-path <absolute-pristine-backup> \
   -protect-read-path <absolute-audit-directory> \
+  -protect-read-path <home>/.ssh \
+  -protect-read-path <home>/.aws \
+  -protect-read-path <home>/.gnupg \
+  -protect-read-path <home>/.config/gh \
   -protect-self \
   -fail-closed-tools bash,powershell,write,edit,notebookedit \
-  -audit-log <absolute-audit-log>
+  -fail-closed-groups shell,filesystem_writes,network_egress \
+  -audit-log <absolute-audit-log> \
+  -audit-rotate-bytes 1048576
 ```
 
 The default installation creates:

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // listEscalations: GET /escalations
@@ -72,8 +74,24 @@ func (p *proxy) escalationByID(w http.ResponseWriter, r *http.Request) {
 			Approver string `json:"approver"`
 			Reason   string `json:"reason"`
 		}
-		raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<16))
-		_ = json.Unmarshal(raw, &body) // body optional
+		const maxApprovalBodyBytes = 1 << 16 // 64 KiB
+		r.Body = http.MaxBytesReader(w, r.Body, maxApprovalBodyBytes)
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(err, &maxBytesErr) {
+				writeJSON(w, http.StatusRequestEntityTooLarge, errBody("request body too large"))
+				return
+			}
+			writeJSON(w, http.StatusBadRequest, errBody("read body: "+err.Error()))
+			return
+		}
+		if len(bytes.TrimSpace(raw)) > 0 {
+			if err := json.Unmarshal(raw, &body); err != nil {
+				writeJSON(w, http.StatusBadRequest, errBody("decode body: "+err.Error()))
+				return
+			}
+		}
 		approved := action == "approve"
 		e, ok, auditErr := p.escalations.resolveAudited(
 			id,
@@ -124,6 +142,19 @@ func (p *proxy) escalationByID(w http.ResponseWriter, r *http.Request) {
 				"escalation": e,
 			})
 			return
+		}
+		// Human-approved escalations are authorized to execute, so their
+		// monetary amount must count toward the server-side velocity window.
+		// Lock ordering: resolveAudited already released escalations.mu and
+		// auditMu before returning, so acquiring velWindow.opMu here cannot
+		// deadlock with /evaluate.
+		if approved && p.velocity != nil {
+			if amt, aErr := e.Envelope.Amount(); aErr == nil && amt > 0 {
+				w := p.velocity.windowFor(velocityKey(&e.Envelope, p.velocityKeyBy))
+				w.opMu.Lock()
+				w.record(time.Now().UTC(), amt)
+				w.opMu.Unlock()
+			}
 		}
 		// resolveAudited appended the state-transition record before it
 		// published this terminal state. A 200 therefore never exposes an

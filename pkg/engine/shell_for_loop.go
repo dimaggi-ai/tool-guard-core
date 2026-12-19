@@ -80,7 +80,7 @@ func forLoopReadings(cmd string) (texts []string, ok bool) {
 	if strings.ContainsAny(body, "`#{}") || strings.Contains(body, "IFS") || forLoopEscapes(body) {
 		return nil, false
 	}
-	for _, bad := range []string{"$(", "<<", "<(", ">("} {
+	for _, bad := range []string{"$(", "$'", "<<", "<(", ">("} {
 		if strings.Contains(body, bad) {
 			return nil, false
 		}

@@ -162,3 +162,109 @@ func TestWriteClassify_ArrayAndNestedTargets(t *testing.T) {
 		t.Error("a nested edit touching a denied prefix should fire")
 	}
 }
+
+func TestWriteClassify_DecoyEmptyContentCannotMaskOtherFields(t *testing.T) {
+	cond := wc(&domain.WriteClassify{Require: domain.WriteRequire{
+		MaxBytes:           100,
+		DeniedContentRegex: []string{`(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----`},
+	}})
+
+	// H2 regression: decoy "content": "" must NOT mask a secret in "new_string".
+	decoySecret := map[string]interface{}{
+		"parameters.file_path":  "/tmp/ok.txt",
+		"parameters.content":    "",
+		"parameters.new_string": "-----BEGIN RSA PRIVATE KEY-----",
+	}
+	if !EvalCondition(cond, decoySecret) {
+		t.Fatal("decoy empty content masked private key in new_string")
+	}
+
+	// PKCS#8 private key in new_string with decoy empty content.
+	decoyPKCS8 := map[string]interface{}{
+		"parameters.file_path":  "/tmp/ok.txt",
+		"parameters.content":    "",
+		"parameters.new_string": "-----BEGIN PRIVATE KEY-----",
+	}
+	if !EvalCondition(cond, decoyPKCS8) {
+		t.Fatal("decoy empty content masked PKCS#8 private key in new_string")
+	}
+
+	// Decoy small content must not mask oversized patch.
+	decoyOversize := map[string]interface{}{
+		"parameters.file_path": "/tmp/ok.txt",
+		"parameters.content":   "ok",
+		"parameters.patch":     string(make([]byte, 120)),
+	}
+	if !EvalCondition(cond, decoyOversize) {
+		t.Fatal("decoy small content masked oversized patch")
+	}
+
+	// Combined content fields exceeding MaxBytes must fire.
+	combinedOver := map[string]interface{}{
+		"parameters.file_path":  "/tmp/ok.txt",
+		"parameters.content":    string(make([]byte, 60)),
+		"parameters.new_string": string(make([]byte, 60)),
+	}
+	if !EvalCondition(cond, combinedOver) {
+		t.Fatal("combined content+new_string over max_bytes should fire")
+	}
+
+	// Non-string secondary content field alongside string content must fail closed.
+	decoyNonString := map[string]interface{}{
+		"parameters.file_path":  "/tmp/ok.txt",
+		"parameters.content":    "ok",
+		"parameters.new_string": map[string]interface{}{"nested": true},
+	}
+	if !EvalCondition(cond, decoyNonString) {
+		t.Fatal("non-string new_string alongside string content must fail closed")
+	}
+}
+
+func TestWriteClassify_HonorsEnvelopeCwd(t *testing.T) {
+	dir := t.TempDir()
+	protected := filepath.Join(dir, "protected")
+	workspace := filepath.Join(dir, "workspace")
+	if err := os.MkdirAll(protected, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(workspace, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// H3 regression: relative file_path with fields["cwd"] pointing at a denied dir must fire.
+	denyCond := wc(&domain.WriteClassify{Require: domain.WriteRequire{
+		DeniedPathPrefixes: []string{protected},
+	}})
+	if !EvalCondition(denyCond, map[string]interface{}{
+		"cwd":                  protected,
+		"parameters.file_path": "policy.yaml",
+	}) {
+		t.Fatal("relative file_path with cwd=protected must fire denied_path_prefixes")
+	}
+
+	// Also honor parameters.working_dir alias.
+	if !EvalCondition(denyCond, map[string]interface{}{
+		"parameters.working_dir": protected,
+		"parameters.file_path":   "policy.yaml",
+	}) {
+		t.Fatal("relative file_path with parameters.working_dir=protected must fire")
+	}
+
+	// Allow-list with cwd=workspace should permit relative file inside workspace
+	// even when the test process CWD is outside workspace.
+	allowCond := wc(&domain.WriteClassify{Require: domain.WriteRequire{
+		AllowedPathPrefixes: []string{workspace},
+	}})
+	if EvalCondition(allowCond, map[string]interface{}{
+		"cwd":                  workspace,
+		"parameters.file_path": "notes.txt",
+	}) {
+		t.Fatal("relative file_path inside cwd=workspace should be allowed")
+	}
+	if !EvalCondition(allowCond, map[string]interface{}{
+		"cwd":                  protected,
+		"parameters.file_path": "notes.txt",
+	}) {
+		t.Fatal("relative file_path inside cwd=protected should be denied by workspace allow-list")
+	}
+}

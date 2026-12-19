@@ -766,14 +766,20 @@ func assignCodePlain(text string, values map[string]assignValue, depth int) bool
 
 // unquotedBrace reports whether s holds "{" outside quotes.
 func unquotedBrace(s string) bool {
-	single, double := false, false
+	double := false
 	for i := 0; i < len(s); i++ {
+		if !double {
+			if next, ok := skipShellQuote(s, i); ok {
+				i = next - 1
+				continue
+			}
+		}
 		switch c := s[i]; {
-		case c == '\'' && !double:
-			single = !single
-		case c == '"' && !single:
+		case c == '\\':
+			i++
+		case c == '"':
 			double = !double
-		case c == '{' && !single && !double:
+		case c == '{' && !double:
 			return true
 		}
 	}
@@ -871,15 +877,21 @@ func assignArgHarmless(t shellToken) bool {
 	if t.unresolved {
 		return false
 	}
-	single, double := false, false
+	double := false
 	for i := 0; i < len(t.raw); i++ {
+		if !double {
+			if next, ok := skipShellQuote(t.raw, i); ok {
+				if t.raw[i] == '$' {
+					return false
+				}
+				i = next - 1
+				continue
+			}
+		}
 		c := t.raw[i]
 		switch {
-		case c == '\'' && !double:
-			single = !single
-		case c == '"' && !single:
+		case c == '"':
 			double = !double
-		case single:
 		case c == '$' || c == '`' || c == '\\':
 			return false
 		case !double && strings.IndexByte("(){}<>!", c) >= 0:

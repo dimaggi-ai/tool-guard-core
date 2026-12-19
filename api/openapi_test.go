@@ -387,3 +387,37 @@ func pathsFromContract(paths map[string]any) []string {
 	}
 	return result
 }
+
+func TestActionEnvelopeIncludesCwdAndIntegrity(t *testing.T) {
+	doc := loadContract(t)
+	components := asMap(t, doc["components"], "components")
+	schemas := asMap(t, components["schemas"], "components.schemas")
+	env := asMap(t, schemas["ActionEnvelope"], "components.schemas.ActionEnvelope")
+	props := asMap(t, env["properties"], "ActionEnvelope.properties")
+
+	cwd := asMap(t, props["cwd"], "ActionEnvelope.properties.cwd")
+	if cwd["type"] != "string" {
+		t.Errorf("ActionEnvelope.cwd type=%v, want string", cwd["type"])
+	}
+	integrity := asMap(t, props["integrity"], "ActionEnvelope.properties.integrity")
+	intProps := asMap(t, integrity["properties"], "ActionEnvelope.integrity.properties")
+	for _, field := range []string{"hash", "signed_by"} {
+		f := asMap(t, intProps[field], "ActionEnvelope.integrity."+field)
+		if f["type"] != "string" {
+			t.Errorf("ActionEnvelope.integrity.%s type=%v, want string", field, f["type"])
+		}
+	}
+}
+
+func TestReadyz503DocumentsAuditPoisoned(t *testing.T) {
+	doc := loadContract(t)
+	paths := asMap(t, doc["paths"], "paths")
+	readyz := asMap(t, paths["/readyz"], "paths./readyz")
+	get := asMap(t, readyz["get"], "/readyz.get")
+	responses := asMap(t, get["responses"], "/readyz.responses")
+	r503 := asMap(t, responses["503"], "/readyz.responses.503")
+	desc, _ := r503["description"].(string)
+	if !strings.Contains(desc, "auditPoisoned") {
+		t.Errorf("/readyz 503 description %q does not document auditPoisoned", desc)
+	}
+}

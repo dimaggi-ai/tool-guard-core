@@ -9,7 +9,6 @@ root = Path(__file__).resolve().parents[1]
 goreleaser = (root / ".goreleaser.yaml").read_text(encoding="utf-8")
 workflow = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
 runbook = (root / "RELEASING.md").read_text(encoding="utf-8")
-action_refs = re.findall(r"^\s*uses:\s*([^\s#]+)", workflow, flags=re.MULTILINE)
 
 
 def region(text: str, start: str, end: str | None = None) -> str:
@@ -49,6 +48,52 @@ def active(text: str) -> str:
     return "\n".join(
         line for line in text.splitlines() if not line.lstrip().startswith("#")
     )
+
+
+def workflow_action_refs(text: str) -> list[str]:
+    return re.findall(
+        r"^\s*(?:-\s+)?uses:\s*['\"]?([^\s#'\"]+)['\"]?",
+        active(text),
+        flags=re.MULTILINE,
+    )
+
+
+def collect_release_action_refs(
+    repo_root: Path, entry_workflow: str
+) -> tuple[list[str], bool]:
+    """Collect third-party action refs from release.yml and any transitively
+    called local reusable workflows (e.g. ./.github/workflows/ci.yml).
+    """
+    resolved_root = repo_root.resolve()
+    entry_path = (repo_root / ".github/workflows/release.yml").resolve()
+    queue: list[str] = [entry_workflow]
+    seen: set[Path] = {entry_path}
+    third_party_refs: list[str] = []
+    all_local_valid = True
+
+    while queue:
+        text = queue.pop(0)
+        for ref in workflow_action_refs(text):
+            if ref.startswith("./"):
+                target = (repo_root / ref[2:]).resolve()
+                try:
+                    target.relative_to(resolved_root)
+                except ValueError:
+                    all_local_valid = False
+                    continue
+                if not target.is_file():
+                    all_local_valid = False
+                    continue
+                if target not in seen:
+                    seen.add(target)
+                    queue.append(target.read_text(encoding="utf-8"))
+            else:
+                third_party_refs.append(ref)
+
+    return third_party_refs, all_local_valid
+
+
+action_refs, local_workflows_valid = collect_release_action_refs(root, workflow)
 
 
 preflight = region(workflow, "\n  preflight:\n", "\n  verify:\n")
@@ -153,12 +198,15 @@ final_state_command = 'test "$(gh release view "${TAG}" --json isDraft --jq \'.i
 final_state_index = active_finalizer.find(final_state_command)
 local_tag_index = runbook.find('git tag -a vX.Y.Z -m "Tool Guard Core vX.Y.Z"')
 local_version_check_index = runbook.find(
-    "python scripts/verify-python-dist.py dist/python --expected-version X.Y.Z"
+    "python3 scripts/verify-python-dist.py dist/python --expected-version X.Y.Z"
 )
 tag_push_index = runbook.find("git push origin vX.Y.Z")
 
 installer = step(release_job, "Install pinned GoReleaser")
 rebuild = step(release_job, "Compare clean tagged builds")
+cosign_verify_step = step(
+    release_job, "Verify container signatures (fail release if unsigned)"
+)
 checks = {
     "Go release requires harness evidence before publication": (
         len(binding_indices) == 1
@@ -264,11 +312,20 @@ checks = {
     ),
     "promotion occurs after PyPI verification": 0 <= verify_index < promote_index,
     "final public-state check occurs after promotion": 0 <= promote_index < final_state_index,
+    "container signature verification pins the exact release tag": (
+        "cosign verify" in cosign_verify_step
+        and r"v[0-9]+\.[0-9]+\.[0-9]+" not in cosign_verify_step
+        and r"""escaped_tag="$(printf '%s' "$TAG" | sed 's/\./\\./g')" """.strip()
+        in cosign_verify_step
+        and r"""--certificate-identity-regexp '^https://github\.com/dimaggi-ai/tool-guard-core/\.github/workflows/release\.yml@refs/tags/'"${escaped_tag}"'$'"""
+        in cosign_verify_step
+    ),
     "OIDC download action is SHA-pinned": "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093" in workflow,
     "PyPI publisher action is SHA-pinned": "pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33" in workflow,
-    "every third-party release action is SHA-pinned": all(
-        ref.startswith("./") or re.fullmatch(r"[^@]+@[0-9a-f]{40}", ref)
-        for ref in action_refs
+    "every third-party release action is SHA-pinned": (
+        local_workflows_valid
+        and bool(action_refs)
+        and all(re.fullmatch(r"[^@]+@[0-9a-f]{40}", ref) for ref in action_refs)
     ),
 }
 

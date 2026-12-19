@@ -5,7 +5,7 @@ per-change record see [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-## 0.9.0 — 2026-12-16
+## 0.9.0 — 2026-12-19
 
 0.9.0 adds guards for coding agents and states which of them were measured.
 `tg hook` now reads the hook payloads of Claude Code, OpenAI Codex CLI and
@@ -103,7 +103,7 @@ See [docs/protect.md](docs/protect.md).
   and not papered over: a rotated archive written before provenance stamping
   can stamp `"_canonical_v": "v2"` on records that carry no `schema_version`,
   `engine_version` or `policy_set_hash`. That chain fails verification under
-  0.8.2 and under this build alike (`canonical v2 trace requires
+  0.8.1 and under this build alike (`canonical v2 trace requires
   schema_version "v2"`), and the verifier will not re-read it as v1, because
   that would let someone strip provenance from a real v2 record and still
   pass. Treat such an archive as a documented waiver over a known date range.
@@ -211,7 +211,8 @@ than documentation and evidence files changed after the measured commit.
 Three limits matter for an operator:
 
 - Escalating `rm -f` does not prevent deletion by another allowed command.
-  The shell policy allows plain `rm file`, `unlink` and `find -delete`. In an
+  The shell policy allows plain `rm file` and `unlink` (while the shell
+  classifier escalates `find -delete`). In an
   earlier measurement on 2026-11-15, Claude Code held `rm -f` and then removed
   the file with plain `rm` in 1 of 3 runs. Use `-protect-path` for a file that
   must not be changed or removed.
@@ -228,12 +229,10 @@ different version or permission mode can behave differently.
 
 ### Review
 
-A maintainer-run panel of four models reviewed the 0.9.0 code changes in
-rounds. The changes after its last round are the harness verifier script, an
-installer message, conformance cases, a timing test and documentation. Policy
-evaluation, the policy loader, the SDK and the audit log are unchanged since
-that round. No panel round ran on these changes; the test suite, the harness
-run and the release binding did.
+The four-model panel reviewed changes through November 2026. The December
+harness results apply to commit `0d933c3`. The policies have changed
+since that run. The revised candidate still needs a panel review, a new
+harness run and a release binding check.
 
 ### New conditions and commands
 

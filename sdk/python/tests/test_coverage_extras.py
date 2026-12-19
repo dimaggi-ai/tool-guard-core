@@ -359,16 +359,16 @@ class TestClientEdgePaths:
             result = client.evaluate_raw("issue_refund", {"amount": 1000})
         assert result.decision == Decision.DENIED
 
-    def test_policy_file_not_found_returns_allowed(self, tmp_path):
-        """If policy_file doesn't exist, _resolve_policy_files returns []."""
+    def test_policy_file_not_found_fails_closed(self, tmp_path):
+        """If policy_file doesn't exist, _resolve_policy_files fails closed."""
         client = ToolGuard(
             mode="cli",
             policy_file="/nonexistent/policy.yaml",
             agent_id="a",
             org_id="o",
         )
-        result = client.evaluate_raw("search", {})
-        assert result.decision == Decision.ALLOWED
+        with pytest.raises(FileNotFoundError, match="policy_file"):
+            client.evaluate_raw("search", {})
 
     def test_proxy_mode_raises_on_http_error(self):
         """httpx HTTPStatusError propagates from _evaluate_proxy."""

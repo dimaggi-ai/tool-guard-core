@@ -184,8 +184,9 @@ rules:
       permissions; names a credential store or the guard's configuration;
       transfers data, publishes or rewrites git history; carries an SQL
       write; or the coding-agent shell guard flagged it. A plain write or
-      redirection (cp, mkdir, touch, tee, > file) is permitted, also outside
-      the working directory.
+      redirection (cp, mkdir, touch, tee, > file) inside the working directory
+      is permitted; writes outside the working directory are escalated by
+      rule-outside-workspace-write-escalate below.
     conditions:
       and:
         - field: reversibility

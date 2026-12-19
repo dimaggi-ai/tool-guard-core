@@ -24,6 +24,8 @@ class VerifyReleaseTransactionTests(unittest.TestCase):
         for relative in (
             "scripts/verify-release-transaction.py",
             ".github/workflows/release.yml",
+            ".github/workflows/ci.yml",
+            ".github/workflows/policy-protection.yml",
             ".goreleaser.yaml",
             "RELEASING.md",
         ):
@@ -452,6 +454,60 @@ class VerifyReleaseTransactionTests(unittest.TestCase):
         result = self.run_guard()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("release workflow job boundaries are structurally present", result.stderr)
+
+    def test_unpinned_unnamed_release_action_is_rejected(self) -> None:
+        workflow = self.workflow_path.read_text(encoding="utf-8")
+        old = "      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0"
+        self.assertIn(old, workflow)
+        self.workflow_path.write_text(
+            workflow.replace(old, "      - uses: actions/setup-python@v7", 1),
+            encoding="utf-8",
+        )
+        result = self.run_guard()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("every third-party release action is SHA-pinned", result.stderr)
+
+    def test_unpinned_transitive_ci_action_is_rejected(self) -> None:
+        ci_path = self.repo / ".github" / "workflows" / "ci.yml"
+        ci_text = ci_path.read_text(encoding="utf-8")
+        old = "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
+        self.assertIn(old, ci_text)
+        ci_path.write_text(
+            ci_text.replace(old, "      - uses: actions/checkout@v7", 1),
+            encoding="utf-8",
+        )
+        result = self.run_guard()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("every third-party release action is SHA-pinned", result.stderr)
+
+    def test_unpinned_transitive_policy_protection_action_is_rejected(self) -> None:
+        pp_path = self.repo / ".github" / "workflows" / "policy-protection.yml"
+        pp_text = pp_path.read_text(encoding="utf-8")
+        old = "      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5"
+        self.assertIn(old, pp_text)
+        pp_path.write_text(
+            pp_text.replace(old, "      - uses: actions/setup-go@v5", 1),
+            encoding="utf-8",
+        )
+        result = self.run_guard()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("every third-party release action is SHA-pinned", result.stderr)
+
+    def test_missing_local_reusable_workflow_is_rejected(self) -> None:
+        (self.repo / ".github" / "workflows" / "ci.yml").unlink()
+        result = self.run_guard()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("every third-party release action is SHA-pinned", result.stderr)
+
+    def test_generic_cosign_verify_tag_regex_is_rejected(self) -> None:
+        workflow = self.workflow_path.read_text(encoding="utf-8")
+        old = """--certificate-identity-regexp '^https://github\\.com/dimaggi-ai/tool-guard-core/\\.github/workflows/release\\.yml@refs/tags/'"${escaped_tag}"'$'"""
+        new = "--certificate-identity-regexp '^https://github\\.com/dimaggi-ai/tool-guard-core/\\.github/workflows/release\\.yml@refs/tags/v[0-9]+\\.[0-9]+\\.[0-9]+$'"
+        self.assertIn(old, workflow)
+        self.workflow_path.write_text(workflow.replace(old, new, 1), encoding="utf-8")
+        result = self.run_guard()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("container signature verification pins the exact release tag", result.stderr)
 
 
 if __name__ == "__main__":

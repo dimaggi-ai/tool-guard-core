@@ -5,8 +5,8 @@
 # also on the PATH for one-shot CLI use.
 #
 # Default build: pure Go, statically linked, distroless/static-nonroot,
-#                ~15 MB image (an ~11 MB static binary on distroless).
-#                SQL classifier uses the tokenizer-based
+#                ~37 MB image (~12 MB tg-proxy + ~23 MB tg static binaries
+#                on distroless). SQL classifier uses the tokenizer-based
 #                lite package (pkg/sqlguard/lite + pkg/sqlguard/mssql).
 #
 # Strict build:  set BUILD_TAGS=pg_strict,mysql_strict,sqlite_strict and
@@ -15,7 +15,7 @@
 #
 # Tagged release builds inject the version via -ldflags:
 #
-#   docker build --build-arg VERSION=v0.2.0 -t tool-guard-core:v0.2.0 .
+#   docker build --build-arg VERSION=v0.9.0 -t tool-guard-core:v0.9.0 .
 #
 # To build the strict variant explicitly:
 #

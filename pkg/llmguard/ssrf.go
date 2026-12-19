@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -83,46 +84,63 @@ func NewSafeFetchClient() *SafeFetchClient {
 	}
 }
 
+// blockedPrefixes lists every non-public, special-purpose, transition, and
+// tunneling CIDR rejected by isPublicUnicast to prevent SSRF bypasses via
+// NAT64, 6to4, Teredo, IPv4-compatible IPv6, benchmarking, documentation,
+// reserved, and broadcast ranges.
+var blockedPrefixes = []netip.Prefix{
+	// IPv4 non-public ranges
+	netip.MustParsePrefix("0.0.0.0/8"),       // RFC 1122 "this network"
+	netip.MustParsePrefix("10.0.0.0/8"),      // RFC 1918 private
+	netip.MustParsePrefix("100.64.0.0/10"),   // RFC 6598 CGNAT
+	netip.MustParsePrefix("127.0.0.0/8"),     // RFC 1122 loopback
+	netip.MustParsePrefix("169.254.0.0/16"),  // RFC 3927 link-local / cloud metadata
+	netip.MustParsePrefix("172.16.0.0/12"),   // RFC 1918 private
+	netip.MustParsePrefix("192.0.0.0/24"),    // RFC 6890 IETF protocol assignments
+	netip.MustParsePrefix("192.0.2.0/24"),    // RFC 5737 documentation (TEST-NET-1)
+	netip.MustParsePrefix("192.168.0.0/16"),  // RFC 1918 private
+	netip.MustParsePrefix("198.18.0.0/15"),   // RFC 2544 benchmarking
+	netip.MustParsePrefix("198.51.100.0/24"), // RFC 5737 documentation (TEST-NET-2)
+	netip.MustParsePrefix("203.0.113.0/24"),  // RFC 5737 documentation (TEST-NET-3)
+	netip.MustParsePrefix("224.0.0.0/4"),     // RFC 5771 multicast
+	netip.MustParsePrefix("240.0.0.0/4"),     // RFC 1112 reserved (includes 255.255.255.255 broadcast)
+
+	// IPv6 non-public / transition / tunnel ranges
+	netip.MustParsePrefix("::/96"),          // RFC 4291 deprecated IPv4-compatible IPv6
+	netip.MustParsePrefix("64:ff9b::/96"),   // RFC 6052 NAT64 well-known prefix
+	netip.MustParsePrefix("64:ff9b:1::/48"), // RFC 8215 NAT64 local-use prefix
+	netip.MustParsePrefix("100::/64"),       // RFC 6666 discard-only
+	netip.MustParsePrefix("2001::/32"),      // RFC 4380 Teredo tunneling
+	netip.MustParsePrefix("2001:db8::/32"),  // RFC 3849 documentation
+	netip.MustParsePrefix("2002::/16"),      // RFC 3056 6to4 tunneling
+	netip.MustParsePrefix("fc00::/7"),       // RFC 4193 unique-local
+	netip.MustParsePrefix("fe80::/10"),      // RFC 4291 link-local
+	netip.MustParsePrefix("ff00::/8"),       // RFC 4291 multicast
+}
+
 // isPublicUnicast reports whether ip is a public unicast address —
 // i.e. one we are willing to dial. Returns false for loopback,
 // link-local, RFC1918 private, RFC6598 CGNAT, multicast, unspecified,
-// and IPv6 unique-local / link-local addresses.
+// benchmarking, documentation, reserved/broadcast, IPv6 unique-local,
+// and IPv6 transition/tunnel ranges (NAT64, 6to4, Teredo, ::/96).
 func isPublicUnicast(ip net.IP) bool {
 	if ip == nil {
 		return false
 	}
-	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsInterfaceLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
 		return false
 	}
-	if v4 := ip.To4(); v4 != nil {
-		// RFC1918 private
-		if v4[0] == 10 ||
-			(v4[0] == 172 && v4[1] >= 16 && v4[1] <= 31) ||
-			(v4[0] == 192 && v4[1] == 168) {
-			return false
-		}
-		// RFC6598 CGNAT (100.64.0.0/10)
-		if v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
-			return false
-		}
-		// 169.254.0.0/16 — link-local; covers AWS metadata at .169.254
-		if v4[0] == 169 && v4[1] == 254 {
-			return false
-		}
-		// 0.0.0.0/8 reserved
-		if v4[0] == 0 {
-			return false
-		}
-		// 192.0.0.0/24 IETF, 192.0.2.0/24 docs (TEST-NET-1) — overcautious deny
-		if v4[0] == 192 && v4[1] == 0 && (v4[2] == 0 || v4[2] == 2) {
-			return false
-		}
-		return true
-	}
-	// IPv6: unique-local fc00::/7 = first byte 0xfc or 0xfd
-	if len(ip) == net.IPv6len && (ip[0] == 0xfc || ip[0] == 0xfd) {
+	addr = addr.Unmap()
+	if !addr.IsValid() || addr.IsLoopback() || addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() || addr.IsInterfaceLocalMulticast() ||
+		addr.IsMulticast() || addr.IsUnspecified() {
 		return false
+	}
+	for _, pfx := range blockedPrefixes {
+		if pfx.Contains(addr) {
+			return false
+		}
 	}
 	return true
 }

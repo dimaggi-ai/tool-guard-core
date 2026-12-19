@@ -5,14 +5,10 @@ import (
 	"strings"
 
 	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard"
+	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard/internal/lexer"
 )
 
 const dialectSQLite = "sqlite"
-
-var sqliteQuirks = DialectQuirks{
-	DoubleQuoteIdentifiers: true,
-	BracketIdentifiers:     true,
-}
 
 func init() {
 	sqlguard.Register(&sqliteClassifier{})
@@ -26,18 +22,26 @@ func (c sqliteClassifier) Classify(in string) (sqlguard.Classification, error) {
 	if strings.TrimSpace(in) == "" {
 		return sqlguard.Classification{}, fmt.Errorf("sqlite parse: empty input")
 	}
-	stripped, err := StripCommentsAndStrings(in, sqliteQuirks)
+	tokens, err := lexer.Lex(in, lexer.SQLiteOptions)
 	if err != nil {
-		return sqlguard.Classification{}, fmt.Errorf("sqlite parse: %w", err)
+		return sqlguard.Classification{}, fmt.Errorf("sqlite parse: %w", mapLexerErr(err))
 	}
-	parts := SplitTopLevelStatements(stripped)
-	if len(parts) == 0 {
+	stmts := lexer.SplitStatements(tokens, false)
+	if len(stmts) == 0 {
 		return sqlguard.Classification{}, fmt.Errorf("sqlite parse: no statements")
 	}
-	cl := sqlguard.Classification{Dialect: dialectSQLite, StmtCount: len(parts)}
+	cl := sqlguard.Classification{Dialect: dialectSQLite, StmtCount: len(stmts)}
 
-	for _, part := range parts {
-		first := FirstKeyword(part)
+	for _, stmt := range stmts {
+		first := lexer.FirstKeyword(stmt)
+		// Resolve WITH ... AS (...) <main_stmt>; fail closed if malformed.
+		if first == "WITH" {
+			past, ok := lexer.KeywordPastWith(stmt)
+			if !ok {
+				return sqlguard.Classification{}, fmt.Errorf("sqlite parse: malformed WITH clause")
+			}
+			first = past
+		}
 		kind := sqliteKeywordToKind(first)
 		cl.TopLevelKinds = append(cl.TopLevelKinds, kind)
 
@@ -47,20 +51,19 @@ func (c sqliteClassifier) Classify(in string) (sqlguard.Classification, error) {
 		}
 
 		// Triggers carry a body of arbitrary SQL.
-		if first == "CREATE" && ContainsAnyCI(part, []string{"create trigger"}) {
+		if first == "CREATE" && (lexer.ContainsKeywordSeq(stmt, "CREATE", "TRIGGER") ||
+			lexer.ContainsKeywordSeq(stmt, "CREATE", "TEMP", "TRIGGER") ||
+			lexer.ContainsKeywordSeq(stmt, "CREATE", "TEMPORARY", "TRIGGER")) {
 			cl.UsesDynamicSQL = true
 		}
 
-		if kind == sqlguard.KindSelect && HasModifyingCTE(part) {
+		if kind == sqlguard.KindSelect && lexer.HasModifyingCTE(stmt) {
 			cl.MutatesViaCTE = true
 		}
 	}
 
-	for _, fn := range CollectFunctions(stripped) {
-		cl.Functions = append(cl.Functions, fn)
-		cl.FunctionsQualified = append(cl.FunctionsQualified, fn)
-	}
-	cl.Tables = CollectTables(stripped)
+	cl.Functions, cl.FunctionsQualified = lexer.CollectFunctions(tokens)
+	cl.Tables = lexer.CollectTables(tokens)
 
 	cl.ReadOnly = cl.IsPureSelect() && !cl.UsesDynamicSQL && !cl.UsesProgram && !cl.MutatesViaCTE
 	return cl, nil
@@ -68,7 +71,7 @@ func (c sqliteClassifier) Classify(in string) (sqlguard.Classification, error) {
 
 func sqliteKeywordToKind(kw string) sqlguard.Kind {
 	switch kw {
-	case "SELECT", "WITH", "TABLE", "VALUES":
+	case "SELECT", "TABLE", "VALUES":
 		return sqlguard.KindSelect
 	case "INSERT", "REPLACE":
 		return sqlguard.KindInsert

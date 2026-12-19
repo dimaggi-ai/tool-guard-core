@@ -165,6 +165,59 @@ func TestFunctionsCollected(t *testing.T) {
 	}
 }
 
+func TestTablesCollected(t *testing.T) {
+	cases := []struct {
+		sql        string
+		wantTables []string
+	}{
+		{"SELECT * FROM users", []string{"users"}},
+		{"SELECT * FROM main.users", []string{"main.users"}},
+		{`SELECT * FROM "sqlite_master"`, []string{"sqlite_master"}},
+		{"SELECT u.id, p.amount FROM users u JOIN payments p ON p.user_id = u.id", []string{"payments", "users"}},
+		{"INSERT INTO logs (id) VALUES (1)", []string{"logs"}},
+		{"UPDATE users SET email = 'x'", []string{"users"}},
+		{"DELETE FROM users", []string{"users"}},
+		{"DROP TABLE users", []string{"users"}},
+		{"CREATE TABLE foo (id INTEGER)", []string{"foo"}},
+		{"ALTER TABLE users ADD COLUMN x INTEGER", []string{"users"}},
+		// CTE names excluded when unqualified; tables inside CTE bodies still collected.
+		{"WITH q AS (SELECT 1) SELECT * FROM q", nil},
+		{"WITH a AS (SELECT * FROM users) SELECT * FROM a", []string{"users"}},
+		{"WITH a AS (SELECT * FROM users), b AS (SELECT * FROM orders) SELECT * FROM a JOIN b ON a.id = b.id", []string{"orders", "users"}},
+	}
+	for _, tc := range cases {
+		t.Run(short(tc.sql), func(t *testing.T) {
+			cl, err := sqlguard.Classify("sqlite", tc.sql)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if len(cl.Tables) != len(tc.wantTables) {
+				t.Fatalf("tables = %v, want %v", cl.Tables, tc.wantTables)
+			}
+			for i := range tc.wantTables {
+				if cl.Tables[i] != tc.wantTables[i] {
+					t.Errorf("tables = %v, want %v", cl.Tables, tc.wantTables)
+					break
+				}
+			}
+		})
+	}
+
+	// Functions inside CTE bodies must also be collected (rqlite Walk skips WithClause.CTEs).
+	cl, err := sqlguard.Classify("sqlite", "WITH a AS (SELECT json_extract(data, '$.x') FROM users) SELECT * FROM a")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(cl.Functions) != 1 || cl.Functions[0] != "json_extract" {
+		t.Errorf("CTE function not collected: got %v, want [json_extract]", cl.Functions)
+	}
+
+	// Bracket-quoted identifiers are unsupported by rqlite/sql and must fail closed.
+	if _, err := sqlguard.Classify("sqlite", "SELECT * FROM [sqlite_master]"); err == nil {
+		t.Errorf("expected fail-closed parse error on unsupported bracket identifier in rqlite/sql")
+	}
+}
+
 func short(s string) string {
 	if len(s) > 50 {
 		s = s[:47] + "..."

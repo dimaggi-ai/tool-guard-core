@@ -35,7 +35,7 @@ alongside Enterprise), not that Enterprise removes it.
 | **Signed Decisions** | ✗ | ✔ (HMAC-signed decisions, replay-protected nonces) |
 | **PII Redaction** | ✗ | ✔ (Schema-driven redaction before trace write) |
 | **Policy Lifecycle** | YAML in git + `tg lint` | Draft → review → approved in dashboard |
-| **Stateful tracking** | ✗ (runtime supplies aggregates) | ✔ (Stateful per-agent budgets & velocity) |
+| **Stateful tracking** | In-memory per-process monetary velocity (`tg-proxy -velocity-track`, resets on restart); durable aggregates supplied by runtime | ✔ (Durable cross-restart per-agent budgets & velocity) |
 
 The example bundles ship 88 deterministic assertions (28
 postgres-attack + 18 finance-cfo + 26 business-ops + 16 content-gen)

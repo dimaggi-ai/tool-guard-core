@@ -1,15 +1,20 @@
 package engine
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/dimaggi-ai/tool-guard-core/pkg/domain"
+	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard"
 )
 
 func parseFloat(s string) (float64, error) {
-	return strconv.ParseFloat(s, 64)
+	return strconv.ParseFloat(strings.TrimSpace(s), 64)
 }
 
 // validateOperatorValue enforces operator/value-type compatibility at
@@ -20,15 +25,36 @@ func parseFloat(s string) (float64, error) {
 func validateOperatorValue(op domain.Operator, value interface{}, ctx string) error {
 	switch op {
 	case domain.OpGt, domain.OpGte, domain.OpLt, domain.OpLte:
-		// Numeric value required. We accept numbers directly and
-		// strings that parse as a number (the runtime coerces both).
-		// A non-numeric string is the fat-finger we want to catch.
+		// Finite numeric value required. We accept numbers directly and
+		// strings that parse as a finite number (the runtime coerces both
+		// via parseFloat64/toFloat64, which rejects NaN and ±Inf).
 		switch v := value.(type) {
-		case float64, float32, int, int64, int32, int16, int8, uint, uint64, uint32:
+		case float64:
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				return fmt.Errorf("%s: operator %q requires a finite numeric value, got %v", ctx, op, v)
+			}
+			return nil
+		case float32:
+			f := float64(v)
+			if math.IsNaN(f) || math.IsInf(f, 0) {
+				return fmt.Errorf("%s: operator %q requires a finite numeric value, got %v", ctx, op, v)
+			}
+			return nil
+		case int, int64, int32, int16, int8, uint, uint64, uint32, uint16, uint8:
+			return nil
+		case json.Number:
+			f, err := v.Float64()
+			if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+				return fmt.Errorf("%s: operator %q requires a finite numeric value, got %q", ctx, op, v.String())
+			}
 			return nil
 		case string:
-			if _, err := parseFloat(v); err != nil {
+			f, err := parseFloat(v)
+			if err != nil {
 				return fmt.Errorf("%s: operator %q requires a numeric value (or a string that parses as a number), got %q", ctx, op, v)
+			}
+			if math.IsNaN(f) || math.IsInf(f, 0) {
+				return fmt.Errorf("%s: operator %q requires a finite numeric value, got %q", ctx, op, v)
 			}
 			return nil
 		case nil:
@@ -48,7 +74,10 @@ func validateOperatorValue(op domain.Operator, value interface{}, ctx string) er
 
 	case domain.OpIn, domain.OpNotIn:
 		switch value.(type) {
-		case []interface{}, []string, []int, []int64, []float64:
+		case []interface{}, []string,
+			[]int, []int64, []int32, []int16, []int8,
+			[]uint, []uint64, []uint32, []uint16, []uint8,
+			[]float64, []float32:
 			return nil
 		}
 		return fmt.Errorf("%s: operator %q requires a list value, got %T", ctx, op, value)
@@ -197,6 +226,18 @@ func validateCondition(c *domain.Condition, ctx string, depth int, underNot bool
 	// (e.g. require.top_level_kinds) so the fail-closed direction is kept.
 	if underNot && (hasSQLClassify || hasPathClassify || hasCommandClassify || hasShellClassify || hasLLMClassify || hasWriteClassify || hasReadClassify || hasHTTPClassify || hasSecretClassify) {
 		return fmt.Errorf("%s: a classifier leaf (sql_classify/path_classify/command_classify/shell_classify/llm_classify/write_classify/read_classify/http_classify/secret_classify) may not appear under a not: node — negating a fail-closed classifier turns it fail-OPEN; express the allowed set positively instead of negating the denied set", ctx)
+	}
+
+	if hasSQLClassify {
+		if err := validateSQLClassify(c.SQLClassify); err != nil {
+			return fmt.Errorf("%s/sql_classify: %w", ctx, err)
+		}
+	}
+
+	if hasHTTPClassify {
+		if err := validateHTTPClassify(c.HTTPClassify); err != nil {
+			return fmt.Errorf("%s/http_classify: %w", ctx, err)
+		}
 	}
 
 	if hasSecretClassify {
@@ -396,24 +437,99 @@ func validateCondition(c *domain.Condition, ctx string, depth int, underNot bool
 	return nil
 }
 
-// validateOllamaURL rejects llm_classify Model+OllamaURL combinations
-// that would silently hang or hit a hostile host. Scheme allowlist +
-// host required — the runtime SafeFetchClient further restricts dial
-// targets, but blocking obvious bad shapes at load time gives
-// operators a fast error.
+// validateSQLClassify rejects misconfigured sql_classify leaves at policy load
+// time: missing field, unknown dialect, or an empty require block that would
+// evaluate to a silent no-op.
+func validateSQLClassify(s *domain.SQLClassify) error {
+	if strings.TrimSpace(s.Field) == "" {
+		return fmt.Errorf("field is required")
+	}
+	dialect := strings.ToLower(strings.TrimSpace(s.Dialect))
+	if dialect == "" {
+		return fmt.Errorf("dialect is required")
+	}
+	switch dialect {
+	case "postgres", "mysql", "sqlite", "mssql":
+	default:
+		if !slices.Contains(sqlguard.Dialects(), dialect) {
+			return fmt.Errorf("unknown dialect %q (must be one of postgres|mysql|sqlite|mssql)", s.Dialect)
+		}
+	}
+	req := s.Require
+	hasReq := len(req.TopLevelKinds) > 0 ||
+		len(req.DeniedTopLevelKinds) > 0 ||
+		req.NoDynamicSQL ||
+		req.NoProgramExec ||
+		len(req.AllowedFunctions) > 0 ||
+		req.NoFunctions ||
+		len(req.DeniedFunctionClasses) > 0 ||
+		len(req.AllowedFunctionClasses) > 0 ||
+		len(req.DeniedTables) > 0 ||
+		len(req.AllowedTables) > 0
+	if !hasReq {
+		return fmt.Errorf("require must set at least one predicate")
+	}
+	return nil
+}
+
+// validateHTTPClassify rejects misconfigured http_classify leaves at policy
+// load time: an empty require block (silent no-op) or out-of-range TCP ports.
+func validateHTTPClassify(h *domain.HTTPClassify) error {
+	req := h.Require
+	hasReq := len(req.AllowedHosts) > 0 ||
+		len(req.DeniedHosts) > 0 ||
+		len(req.AllowedSchemes) > 0 ||
+		len(req.AllowedMethods) > 0 ||
+		len(req.DeniedMethods) > 0 ||
+		len(req.AllowedPorts) > 0 ||
+		len(req.DeniedPorts) > 0
+	if !hasReq {
+		return fmt.Errorf("require must set at least one predicate")
+	}
+	for _, p := range req.AllowedPorts {
+		if p < 1 || p > 65535 {
+			return fmt.Errorf("allowed_ports entry %d must be between 1 and 65535", p)
+		}
+	}
+	for _, p := range req.DeniedPorts {
+		if p < 1 || p > 65535 {
+			return fmt.Errorf("denied_ports entry %d must be between 1 and 65535", p)
+		}
+	}
+	return nil
+}
+
+// validateOllamaURL rejects malformed ollama_url values at policy load time.
+// Unlike image fetches (which use llmguard.SafeFetchClient to block private
+// IPs), Ollama endpoints are operator-configured inference servers that
+// commonly live on localhost or a private LAN; this check enforces URL syntax
+// (http/https scheme, non-empty host, no userinfo, no opaque form, no control
+// characters).
 func validateOllamaURL(raw string) error {
 	if raw == "" {
 		return nil
 	}
-	// Reuse the SSRF URL validator from llmguard via local
-	// re-implementation to avoid a dependency-edge import cycle.
-	// Same rules: scheme allowlist (http/https), host required, no
-	// userinfo, no opaque form.
-	if !(strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://")) {
-		return fmt.Errorf("scheme must be http or https (got %q)", raw)
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x20 || raw[i] == 0x7f {
+			return fmt.Errorf("control character in URL not allowed")
+		}
 	}
-	if strings.Contains(raw, "@") {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid URL: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("scheme must be http or https (got %q)", u.Scheme)
+	}
+	if u.Opaque != "" {
+		return fmt.Errorf("opaque URL not allowed")
+	}
+	if u.User != nil {
 		return fmt.Errorf("userinfo in URL not allowed")
+	}
+	if u.Host == "" || u.Hostname() == "" {
+		return fmt.Errorf("host is required")
 	}
 	return nil
 }

@@ -149,34 +149,72 @@ func TestSecretClassifyCapAndDetail(t *testing.T) {
 	token := secretTestPAT()
 	capBytes := 128
 	for _, tt := range []struct {
-		name, text      string
-		want, truncated bool
-		scanned         int
+		name, text          string
+		wantFind, truncated bool
+		wantEval            bool
+		scanned             int
 	}{
-		{"at cap", strings.Repeat(" ", capBytes-len(token)) + token, true, false, capBytes},
-		{"one byte over", strings.Repeat(" ", capBytes-len(token)+1) + token, false, true, capBytes},
-		{"beyond cap", strings.Repeat(" ", capBytes) + token, false, true, capBytes},
-		{"short", token, true, false, len(token)},
+		{"at cap", strings.Repeat(" ", capBytes-len(token)) + token, true, false, true, capBytes},
+		{"one byte over", strings.Repeat(" ", capBytes-len(token)+1) + token, false, true, true, capBytes},
+		{"beyond cap", strings.Repeat(" ", capBytes) + token, false, true, true, capBytes},
+		{"short", token, true, false, true, len(token)},
+		{"clean under cap", strings.Repeat(" ", capBytes), false, false, false, capBytes},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			result := classifySecrets(tt.text, capBytes)
-			if secretTestHas(result, "github-pat") != tt.want || result.Truncated != tt.truncated || result.ScannedBytes != tt.scanned {
+			if secretTestHas(result, "github-pat") != tt.wantFind || result.Truncated != tt.truncated || result.ScannedBytes != tt.scanned {
 				t.Fatalf("cap metadata or detection differs: scanned=%d truncated=%t", result.ScannedBytes, result.Truncated)
 			}
 			c := secretTestConfig("provider")
 			c.MaxBytes = capBytes
-			_, detail := evalSecretClassifyWithDetail(c, map[string]interface{}{"parameters.content": tt.text})
+			got, detail := evalSecretClassifyWithDetail(c, map[string]interface{}{"parameters.content": tt.text})
+			if got != tt.wantEval {
+				t.Fatalf("evalSecretClassifyWithDetail matched=%t want %t; detail=%s", got, tt.wantEval, detail)
+			}
 			want := "truncated=false"
 			if tt.truncated {
 				want = "truncated=true"
 			}
 			if !strings.Contains(detail, want) || !strings.Contains(detail, "scanned_bytes=") || strings.Contains(detail, token) {
-				t.Fatal("diagnostic missing metadata or contains captured value")
+				t.Fatalf("diagnostic missing metadata or contains captured value: %q", detail)
+			}
+			if tt.truncated && !tt.wantFind && !strings.Contains(detail, "fail-closed") {
+				t.Fatalf("truncated fail-closed diagnostic missing fail-closed marker: %q", detail)
 			}
 		})
 	}
 	if result := classifySecrets(strings.Repeat(" ", defaultSecretMaxBytes)+token, 0); !result.Truncated || result.ScannedBytes != defaultSecretMaxBytes || len(result.Findings) != 0 {
 		t.Fatal("default cap was not applied")
+	}
+}
+
+func TestSecretClassifyTruncationPaddingBypassFailClosed(t *testing.T) {
+	// Padding a payload past defaultSecretMaxBytes (or a custom MaxBytes)
+	// with benign bytes to push a secret past the scan window must fail closed.
+	token := secretTestPAT()
+	paddedDefault := strings.Repeat(" ", defaultSecretMaxBytes) + token
+	got, detail := evalSecretClassifyWithDetail(secretTestConfig("provider"), map[string]interface{}{
+		"parameters.content": paddedDefault,
+	})
+	if !got {
+		t.Fatalf("expected truncated padded payload to fail closed, got allow (detail=%q)", detail)
+	}
+	if !strings.Contains(detail, "input truncated at 65536 bytes (fail-closed)") {
+		t.Fatalf("unexpected truncation detail: %q", detail)
+	}
+	if strings.Contains(detail, token) {
+		t.Fatalf("diagnostic exposed secret token: %q", detail)
+	}
+
+	// Even benign content past max_bytes fails closed because the unscanned
+	// suffix cannot be proven secret-free.
+	c := secretTestConfig("provider")
+	c.MaxBytes = 64
+	got, detail = evalSecretClassifyWithDetail(c, map[string]interface{}{
+		"parameters.content": strings.Repeat("a", 65),
+	})
+	if !got || !strings.Contains(detail, "input truncated at 64 bytes (fail-closed)") {
+		t.Fatalf("expected custom-cap truncation fail-closed, got (%v, %q)", got, detail)
 	}
 }
 

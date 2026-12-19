@@ -78,8 +78,7 @@ func TestOutOfRangeNumberKeepsProtectedPathCheck(t *testing.T) {
 	for _, tc := range []struct{ tool, params string }{
 		{"Write", `"file_path": "/srv/app/guarded.json"`},
 		{"Bash", `"command": "rm /srv/app/guarded.json"`},
-		// Only the frozen floor denies this command.
-		{"Bash", `"command": "touch file{1..100}.txt"`},
+		{"Bash", `"command": "echo x > /srv/app/guarded.json"`},
 	} {
 		for _, extra := range []string{``, `, "x": 1e999`, `, "x": {"y": [-1e999]}`, `, "x": 1` + strings.Repeat("0", 400)} {
 			params := `{` + tc.params + extra + `}`
@@ -94,7 +93,7 @@ func TestOutOfRangeNumberKeepsProtectedPathCheck(t *testing.T) {
 	}
 	// A number in "command" is no command text, so the check reads "cmd".
 	for _, number := range []string{`5`, `1e999`} {
-		params := `{"command": ` + number + `, "cmd": "touch file{1..100}.txt"}`
+		params := `{"command": ` + number + `, "cmd": "rm /srv/app/guarded.json"}`
 		env := &domain.ActionEnvelope{ToolName: "Bash", Parameters: json.RawMessage(params)}
 		if hit, _ := ViolatesProtectedPaths(env, prefixes); !hit {
 			t.Errorf("%s: protected path not reported", params)

@@ -189,6 +189,80 @@ func TestParseError(t *testing.T) {
 	}
 }
 
+func TestTablesCollected(t *testing.T) {
+	cases := []struct {
+		sql        string
+		wantTables []string
+	}{
+		{"SELECT * FROM users", []string{"users"}},
+		{"SELECT * FROM `mysql`.`user`", []string{"mysql.user"}},
+		{"SELECT u.id, p.amount FROM users u JOIN payments p ON p.user_id = u.id", []string{"payments", "users"}},
+		{"INSERT INTO logs (id) VALUES (1)", []string{"logs"}},
+		{"UPDATE users SET email = 'x'", []string{"users"}},
+		{"DELETE FROM users", []string{"users"}},
+		{"DROP TABLE users", []string{"users"}},
+		// CTE names excluded when unqualified.
+		{"WITH q AS (SELECT 1) SELECT * FROM q", nil},
+		{"WITH a AS (SELECT * FROM users) SELECT * FROM a", []string{"users"}},
+	}
+	for _, tc := range cases {
+		t.Run(short(tc.sql), func(t *testing.T) {
+			cl, err := sqlguard.Classify("mysql", tc.sql)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if !slicesEqual(cl.Tables, tc.wantTables) {
+				t.Errorf("tables = %v, want %v", cl.Tables, tc.wantTables)
+			}
+		})
+	}
+}
+
+func TestSelectIntoOutfileAndDumpfile(t *testing.T) {
+	// Forms accepted by TiDB's MySQL grammar must classify with UsesProgram=true, ReadOnly=false.
+	parsedCases := []struct {
+		sql        string
+		wantTables []string
+	}{
+		{"SELECT * FROM users INTO OUTFILE '/tmp/exfil'", []string{"users"}},
+		{"SELECT * FROM users INTO OUTFILE '/tmp/exfil' FIELDS TERMINATED BY ','", []string{"users"}},
+		{"SELECT 1 UNION SELECT 2 INTO OUTFILE '/tmp/exfil'", nil},
+	}
+	for _, tc := range parsedCases {
+		t.Run(short(tc.sql), func(t *testing.T) {
+			cl, err := sqlguard.Classify("mysql", tc.sql)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if !cl.UsesProgram || cl.ReadOnly {
+				t.Errorf("expected UsesProgram=true, ReadOnly=false for %q; got %+v", tc.sql, cl)
+			}
+			if !slicesEqual(cl.Tables, tc.wantTables) {
+				t.Errorf("tables = %v, want %v", cl.Tables, tc.wantTables)
+			}
+		})
+	}
+
+	// Forms outside TiDB's grammar (pre-FROM INTO OUTFILE, INTO DUMPFILE) must
+	// either fail closed with a parse error or flag UsesProgram=true, ReadOnly=false.
+	extraCases := []string{
+		"SELECT * INTO OUTFILE '/tmp/exfil' FROM users",
+		"SELECT * INTO DUMPFILE '/tmp/exfil' FROM users",
+		"SELECT * FROM users INTO DUMPFILE '/tmp/exfil'",
+	}
+	for _, sql := range extraCases {
+		t.Run("extra/"+short(sql), func(t *testing.T) {
+			cl, err := sqlguard.Classify("mysql", sql)
+			if err != nil {
+				return // fail-closed parse error is safe
+			}
+			if !cl.UsesProgram || cl.ReadOnly {
+				t.Errorf("BYPASS: %q parsed without UsesProgram=true, ReadOnly=false: %+v", sql, cl)
+			}
+		})
+	}
+}
+
 func short(s string) string {
 	s = strings.ReplaceAll(s, "\n", " ")
 	if len(s) > 50 {

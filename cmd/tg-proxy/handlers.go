@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/dimaggi-ai/tool-guard-core/pkg/audit"
@@ -167,9 +168,11 @@ func syncResultOutcomeToTrace(trace *domain.DecisionTrace, result *domain.Evalua
 }
 
 func (p *proxy) reloadHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", "POST")
-		writeJSON(w, http.StatusMethodNotAllowed, errBody("POST only"))
+	if !requireHTTPMethod(w, r, http.MethodPost) {
+		return
+	}
+	if p.approverToken != "" && !p.checkApproverToken(r) {
+		writeJSON(w, http.StatusUnauthorized, errBody("approver token missing or invalid"))
 		return
 	}
 	if err := p.reload(); err != nil {
@@ -206,19 +209,26 @@ func (p *proxy) evaluate(w http.ResponseWriter, r *http.Request) {
 	const maxBodyBytes = 1 << 20
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	body, err := io.ReadAll(r.Body)
-	if err == nil {
-		if dErr := validateJSONDepth(body, p.maxJSONDepth); dErr != nil {
-			writeJSON(w, http.StatusBadRequest, errBody("envelope rejected: "+dErr.Error()))
+	if err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, errBody("read body: "+err.Error()))
 			return
 		}
+		writeJSON(w, http.StatusBadRequest, errBody("read body: "+err.Error()))
+		return
 	}
-	if err != nil {
-		writeJSON(w, http.StatusRequestEntityTooLarge, errBody("read body: "+err.Error()))
+	if vErr := validateEnvelopeJSON(body, p.maxJSONDepth); vErr != nil {
+		writeJSON(w, http.StatusBadRequest, errBody("envelope rejected: "+vErr.Error()))
 		return
 	}
 	var env domain.ActionEnvelope
 	if err := json.Unmarshal(body, &env); err != nil {
 		writeJSON(w, http.StatusBadRequest, errBody("decode envelope: "+err.Error()))
+		return
+	}
+	if strings.ContainsAny(env.EnvelopeID, `/\`) {
+		writeJSON(w, http.StatusBadRequest, errBody("decode envelope: envelope_id must not contain '/' or '\\'"))
 		return
 	}
 	if env.EnvelopeID == "" {
@@ -295,43 +305,6 @@ func (p *proxy) evaluate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Velocity injection. Compute the trailing 1h/24h monetary window
-	// for this key and, unless the caller already supplied an
-	// agent_velocity block (authoritative ledger), inject the aggregates
-	// INCLUDING this prospective call so a `monetary_sum_1h > cap` rule
-	// fires on the call that crosses the line. We record the call into
-	// the window only if the final decision lets it proceed (below), so
-	// denied attempts never inflate the window.
-	var velWindow *velocityWindow
-	var velAmount float64
-	var velHasAmount bool
-	var velNow time.Time
-	if p.velocity != nil {
-		// Velocity is a security control against an agent that CONTROLS the
-		// envelope. env.Timestamp is client-supplied, so aggregating on it
-		// would let an attacker spread fragmented calls across fake hours and
-		// dodge the 1h window entirely. Use trusted SERVER wall-clock instead;
-		// env.Timestamp still stamps the audit trace (what the client claimed).
-		velNow = time.Now().UTC()
-		velWindow = p.velocity.windowFor(velocityKey(&env, p.velocityKeyBy))
-		if amt, aErr := env.Amount(); aErr == nil && amt > 0 {
-			velAmount, velHasAmount = amt, true
-		}
-		if env.Context.Verified.AgentVelocity == nil {
-			s1, c1, s24, c24 := velWindow.aggregate(velNow)
-			pCount := 0
-			if velHasAmount {
-				pCount = 1
-			}
-			env.Context.Verified.AgentVelocity = &domain.AgentVelocityContext{
-				MonetarySum1h:    s1 + velAmount,
-				MonetaryCount1h:  c1 + pCount,
-				MonetarySum24h:   s24 + velAmount,
-				MonetaryCount24h: c24 + pCount,
-			}
-		}
-	}
-
 	if len(policies) == 0 && p.failClosed {
 		reason := "no policies loaded; fail-closed engaged"
 		receipt := p.emitBoundaryDeny(&env, reason, mode, policySetHash)
@@ -346,51 +319,87 @@ func (p *proxy) evaluate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// safeEvaluate recovers a panic inside the deterministic engine (a bug
-	// in the engine or a malformed policy that slipped past validation) and
-	// turns it into an error instead of letting it propagate. Before this,
-	// a per-request evaluator panic had NO recovery at all: it unwound out
-	// of the handler into net/http's per-connection recover(), which just
-	// closes the connection — no response, no audit trace, no counter. That
-	// is worse than fail-open (there's at least a record when the engine
-	// runs to completion) and directly contradicts -fail-closed's promise.
-	//
-	// Deliberately NOT gated behind -fail-closed the way "no policies
-	// loaded" and "audit append failed" are: those are well-defined,
-	// intentional configuration states an operator can reason about and
-	// choose to allow through. A mid-evaluation panic isn't a state, it's a
-	// crash — there is no principled decision to fall back to, so
-	// fabricating an "allowed" result to honor -fail-closed=false would
-	// paper over a real defect with a decision we have no evidence for.
-	// Always deny; always audit; always count. This is stricter than
-	// -fail-closed=false's stated posture, and that's intentional.
-	result, evalErr := p.safeEvaluate(&env, policies, mode)
-	if evalErr != nil {
-		reason := fmt.Sprintf("policy evaluator error; failing closed (unconditional — see safeEvaluate): %v", evalErr)
-		receipt := p.emitBoundaryDeny(&env, reason, mode, policySetHash)
-		p.failClosedCount.Add(1)
-		p.denyCount.Add(1)
-		writeJSON(w, http.StatusInternalServerError, addDecisionReceipt(map[string]any{
-			"decision":        "denied",
-			"action_taken":    "denied",
-			"decision_reason": reason,
-			"effective_mode":  mode,
-		}, receipt))
-		return
-	}
-
-	// Tool-name spoof guard. When -unknown-tools-deny is set, any
-	// envelope whose tool_name is not declared in scope.tool_names of
-	// some loaded ENFORCEMENT policy is denied — even if a policy
-	// happened to match via tool_groups. This closes the family of
-	// variant names (DROP_TABLE, drop_tables, drop_table_v2).
+	// Tool-name spoof guard. When -unknown-tools-deny is set, any envelope
+	// whose tool_name is not declared in scope.tool_names of some loaded
+	// ENFORCEMENT policy is denied BEFORE invoking the evaluator (or any LLM
+	// judge) — closing the variant-name class without wasting engine/judge
+	// work on unconditionally denied calls.
+	var result *domain.EvaluationResult
+	var velWindow *velocityWindow
+	var velAmount float64
+	var velHasAmount bool
+	var velNow time.Time
 	if p.unknownToolsDeny && !engine.ToolNameKnown(env.ToolName, policies) {
-		// Counter increment happens once in the final switch, not
-		// here — earlier code double-counted unknown-tool denies.
-		applyOperationalDeny(result, fmt.Sprintf(
-			"tool_name %q is not declared in scope.tool_names of any loaded enforcement policy (--unknown-tools-deny)",
-			env.ToolName,
-		))
+		result = &domain.EvaluationResult{
+			Decision:       domain.DecisionDenied,
+			ActionTaken:    domain.ActionDenied,
+			EffectiveMode:  mode,
+			DecisionReason: fmt.Sprintf("tool_name %q is not declared in scope.tool_names of any loaded enforcement policy (--unknown-tools-deny)", env.ToolName),
+			RuleResults:    []domain.RuleResult{},
+		}
+	} else {
+		// Velocity injection. When -velocity-track is enabled, the server-side
+		// tracker is authoritative: ALWAYS compute and overwrite
+		// env.Context.Verified.AgentVelocity (never trusting caller-supplied
+		// velocity, which an attacker could otherwise zero out to bypass caps).
+		// Hold per-key velWindow.opMu across aggregate -> evaluate -> record so
+		// concurrent requests for the same key cannot race past a cap.
+		if p.velocity != nil {
+			velWindow = p.velocity.windowFor(velocityKey(&env, p.velocityKeyBy))
+			velWindow.opMu.Lock()
+			defer velWindow.opMu.Unlock()
+			// Use trusted SERVER wall-clock computed after acquiring opMu so
+			// events remain monotonic and callers cannot spread fake timestamps.
+			velNow = time.Now().UTC()
+			if amt, aErr := env.Amount(); aErr == nil && amt > 0 {
+				velAmount, velHasAmount = amt, true
+			}
+			s1, c1, s24, c24 := velWindow.aggregate(velNow)
+			pCount := 0
+			if velHasAmount {
+				pCount = 1
+			}
+			env.Context.Verified.AgentVelocity = &domain.AgentVelocityContext{
+				MonetarySum1h:    s1 + velAmount,
+				MonetaryCount1h:  c1 + pCount,
+				MonetarySum24h:   s24 + velAmount,
+				MonetaryCount24h: c24 + pCount,
+			}
+		}
+
+		// safeEvaluate recovers a panic inside the deterministic engine (a bug
+		// in the engine or a malformed policy that slipped past validation) and
+		// turns it into an error instead of letting it propagate. Before this,
+		// a per-request evaluator panic had NO recovery at all: it unwound out
+		// of the handler into net/http's per-connection recover(), which just
+		// closes the connection — no response, no audit trace, no counter. That
+		// is worse than fail-open (there's at least a record when the engine
+		// runs to completion) and directly contradicts -fail-closed's promise.
+		//
+		// Deliberately NOT gated behind -fail-closed the way "no policies
+		// loaded" and "audit append failed" are: those are well-defined,
+		// intentional configuration states an operator can reason about and
+		// choose to allow through. A mid-evaluation panic isn't a state, it's a
+		// crash — there is no principled decision to fall back to, so
+		// fabricating an "allowed" result to honor -fail-closed=false would
+		// paper over a real defect with a decision we have no evidence for.
+		// Always deny; always audit; always count. This is stricter than
+		// -fail-closed=false's stated posture, and that's intentional.
+		var evalErr error
+		result, evalErr = p.safeEvaluate(&env, policies, mode)
+		if evalErr != nil {
+			reason := fmt.Sprintf("policy evaluator error; failing closed (unconditional — see safeEvaluate): %v", evalErr)
+			receipt := p.emitBoundaryDeny(&env, reason, mode, policySetHash)
+			p.failClosedCount.Add(1)
+			p.denyCount.Add(1)
+			writeJSON(w, http.StatusInternalServerError, addDecisionReceipt(map[string]any{
+				"decision":        "denied",
+				"action_taken":    "denied",
+				"decision_reason": reason,
+				"effective_mode":  mode,
+			}, receipt))
+			return
+		}
 	}
 
 	traceID := fmt.Sprintf("trc-%d", time.Now().UnixNano())
@@ -408,6 +417,7 @@ func (p *proxy) evaluate(w http.ResponseWriter, r *http.Request) {
 		ToolGroup:              env.ToolGroup,
 		Amount:                 amount,
 		AmountParseStatus:      amountStatus,
+		ParametersRedacted:     append([]byte(nil), env.ParametersRedacted...),
 		Decision:               result.Decision,
 		ActionTaken:            result.ActionTaken,
 		DecisionReason:         result.DecisionReason,
@@ -421,7 +431,7 @@ func (p *proxy) evaluate(w http.ResponseWriter, r *http.Request) {
 		AppliedPrimaryCitation: result.AppliedPrimaryCitation,
 		SuggestedResponse:      result.SuggestedResponse,
 		IsNearMiss:             result.IsNearMiss,
-		EvaluationDurationMs:   0,
+		EvaluationDurationMs:   result.EvaluationDurationMs,
 		// Every llm_classify judge call, safe verdicts included.
 		JudgeEvaluations: result.JudgeEvaluations,
 	}
@@ -522,24 +532,37 @@ func (p *proxy) evaluate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if result.ActionTaken == domain.ActionEscalated {
-		writeJSON(w, http.StatusAccepted, addDecisionReceipt(map[string]any{
-			"decision":                 result.Decision,
-			"action_taken":             result.ActionTaken,
-			"decision_reason":          result.DecisionReason,
-			"effective_mode":           result.EffectiveMode,
-			"policies_matched":         result.PoliciesMatched,
-			"rules_evaluated":          result.RulesEvaluated,
-			"rules_triggered":          result.RulesTriggered,
-			"rule_results":             result.RuleResults,
-			"applied_rule_results":     result.AppliedRuleResults,
-			"primary_citation":         result.PrimaryCitation,
-			"applied_primary_citation": result.AppliedPrimaryCitation,
-			"is_near_miss":             result.IsNearMiss,
-			"suggested_response":       result.SuggestedResponse,
-			"envelope_id":              env.EnvelopeID,
-			"escalation_id":            env.EnvelopeID,
-			"poll_url":                 "/escalations/" + env.EnvelopeID,
-		}, receipt))
+		ruleResults := result.RuleResults
+		if ruleResults == nil {
+			ruleResults = []domain.RuleResult{}
+		}
+		appliedRuleResults := result.AppliedRuleResults
+		if appliedRuleResults == nil {
+			appliedRuleResults = []domain.RuleResult{}
+		}
+		respBody := map[string]any{
+			"decision":             result.Decision,
+			"action_taken":         result.ActionTaken,
+			"decision_reason":      result.DecisionReason,
+			"effective_mode":       result.EffectiveMode,
+			"policies_matched":     result.PoliciesMatched,
+			"rules_evaluated":      result.RulesEvaluated,
+			"rules_triggered":      result.RulesTriggered,
+			"rule_results":         ruleResults,
+			"applied_rule_results": appliedRuleResults,
+			"is_near_miss":         result.IsNearMiss,
+			"suggested_response":   result.SuggestedResponse,
+			"envelope_id":          env.EnvelopeID,
+			"escalation_id":        env.EnvelopeID,
+			"poll_url":             "/escalations/" + env.EnvelopeID,
+		}
+		if result.PrimaryCitation != nil {
+			respBody["primary_citation"] = result.PrimaryCitation
+		}
+		if result.AppliedPrimaryCitation != nil {
+			respBody["applied_primary_citation"] = result.AppliedPrimaryCitation
+		}
+		writeJSON(w, http.StatusAccepted, addDecisionReceipt(respBody, receipt))
 		return
 	}
 

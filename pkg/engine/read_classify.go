@@ -1,13 +1,13 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path"
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/dimaggi-ai/tool-guard-core/pkg/domain"
@@ -583,6 +583,8 @@ func ViolatesProtectedReadPaths(env *domain.ActionEnvelope, prefixes []string) (
 		hit    bool
 		reason string
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), protectBudget)
+	defer cancel()
 	done := make(chan verdict, 1)
 	protectRunning.Add(1)
 	go func() {
@@ -592,20 +594,27 @@ func ViolatesProtectedReadPaths(env *domain.ActionEnvelope, prefixes []string) (
 				done <- verdict{true, "protected path: the read check failed, so the call is denied by -protect-read-path"}
 			}
 		}()
-		hit, reason := violatesProtectedReadPaths(env, prefixes)
+		hit, reason := violatesProtectedReadPathsCtx(ctx, env, prefixes)
 		done <- verdict{hit, reason}
 	}()
 	select {
 	case v := <-done:
 		return v.hit, v.reason
-	case <-time.After(protectBudget):
+	case <-ctx.Done():
 		return true, fmt.Sprintf("protected path: the read check did not end in %s, so the call is denied by -protect-read-path", protectBudget)
 	}
 }
 
 func violatesProtectedReadPaths(env *domain.ActionEnvelope, prefixes []string) (bool, string) {
+	return violatesProtectedReadPathsCtx(context.Background(), env, prefixes)
+}
+
+func violatesProtectedReadPathsCtx(ctx context.Context, env *domain.ActionEnvelope, prefixes []string) (bool, string) {
 	if env == nil || len(prefixes) == 0 {
 		return false, ""
+	}
+	if ctx.Err() != nil {
+		return true, fmt.Sprintf("protected path: the read check did not end in %s, so the call is denied by -protect-read-path", protectBudget)
 	}
 	clean := expandPrefixes(prefixes)
 	if len(clean) == 0 {
@@ -631,7 +640,13 @@ func violatesProtectedReadPaths(env *domain.ActionEnvelope, prefixes []string) (
 			}
 		}
 		for _, fp := range targets {
+			if ctx.Err() != nil {
+				return true, fmt.Sprintf("protected path: the read check did not end in %s, so the call is denied by -protect-read-path", protectBudget)
+			}
 			for _, reading := range pathReadings(fp.value, dirs) {
+				if ctx.Err() != nil {
+					return true, fmt.Sprintf("protected path: the read check did not end in %s, so the call is denied by -protect-read-path", protectBudget)
+				}
 				for _, cand := range canonicalCandidates(reading) {
 					for _, prefix := range clean {
 						if matchProtected(cand, prefix) {
@@ -646,10 +661,16 @@ func violatesProtectedReadPaths(env *domain.ActionEnvelope, prefixes []string) (
 		}
 	}
 
+	if ctx.Err() != nil {
+		return true, fmt.Sprintf("protected path: the read check did not end in %s, so the call is denied by -protect-read-path", protectBudget)
+	}
 	if isShellTool(tool) || strings.EqualFold(strings.TrimSpace(env.ToolGroup), "shell") {
 		if cmd := firstString(params, "command", "cmd"); cmd != "" {
 			if namesProtectedRead(cmd, clean, dirs) {
 				return true, "protected path: shell command names a protected-read path denied by -protect-read-path"
+			}
+			if ctx.Err() != nil {
+				return true, fmt.Sprintf("protected path: the read check did not end in %s, so the call is denied by -protect-read-path", protectBudget)
 			}
 			if recursiveShellReachesDenied(cmd, clean, dirs) {
 				return true, "protected path: recursive shell command reaches a protected-read path from above, denied by -protect-read-path"
@@ -1705,14 +1726,15 @@ func expandReadRaw(raw string, vars map[string]string, cur []string) (string, bo
 	var b strings.Builder
 	i := 0
 	for i < len(raw) {
-		switch c := raw[i]; c {
-		case '\'':
-			j := strings.IndexByte(raw[i+1:], '\'')
-			if j < 0 {
+		if next, closed, ok := skipShellQuoteEnd(raw, i); ok {
+			if raw[i] == '$' || !closed {
 				return "", false
 			}
-			b.WriteString(raw[i+1 : i+1+j])
-			i += j + 2
+			b.WriteString(raw[i+1 : next-1])
+			i = next
+			continue
+		}
+		switch c := raw[i]; c {
 		case '"':
 			i++
 			for i < len(raw) && raw[i] != '"' {

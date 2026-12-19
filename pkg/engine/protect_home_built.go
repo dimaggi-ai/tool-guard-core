@@ -219,40 +219,19 @@ func ansiCWordValue(raw string) (string, bool) {
 	}
 	var b strings.Builder
 	for i := 0; i < len(raw); {
-		switch c := raw[i]; {
-		case c == '\'':
-			j := strings.IndexByte(raw[i+1:], '\'')
-			if j < 0 {
+		if next, closed, ok := skipShellQuoteEnd(raw, i); ok {
+			if !closed {
 				return "", false
 			}
-			b.WriteString(raw[i+1 : i+1+j])
-			i += j + 2
-		case c == '"':
-			j := strings.IndexByte(raw[i+1:], '"')
-			if j < 0 {
-				return "", false
+			if raw[i] == '\'' {
+				b.WriteString(raw[i+1 : next-1])
+				i = next
+				continue
 			}
-			part := raw[i+1 : i+1+j]
-			if strings.ContainsAny(part, "$`\\") {
-				return "", false
-			}
-			b.WriteString(part)
-			i += j + 2
-		case c == '$' && i+1 < len(raw) && raw[i+1] == '\'':
 			// bash finds the closing quote first, a backslash always
 			// pairing with the next byte ($'\c\'' does not end at \'),
 			// and only then decodes the escapes between.
-			end := i + 2
-			for end < len(raw) && raw[end] != '\'' {
-				if raw[end] == '\\' {
-					end++
-				}
-				end++
-			}
-			if end >= len(raw) {
-				return "", false
-			}
-			body := raw[i+2 : end]
+			body := raw[i+2 : next-1]
 			for k := 0; k < len(body); {
 				if body[k] != '\\' {
 					b.WriteByte(body[k])
@@ -266,7 +245,21 @@ func ansiCWordValue(raw string) (string, bool) {
 				b.WriteString(n)
 				k += 1 + used
 			}
-			i = end + 1
+			i = next
+			continue
+		}
+		switch c := raw[i]; {
+		case c == '"':
+			j := strings.IndexByte(raw[i+1:], '"')
+			if j < 0 {
+				return "", false
+			}
+			part := raw[i+1 : i+1+j]
+			if strings.ContainsAny(part, "$`\\") {
+				return "", false
+			}
+			b.WriteString(part)
+			i += j + 2
 		case c == '\\':
 			if i+1 >= len(raw) {
 				return "", false

@@ -161,7 +161,7 @@ spec:
     spec:
       containers:
         - name: tg-proxy
-          image: ghcr.io/dimaggi-ai/tool-guard-core:0.8.1
+          image: tool-guard-core:0.9.0
           args:
             - -listen=:9090
             - -policy-dir=/etc/tg/policies
@@ -197,12 +197,11 @@ The audit log is the source of truth for `tg verify`. Use a `PVC` for
 durability across pod restarts, and rotate the log on a schedule that
 matches your evidence-pack windows (per-day or per-week is typical).
 
-> **Image note:** tagged releases publish multi-arch images to
-> `ghcr.io/dimaggi-ai/tool-guard-core` via the GoReleaser pipeline in
-> this repo, so the manifest above works as-is once a release is
-> tagged. To run from source before a tagged release exists, build and
-> push your own image with the [minimal Dockerfile](#minimal-dockerfile)
-> below and override `image:`.
+> **Image note:** build the image locally from the repository `Dockerfile`
+> (or the [minimal Dockerfile](#minimal-dockerfile) below) and push it to
+> your cluster's container registry, then set `image:` to that reference.
+> (Release workflows also push to `ghcr.io/dimaggi-ai/tool-guard-core`,
+> which requires registry credentials unless the package is public.)
 
 ---
 
@@ -291,7 +290,7 @@ func (g *Guard) Check(ctx context.Context, env *domain.ActionEnvelope) (bool, *d
     }
     // Append to the audit chain. Use the CANONICAL hash
     // (ComputeCanonicalTraceHash) - it covers the decision and the
-    // fields that produce it (the exact current set is canonicalTraceV2 in
+    // fields that produce it (the exact current set is canonicalTraceV3 in
     // pkg/audit/canonical.go) and is what `tg verify` recomputes. The
     // legacy ComputeTraceHash covers only six identity fields and will
     // not verify.
@@ -421,7 +420,13 @@ func (s *Server) CallTool(ctx context.Context, req CallToolRequest) (CallToolRes
         Timestamp:  time.Now().UTC(),
         EnvelopeID: uuid.NewString(),
     }
-    ok, result := guard.Check(ctx, env)
+    ok, result, err := guard.Check(ctx, env)
+    if err != nil {
+        return CallToolResult{
+            IsError: true,
+            Content: []TextContent{{Type: "text", Text: "policy check failed: " + err.Error()}},
+        }, nil
+    }
     if !ok {
         return CallToolResult{
             IsError: true,

@@ -23,34 +23,45 @@ guard catching it after the fact — do it right the first time.
    diverged — resolve that with a real merge/rebase before continuing.
    Don't tag a branch that isn't `main`.
 
-2. **Snapshot the policies from the release commit — BEFORE tagging.**
+2. **Snapshot the policies BEFORE harness measurement and tagging.**
    The tag-triggered release workflow runs the test suite at the tag,
    and `TestPolicyCompatCoverage` requires the tag's own snapshot to
    exist in that tree — a snapshot committed after tagging can never
-   reach the immutable tag, and every release would fail before
-   GoReleaser. So the snapshot commit must be the commit you tag:
+   reach the immutable tag, and a snapshot committed *after*
+   `make verify-harnesses` would change measured policy files if not
+   landed first. Commit the snapshot first, then run `make verify-harnesses`
+   (when harness evidence must be refreshed) and commit the resulting
+   evidence/docs:
    ```bash
    scripts/snapshot-policies.sh vX.Y.Z HEAD
    git add testdata/policy-compat/vX.Y.Z
    git commit -m "test: policy-compat snapshot for vX.Y.Z"
+   # If measured code/policies changed, refresh release harness evidence now:
+   # make verify-harnesses
+   # git add docs/evidence/harness-manifest.json docs/support-matrix.md
+   # git commit -m "docs: refresh harness evidence for vX.Y.Z"
    git push origin main
    ```
 
-3. **Tag `main`'s new HEAD locally, then verify the Go and Python
-   artifacts before publishing the tag:**
+3. **Run `make release-binding` and verify the Go and Python artifacts
+   BEFORE pushing the immutable tag:**
    ```bash
+   make release-binding
    git tag -a vX.Y.Z -m "Tool Guard Core vX.Y.Z"
    rm -rf .git/go-reproducible dist/python
    bash scripts/verify-go-reproducible.sh .git/go-reproducible --release
    bash scripts/verify-python-reproducible.sh dist/python
-   python scripts/verify-python-dist.py dist/python --expected-version X.Y.Z
+   python3 scripts/verify-python-dist.py dist/python --expected-version X.Y.Z
    ```
-   `setuptools-scm` derives the final version from the local tag, so this
-   exact-version check cannot run before the tag exists. Both
-   reproducibility scripts refuse a nonempty output directory, so the `rm`
-   line clears output from an earlier run or release. The tag is still
-   local at this point. If any verification command fails, delete or correct the local
-   tag and fix the release commit; do not push the tag.
+   `make release-binding` confirms the retained harness manifest binds to
+   the exact source tree and measured `tg` binary before you push an
+   immutable `v*` tag. `setuptools-scm` derives the final Python version
+   from the local tag, so the Python exact-version check runs against the
+   local tag. Both reproducibility scripts refuse a nonempty output
+   directory, so the `rm` line clears output from an earlier run or
+   release. The tag is still local at this point. If any verification
+   command fails, delete or correct the local tag and fix the release
+   commit; do not push the tag.
 
 4. **Push the tag** (this triggers `.github/workflows/release.yml`,
    which builds, runs GoReleaser, and publishes the GitHub Release +

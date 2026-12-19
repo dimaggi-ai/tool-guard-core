@@ -33,6 +33,11 @@ type classifier struct{}
 
 func (classifier) Dialect() string { return Dialect }
 
+type tableRef struct {
+	name      string
+	qualified bool
+}
+
 func (c classifier) Classify(in string) (sqlguard.Classification, error) {
 	// Pre-classifier: rqlite/sql doesn't grammar-parse some SQLite
 	// statements that are nevertheless real (VACUUM, ATTACH DATABASE,
@@ -50,6 +55,7 @@ func (c classifier) Classify(in string) (sqlguard.Classification, error) {
 	cl := sqlguard.Classification{Dialect: Dialect, StmtCount: len(stmts)}
 
 	funcSet := map[string]struct{}{}
+	tableSet := map[string]struct{}{}
 	for _, stmt := range stmts {
 		kind := topLevelKind(stmt)
 		cl.TopLevelKinds = append(cl.TopLevelKinds, kind)
@@ -61,7 +67,19 @@ func (c classifier) Classify(in string) (sqlguard.Classification, error) {
 		if _, ok := stmt.(*sql.CreateTriggerStatement); ok {
 			cl.UsesDynamicSQL = true
 		}
-		collectFunctions(stmt, funcSet)
+		w := &astWalker{
+			funcs:    funcSet,
+			cteNames: map[string]struct{}{},
+		}
+		sql.Walk(w, stmt)
+		for _, tr := range w.tables {
+			if !tr.qualified {
+				if _, isCTE := w.cteNames[tr.name]; isCTE {
+					continue
+				}
+			}
+			tableSet[tr.name] = struct{}{}
+		}
 	}
 	if len(funcSet) > 0 {
 		cl.Functions = make([]string, 0, len(funcSet))
@@ -73,8 +91,15 @@ func (c classifier) Classify(in string) (sqlguard.Classification, error) {
 		sort.Strings(cl.Functions)
 		sort.Strings(cl.FunctionsQualified)
 	}
+	if len(tableSet) > 0 {
+		cl.Tables = make([]string, 0, len(tableSet))
+		for tbl := range tableSet {
+			cl.Tables = append(cl.Tables, tbl)
+		}
+		sort.Strings(cl.Tables)
+	}
 
-	cl.ReadOnly = cl.IsPureSelect() && !cl.UsesDynamicSQL && !cl.UsesProgram
+	cl.ReadOnly = cl.IsPureSelect() && !cl.UsesDynamicSQL && !cl.UsesProgram && !cl.MutatesViaCTE
 	return cl, nil
 }
 
@@ -137,29 +162,68 @@ func topLevelKind(stmt sql.Statement) sqlguard.Kind {
 	return sqlguard.KindOther
 }
 
-// collectFunctions walks the statement tree pulling out function-call
-// names. rqlite/sql's AST has a Walk function we hook into via a
-// minimal visitor.
-func collectFunctions(stmt sql.Statement, out map[string]struct{}) {
-	sql.Walk(walker{out: out}, stmt)
+type astWalker struct {
+	funcs    map[string]struct{}
+	cteNames map[string]struct{}
+	tables   []tableRef
 }
 
-type walker struct {
-	out map[string]struct{}
+func (w *astWalker) addTable(schema, name *sql.Ident) {
+	if name == nil || name.Name == "" {
+		return
+	}
+	tbl := strings.ToLower(name.Name)
+	if schema != nil && schema.Name != "" {
+		w.tables = append(w.tables, tableRef{
+			name:      strings.ToLower(schema.Name) + "." + tbl,
+			qualified: true,
+		})
+		return
+	}
+	w.tables = append(w.tables, tableRef{name: tbl, qualified: false})
 }
 
-func (w walker) Visit(node sql.Node) (sql.Visitor, sql.Node, error) {
-	if call, ok := node.(*sql.Call); ok {
-		if call.Name != nil {
-			name := strings.ToLower(call.Name.Name)
-			if name != "" {
-				w.out[name] = struct{}{}
+func (w *astWalker) Visit(node sql.Node) (sql.Visitor, sql.Node, error) {
+	switch n := node.(type) {
+	case *sql.Call:
+		if n.Name != nil && n.Name.Name != "" {
+			w.funcs[strings.ToLower(n.Name.Name)] = struct{}{}
+		}
+	case *sql.WithClause:
+		for _, cte := range n.CTEs {
+			if cte == nil {
+				continue
+			}
+			if cte.TableName != nil && cte.TableName.Name != "" {
+				w.cteNames[strings.ToLower(cte.TableName.Name)] = struct{}{}
+			}
+			// rqlite/sql's Walk does not descend into WithClause.CTEs,
+			// so walk each CTE query explicitly to collect both tables
+			// and functions referenced inside CTE bodies.
+			if cte.Select != nil {
+				sql.Walk(w, cte.Select)
 			}
 		}
+	case *sql.QualifiedTableName:
+		w.addTable(n.Schema, n.Name)
+	case *sql.InsertStatement:
+		w.addTable(n.Schema, n.Table)
+	case *sql.CreateTableStatement:
+		w.addTable(n.Schema, n.Name)
+	case *sql.DropTableStatement:
+		w.addTable(n.Schema, n.Name)
+	case *sql.AlterTableStatement:
+		w.addTable(n.Schema, n.Name)
+	case *sql.CreateIndexStatement:
+		w.addTable(n.Schema, n.Table)
+	case *sql.CreateTriggerStatement:
+		w.addTable(nil, n.Table)
+	case *sql.CreateVirtualTableStatement:
+		w.addTable(n.Schema, n.Name)
 	}
 	return w, node, nil
 }
 
-func (w walker) VisitEnd(node sql.Node) (sql.Node, error) {
+func (w *astWalker) VisitEnd(node sql.Node) (sql.Node, error) {
 	return node, nil
 }

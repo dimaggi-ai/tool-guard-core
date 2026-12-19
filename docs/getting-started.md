@@ -28,7 +28,9 @@ bin/battle-test   # adversarial harness driving a local Ollama model
 bin/example-chain # generator for the sample audit chain
 ```
 
-The default build is pure Go, statically linked, ~10 MB. No cgo.
+The default builds are pure Go and statically linked (no cgo): `tg-proxy` is
+~12 MB stripped (`-s -w`) and `tg` is ~23 MB stripped (including native
+Sigstore/TUF release verification for `tg upgrade`).
 
 ## 2. Lint a policy
 

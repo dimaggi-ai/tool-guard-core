@@ -463,9 +463,9 @@ func TestPubXShellStructure(t *testing.T) {
 		{`for f in a b; do git add "$f"; done`, []pubXStep{{K: "git-add", P: s("a")}, {K: "git-add", P: s("b")}}, ""},
 		{`while read f; do git add "$f"; done < list`, []pubXStep{{K: "git-add", PU: true}}, ""},
 		{"coproc git push", []pubXStep{{K: "git-push"}}, ""},
-		// Command substitution: not read. Not listed in limit 8 (gap).
-		{"echo $(git add -A)", nil, ""},
-		{"x=$(git push)", nil, ""},
+		// Command substitution: read as a nested command.
+		{"echo $(git add -A)", []pubXStep{{K: "git-add", All: true}}, ""},
+		{"x=$(git push)", []pubXStep{{K: "git-push"}}, ""},
 		// sh -c, bash -c and eval: the text is read as a command.
 		{"sh -c 'git add -A'", []pubXStep{{K: "git-add", All: true}}, ""},
 		{`bash -c "git push"`, []pubXStep{{K: "git-push"}}, ""},

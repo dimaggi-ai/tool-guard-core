@@ -5,8 +5,10 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tarfile
 import tempfile
 import unittest
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -29,7 +31,9 @@ class ReproducibilityTests(unittest.TestCase):
         self.binary.parent.mkdir()
         self.binary.write_bytes(b"binary")
         self.archive = self.dist / "release.tar.gz"
-        self.archive.write_bytes(b"archive")
+        with tarfile.open(self.archive, "w:gz") as archive:
+            for name in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "third_party/gitleaks/LICENSE"):
+                archive.add(ROOT / name, arcname=name)
         self.artifacts = [
             {"type": "Binary", "path": "dist/tg_linux_amd64_v1/tg"},
             {"type": "Archive", "path": "dist/release.tar.gz"},
@@ -80,6 +84,23 @@ class ReproducibilityTests(unittest.TestCase):
 
     def test_matching_archive_passes(self):
         self.gate.verify(self.evidence(), self.archive)
+
+    def test_windows_archive_notices(self):
+        path = self.dist / "release.zip"
+        for case in ("complete", "missing", "changed"):
+            with zipfile.ZipFile(path, "w") as archive:
+                for name in self.gate.NOTICES:
+                    if name == "third_party/gitleaks/LICENSE" and case == "missing":
+                        continue
+                    if name == "NOTICE" and case == "changed":
+                        archive.writestr(name, b"outdated")
+                    else:
+                        archive.write(ROOT / name, name)
+            if case == "complete":
+                self.gate.verify_notices(path)
+            else:
+                with self.assertRaises(ValueError):
+                    self.gate.verify_notices(path)
 
     def test_mismatch_fails_before_sbom(self):
         evidence = self.evidence()

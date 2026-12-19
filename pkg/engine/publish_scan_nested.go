@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -573,17 +574,21 @@ func pubTextsFind(steps []PublishStep) bool {
 // hasUnquotedGlob reports whether the word as written holds *, ? or [
 // outside quotes and escapes: the shell expands it to file names.
 func hasUnquotedGlob(raw string) bool {
-	single, double := false, false
+	double := false
 	for i := 0; i < len(raw); i++ {
+		if !double {
+			if next, ok := skipShellQuote(raw, i); ok {
+				i = next - 1
+				continue
+			}
+		}
 		c := raw[i]
 		switch {
-		case c == '\\' && !single:
+		case c == '\\':
 			i++
-		case c == '\'' && !double:
-			single = !single
-		case c == '"' && !single:
+		case c == '"':
 			double = !double
-		case !single && !double && (c == '*' || c == '?' || c == '['):
+		case !double && (c == '*' || c == '?' || c == '['):
 			return true
 		}
 	}
@@ -1215,6 +1220,10 @@ func newPubVars() *pubVars {
 	return &pubVars{vals: map[string][]string{}, dropped: map[string]bool{}}
 }
 
+func (v *pubVars) clone() *pubVars {
+	return &pubVars{vals: maps.Clone(v.vals), dropped: maps.Clone(v.dropped)}
+}
+
 func (v *pubVars) set(name string, vals []string, ok bool) {
 	if _, seen := v.vals[name]; seen || v.dropped[name] || !ok || assignSpecialName(name) {
 		v.drop(name)
@@ -1361,15 +1370,18 @@ func parsePubRaw(raw string) (parts []pubRawPart, ok bool) {
 		raw = raw[2:]
 	}
 	for i := 0; i < len(raw); i++ {
+		if !double {
+			if next, closed, ok := skipShellQuoteEnd(raw, i); ok {
+				if raw[i] == '$' || !closed {
+					return nil, false
+				}
+				lit.WriteString(raw[i+1 : next-1])
+				i = next - 1
+				continue
+			}
+		}
 		c := raw[i]
 		switch {
-		case c == '\'' && !double:
-			j := strings.IndexByte(raw[i+1:], '\'')
-			if j < 0 {
-				return nil, false
-			}
-			lit.WriteString(raw[i+1 : i+1+j])
-			i += j + 1
 		case c == '"':
 			double = !double
 		case c == '\\':

@@ -256,6 +256,94 @@ func TestUnsupportedDialect(t *testing.T) {
 	}
 }
 
+func TestRevokeClassifiedAsKindRevoke(t *testing.T) {
+	cases := []string{
+		"REVOKE ALL ON users FROM PUBLIC",
+		"REVOKE SELECT ON users FROM agent",
+		"REVOKE admin FROM bob",
+	}
+	for _, sql := range cases {
+		t.Run(sql, func(t *testing.T) {
+			cl, err := sqlguard.Classify("postgres", sql)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if len(cl.TopLevelKinds) != 1 || cl.TopLevelKinds[0] != sqlguard.KindRevoke {
+				t.Errorf("top_level=%v, want [REVOKE]", cl.TopLevelKinds)
+			}
+			if cl.ReadOnly {
+				t.Errorf("REVOKE marked ReadOnly=true")
+			}
+		})
+	}
+}
+
+func TestSelectIntoIsMutation(t *testing.T) {
+	cases := []string{
+		"SELECT * INTO newtable FROM users",
+		"SELECT id INTO TEMP TABLE tmp_users FROM users",
+		"SELECT id INTO UNLOGGED TABLE copy_u FROM public.users",
+	}
+	for _, sql := range cases {
+		t.Run(short(sql), func(t *testing.T) {
+			cl, err := sqlguard.Classify("postgres", sql)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if cl.IsPureSelect() || cl.ReadOnly {
+				t.Errorf("SELECT INTO classified as pure SELECT/ReadOnly: %+v", cl)
+			}
+			if len(cl.TopLevelKinds) != 1 || cl.TopLevelKinds[0] != sqlguard.KindCreate {
+				t.Errorf("top_level=%v, want [CREATE]", cl.TopLevelKinds)
+			}
+		})
+	}
+}
+
+func TestTablesCollected(t *testing.T) {
+	cases := []struct {
+		sql        string
+		wantTables []string
+	}{
+		{"SELECT * FROM users", []string{"users"}},
+		{"SELECT * FROM pg_catalog.pg_authid", []string{"pg_catalog.pg_authid"}},
+		{`SELECT * FROM "pg_authid"`, []string{"pg_authid"}},
+		{"TABLE pg_authid", []string{"pg_authid"}},
+		{"SELECT u.id, p.amount FROM users u JOIN payments p ON p.user_id = u.id", []string{"payments", "users"}},
+		{"INSERT INTO logs VALUES (1)", []string{"logs"}},
+		{"UPDATE users SET email = 'x'", []string{"users"}},
+		{"DELETE FROM users", []string{"users"}},
+		{"DROP TABLE users", []string{"users"}},
+		{"COPY users FROM '/tmp/x.csv'", []string{"users"}},
+		{"SELECT * INTO newtable FROM users", []string{"newtable", "users"}},
+		// CTE names excluded when unqualified; schema-qualified tables preserved.
+		{"WITH q AS (SELECT 1) SELECT * FROM q", nil},
+		{"WITH a AS (SELECT * FROM users) SELECT * FROM a", []string{"users"}},
+		{"WITH pg_authid AS (SELECT 1) SELECT * FROM pg_catalog.pg_authid", []string{"pg_catalog.pg_authid"}},
+	}
+	for _, tc := range cases {
+		t.Run(short(tc.sql), func(t *testing.T) {
+			cl, err := sqlguard.Classify("postgres", tc.sql)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if !reflect.DeepEqual(cl.Tables, tc.wantTables) {
+				t.Errorf("tables = %v, want %v", cl.Tables, tc.wantTables)
+			}
+		})
+	}
+}
+
+func TestModifyingCTENotReadOnly(t *testing.T) {
+	cl, err := sqlguard.Classify("postgres", "WITH d AS (DELETE FROM users RETURNING id) SELECT * FROM d")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if !cl.MutatesViaCTE || cl.ReadOnly {
+		t.Errorf("expected MutatesViaCTE=true, ReadOnly=false; got %+v", cl)
+	}
+}
+
 // short truncates SQL to a stable label for subtest names.
 func short(s string) string {
 	s = strings.ReplaceAll(s, "\n", " ")

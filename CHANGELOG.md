@@ -6,22 +6,12 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [0.9.0] — 2026-12-16
+## [0.9.0] — 2026-12-19
 
 ### Review corrections
 
-- `tg hook` keeps the protected-path check of commit 22ed838, the state of
-  the 0.9.0 code before its pre-release review, unchanged, as a floor. When the
-  new protected-path checks allow a call, the hook also runs that check. When
-  that check denies a call, the hook denies it and gives that check's
-  reason. So for the paths named with
-  `-protect-path`, the hook denies every call that 22ed838 denies. The floor
-  covers only the protected-path check. The policy rules read a call as
-  22ed838 read it: a shell command is split into words as bash splits it,
-  and a path is resolved through its symbolic links. An `apply_patch` target
-  is also read as 22ed838 read it: a relative target joined to a cwd that
-  starts with `/`, with `DIR/..` removed, so
-  `.claude/commands/../settings.json` is read as `.claude/settings.json`.
+- `tg hook` now checks protected paths with one engine. Regression tests
+  cover earlier denials for shell commands and `apply_patch` targets.
 - The pre-release review found calls that wrote to a path named with
   `-protect-path` and were allowed. `tg hook` now denies them:
   - a redirect target that holds a brace list, such as `> {P,}`. This
@@ -113,27 +103,14 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `{-9223372036854775808..0}`, is read as its text, as bash keeps it.
 - The hook reads brace lists, escapes and nested texts within a work counter.
   A command that goes over the counter is denied. Some calls take seconds to check.
-  Measured on one Linux machine with no other load, with the coding-agent
-  shell policy and `-protect-path`, median of 3 runs, with the time of
-  22ed838 in parentheses: the 300 commands `cd a0*` to `cd a299*` in one
-  call, 4.3 s (0.01 s); 2,000 words such as `lnk/../f`, where `lnk` is a
-  symbolic link, 1.2 s (0.66 s); ten words of 4,000 nested brace lists,
-  0.60 s (0.55 s); `echo x > /;*`, 1.3 s (1.3 s); and
-  `ssh h{ost 'echo x >!{,/;}*'`, 7.9 s (7.9 s). With a load average of 20,
-  each time is about 1.6 times larger, and the last call is denied on the
-  9 s limit.
 - The new checks do not look into a network or FUSE file system, because a
   lookup there can wait without end. A command that can write is denied
   when a path or pattern in it reaches such a mount, as in `cp a M/x` where
   `M` is such a mount: a link there can lead to the protected path. When the
   working directory is on such a mount, a command that writes a relative
   path is denied with the reason "a command whose working directory is on a
-  network or FUSE file system". The floor, the check of 22ed838, does look
-  up paths on such a mount. A hook call that does not end in 9 s is
-  denied, so the hook prints a decision within 10 s unless the system stops
-  the process first, for example on a memory limit. On one Linux machine,
-  an `apply_patch` call with 64 files, 8 work directories and 40,000 other
-  keys used at most 49 MB.
+  network or FUSE file system". The hook denies calls that
+  exceed its time limit.
 - Calls that write no protected path stay allowed, such as a write to
   `/dev/stdout` or `/proc/sys/vm/drop_caches`, an empty word after the text
   of `bash -c`, and a relative `apply_patch` target such as `bin/run.sh`,
@@ -141,11 +118,6 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   path stay allowed too, such as `python3 -c 'print({"a":1,"b":{"c":2}})'`,
   an `awk` program such as `awk '{a[$1]++} END{for(k in a) print k}'` and a
   `kubectl` `jsonpath` such as `'{.items[0].metadata.name}'`.
-- Some calls that write no protected path are now denied: 0.8.1 allows
-  them, and the floor, the check of 22ed838, denies them. Examples are
-  `bash -e -c 'cat P'`, `echo '{"a":[1,2],"b":{"c":"d"}}' > out.json`,
-  `curl -d '{"items":[1,2],"meta":{"k":"v"}}' URL` and
-  `touch file{1..100}.txt`.
 - `-dispatch` now reads the shell tool of every dialect, such as
   `run_command`, not only `Bash`. A command it does not classify is no longer
   allowed. Another tool is read as a shell command only when it carries a
@@ -155,7 +127,7 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 - With `-escalate-as deny`, the audit record of a converted escalation now
   says `denied` and gives the conversion as the reason. The reason the hook
   returns also names the rule, such as `Escalated by: [escalate-git]`.
-- [`policies/README.md`](policies/README.md) lists all ten shipped policies.
+- [`policies/README.md`](policies/README.md) lists all 11 shipped policies.
 
 - The example shell policy now matches recursive and force flags as separate
   words of the `rm` command. Plain `rm` of a path with `-r` or `-f` letters
@@ -197,9 +169,11 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   now count as one value toward the alias limit.
 
 - Release publication now requires the retained harness manifest to match the
-  release source and verifier. The workflow checks source provenance without
-  the original measured binary; `make release-binding` still checks that
-  binary. The historical manifest blocks release until a new measurement.
+  release source, verifier, and measured `tg` binary (`release.yml` rebuilds
+  `tg` at the manifest commit with `scripts/rebuild-measured-tg.sh` and checks
+  its SHA-256 alongside source provenance; `make release-binding` also checks
+  the local binary). The historical manifest blocks release until a new
+  measurement.
 - The example wrapper requires one JSON object with a valid decision in the
   expected dialect field before returning a response.
 - Native-write allow controls require a matching hook record for the expected
@@ -1359,15 +1333,6 @@ the project adheres to [Semantic Versioning](https://semver.org/).
     directory.
 - `awk '/a|b/ {print}'` is now allowed. Before, the `|` in the regular
   expression was read as a pipe.
-- `echo '*/*'` and `ls -d */*` in a large directory such as `$HOME` were
-  denied after 8 s: the frozen protected-path check of 22ed838, which runs
-  after the current check allows a call, timed out on them. A Bash command
-  made only of `echo`, `printf` (not `-v`), `ls`, `du`, `stat`, `pwd`,
-  `true`, `basename`, `dirname`, `realpath` and `readlink`, and of `head`,
-  `tail`, `wc`, `sort` and `uniq` with no file operand and no long option,
-  joined by `;`, `&&`, `||`, `|` or `&`, with no `< > $ \` ( ) { } \ #` or
-  line break, now skips that check; such a command writes no file. It also fixes
-  `echo '["HOME", "SETTINGS"]'`, which went over its directory limit.
 - The credential read rule (`coding_agent_reads.yaml`,
   `-protect-read-path`) denied `echo *`, `ls *`, `du -sh *` and
   `stat *` in `$HOME`, because a bare glob can match `~/.ssh`. A bare
@@ -2384,7 +2349,7 @@ They reported the same set independently. Each fix carries a test.
   carry `"_canonical_v": "v2"` on records that hold no `schema_version`,
   `engine_version` or `policy_set_hash`. Such a chain does not verify: the v2
   encoder requires provenance the writer never stamped. Measured on a live
-  46,693-record archive (2026-11-12 onward) with the 0.8.2 binary and with
+  46,693-record archive (2026-11-12 onward) with the 0.8.1 binary and with
   this build, identically: `first_failure_at: 1, canonical v2 trace requires
   schema_version "v2"`. The verifier does not re-read those records as v1,
   because doing so would let someone strip provenance from a genuine v2

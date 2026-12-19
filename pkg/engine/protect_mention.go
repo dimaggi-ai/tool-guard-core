@@ -219,6 +219,13 @@ func windowsNativeSlashes(s string, keepOps bool) string {
 	var due []hereDocDue
 	single, double := false, false
 	for i := 0; i < len(s); i++ {
+		if !single && !double && s[i] == '$' && i+1 < len(s) && s[i+1] == '\'' {
+			if next, ok := skipShellQuote(s, i); ok {
+				b.WriteString(s[i:next])
+				i = next - 1
+				continue
+			}
+		}
 		c := s[i]
 		switch {
 		case c == '\\':
@@ -995,12 +1002,15 @@ func isProtectedBase(form string, prefixes []string) bool {
 // directory is used: `cd DIR`, `pushd DIR`, `env -C DIR`, `CDPATH=DIR` and
 // `HOME=DIR` all count, and so does a relative fragment under a directory
 // found before it (cd ~ && cd .claude). This can add a deny and cannot remove
-// one. It holds at most maxProtectedBases directories; the net reads the
-// directories of a command that names more (netCheck).
-func protectedBases(toks []shellToken, frags, homeAlts, inherited, prefixes []string) (bases []string) {
+// one. Report overflow so callers never rely on a partial list.
+func protectedBases(toks []shellToken, frags, homeAlts, inherited, prefixes []string) (bases []string, overflow bool) {
 	seen := map[string]bool{}
 	add := func(b string) {
 		if !seen[b] {
+			if len(bases) == maxProtectedBases {
+				overflow = true
+				return
+			}
 			seen[b] = true
 			bases = append(bases, b)
 		}
@@ -1044,8 +1054,8 @@ func protectedBases(toks []shellToken, frags, homeAlts, inherited, prefixes []st
 				add(dir)
 			}
 		}
-		if len(bases) >= maxProtectedBases {
-			return bases
+		if overflow {
+			return bases, overflow
 		}
 	}
 	for round := 0; round < 4; round++ {
@@ -1061,15 +1071,15 @@ func protectedBases(toks []shellToken, frags, homeAlts, inherited, prefixes []st
 					add(form)
 				}
 			}
-			if len(bases) >= maxProtectedBases {
-				return bases
+			if overflow {
+				return bases, overflow
 			}
 		}
 		if len(bases) == before {
 			break
 		}
 	}
-	return bases
+	return bases, overflow
 }
 
 // cdDirectories returns the directories a cd operand can name: the operand,
@@ -1456,16 +1466,17 @@ type quotedChar struct {
 // for a quote that does not close.
 func quotedChars(raw string) (out []quotedChar, ok bool) {
 	for i := 0; i < len(raw); i++ {
-		switch c := raw[i]; c {
-		case '\'':
-			j := strings.IndexByte(raw[i+1:], '\'')
-			if j < 0 {
+		if next, closed, isQ := skipShellQuoteEnd(raw, i); isQ {
+			if raw[i] == '$' || !closed {
 				return nil, false
 			}
-			for k := i + 1; k < i+1+j; k++ {
+			for k := i + 1; k < next-1; k++ {
 				out = append(out, quotedChar{raw[k], true})
 			}
-			i += j + 1
+			i = next - 1
+			continue
+		}
+		switch c := raw[i]; c {
 		case '"':
 			j := i + 1
 			for ; j < len(raw) && raw[j] != '"'; j++ {

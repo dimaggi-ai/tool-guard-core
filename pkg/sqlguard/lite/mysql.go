@@ -5,14 +5,10 @@ import (
 	"strings"
 
 	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard"
+	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard/internal/lexer"
 )
 
 const dialectMySQL = "mysql"
-
-var mysqlQuirks = DialectQuirks{
-	BacktickIdentifiers:    true,
-	DoubleQuoteIdentifiers: true,
-}
 
 func init() {
 	sqlguard.Register(&mysqlClassifier{})
@@ -26,18 +22,50 @@ func (m mysqlClassifier) Classify(in string) (sqlguard.Classification, error) {
 	if strings.TrimSpace(in) == "" {
 		return sqlguard.Classification{}, fmt.Errorf("mysql parse: empty input")
 	}
-	stripped, err := StripCommentsAndStrings(in, mysqlQuirks)
+	tokens, err := lexer.Lex(in, lexer.MySQLOptions)
 	if err != nil {
-		return sqlguard.Classification{}, fmt.Errorf("mysql parse: %w", err)
+		return sqlguard.Classification{}, fmt.Errorf("mysql parse: %w", mapLexerErr(err))
 	}
-	parts := SplitTopLevelStatements(stripped)
-	if len(parts) == 0 {
+	cl, err := classifyMySQLTokens(tokens)
+	if err != nil {
+		return sqlguard.Classification{}, err
+	}
+
+	// Defense-in-depth for MySQL ANSI_QUOTES parser differential:
+	// when the input contains `\"` and default-mode MySQL sees a benign
+	// pure SELECT, also check under ANSI_QUOTES ("..." without backslash
+	// escapes) so `SELECT "a\"; DELETE FROM users -- "` cannot bypass
+	// servers running with ANSI_QUOTES enabled.
+	if strings.Contains(in, `\"`) && cl.ReadOnly {
+		if ansiTokens, ansiErr := lexer.Lex(in, lexer.MySQLANSIOptions); ansiErr == nil {
+			if ansiCl, ansiClsErr := classifyMySQLTokens(ansiTokens); ansiClsErr != nil {
+				return sqlguard.Classification{}, ansiClsErr
+			} else if !ansiCl.ReadOnly {
+				return ansiCl, nil
+			}
+		}
+	}
+
+	return cl, nil
+}
+
+func classifyMySQLTokens(tokens []lexer.Token) (sqlguard.Classification, error) {
+	stmts := lexer.SplitStatements(tokens, false)
+	if len(stmts) == 0 {
 		return sqlguard.Classification{}, fmt.Errorf("mysql parse: no statements")
 	}
-	cl := sqlguard.Classification{Dialect: dialectMySQL, StmtCount: len(parts)}
+	cl := sqlguard.Classification{Dialect: dialectMySQL, StmtCount: len(stmts)}
 
-	for _, part := range parts {
-		first := FirstKeyword(part)
+	for _, stmt := range stmts {
+		first := lexer.FirstKeyword(stmt)
+		// Resolve WITH ... AS (...) <main_stmt>; fail closed if malformed.
+		if first == "WITH" {
+			past, ok := lexer.KeywordPastWith(stmt)
+			if !ok {
+				return sqlguard.Classification{}, fmt.Errorf("mysql parse: malformed WITH clause")
+			}
+			first = past
+		}
 		kind := mysqlKeywordToKind(first)
 		cl.TopLevelKinds = append(cl.TopLevelKinds, kind)
 
@@ -46,47 +74,75 @@ func (m mysqlClassifier) Classify(in string) (sqlguard.Classification, error) {
 			cl.UsesDynamicSQL = true
 		}
 
-		// CREATE FUNCTION / PROCEDURE / TRIGGER bodies hold arbitrary SQL.
-		if kind == sqlguard.KindCreate && ContainsAnyCI(part, []string{
-			"create function", "create procedure", "create trigger", "create event",
-		}) {
+		// CREATE FUNCTION / PROCEDURE / TRIGGER / EVENT bodies hold arbitrary SQL.
+		if kind == sqlguard.KindCreate && isMySQLCreateRoutine(stmt) {
 			cl.UsesDynamicSQL = true
 		}
 
-		// LOAD DATA INFILE is MySQL's moral equivalent of COPY FROM PROGRAM.
-		if kind == sqlguard.KindLoad || ContainsAnyCI(part, []string{
-			"load data infile", "load data local infile", "load_file",
-		}) {
+		// LOAD DATA INFILE / LOAD XML is MySQL's moral equivalent of COPY FROM PROGRAM.
+		if kind == sqlguard.KindLoad {
 			cl.UsesProgram = true
 		}
 
-		// SELECT ... INTO OUTFILE writes server-side files.
-		if kind == sqlguard.KindSelect && ContainsAnyCI(part, []string{
-			"into outfile", "into dumpfile",
-		}) {
+		// SELECT ... INTO OUTFILE / INTO DUMPFILE writes server-side files.
+		if kind == sqlguard.KindSelect && (lexer.ContainsKeywordSeq(stmt, "INTO", "OUTFILE") ||
+			lexer.ContainsKeywordSeq(stmt, "INTO", "DUMPFILE")) {
 			cl.UsesProgram = true
 		}
 
-		// Modifying CTE: MySQL 8 supports WITH ... AS (UPDATE ...)
-		// although it's more limited than PG. Same state machine.
-		if kind == sqlguard.KindSelect && HasModifyingCTE(part) {
+		// Modifying CTE check.
+		if kind == sqlguard.KindSelect && lexer.HasModifyingCTE(stmt) {
 			cl.MutatesViaCTE = true
 		}
 	}
 
-	for _, fn := range CollectFunctions(stripped) {
-		cl.Functions = append(cl.Functions, fn)
-		cl.FunctionsQualified = append(cl.FunctionsQualified, fn)
+	cl.Functions, cl.FunctionsQualified = lexer.CollectFunctions(tokens)
+	for _, fn := range cl.Functions {
+		if fn == "load_file" {
+			cl.UsesProgram = true
+			break
+		}
 	}
-	cl.Tables = CollectTables(stripped)
+	cl.Tables = lexer.CollectTables(tokens)
 
 	cl.ReadOnly = cl.IsPureSelect() && !cl.UsesDynamicSQL && !cl.UsesProgram && !cl.MutatesViaCTE
 	return cl, nil
 }
 
+func isMySQLCreateRoutine(stmt []lexer.Token) bool {
+	// Skip ordinary DDL objects right after CREATE [OR REPLACE] [TEMPORARY].
+	i := 1
+	if i+1 < len(stmt) && stmt[i].IsKeyword("OR") && stmt[i+1].IsKeyword("REPLACE") {
+		i += 2
+	}
+	if i < len(stmt) && stmt[i].IsKeyword("TEMPORARY") {
+		i++
+	}
+	if i < len(stmt) {
+		switch {
+		case stmt[i].IsKeyword("TABLE"),
+			stmt[i].IsKeyword("INDEX"),
+			stmt[i].IsKeyword("UNIQUE"),
+			stmt[i].IsKeyword("FULLTEXT"),
+			stmt[i].IsKeyword("SPATIAL"),
+			stmt[i].IsKeyword("DATABASE"),
+			stmt[i].IsKeyword("SCHEMA"),
+			stmt[i].IsKeyword("USER"),
+			stmt[i].IsKeyword("ROLE"),
+			stmt[i].IsKeyword("VIEW"):
+			return false
+		}
+	}
+	// Handles CREATE [DEFINER=...] [AGGREGATE] FUNCTION|PROCEDURE|TRIGGER|EVENT.
+	return lexer.ContainsKeyword(stmt, "FUNCTION") ||
+		lexer.ContainsKeyword(stmt, "PROCEDURE") ||
+		lexer.ContainsKeyword(stmt, "TRIGGER") ||
+		lexer.ContainsKeyword(stmt, "EVENT")
+}
+
 func mysqlKeywordToKind(kw string) sqlguard.Kind {
 	switch kw {
-	case "SELECT", "WITH", "TABLE", "VALUES":
+	case "SELECT", "TABLE", "VALUES":
 		return sqlguard.KindSelect
 	case "INSERT", "REPLACE":
 		return sqlguard.KindInsert

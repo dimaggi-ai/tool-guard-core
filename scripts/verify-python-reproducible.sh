@@ -3,7 +3,7 @@ set -euo pipefail
 
 output_dir="${1:?usage: verify-python-reproducible.sh OUTPUT_DIR}"
 repo_root="$(git rev-parse --show-toplevel)"
-python_bin="${PYTHON_BIN:-python}"
+python_bin="${PYTHON_BIN:-python3}"
 commit="$(git -C "$repo_root" rev-parse HEAD)"
 epoch="$(git -C "$repo_root" show -s --format=%ct "$commit")"
 probe_dir="$(mktemp -d)"

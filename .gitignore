@@ -34,6 +34,12 @@ examples/postgres-attack/audit/
 /battle-test
 /example-chain
 
+# Running go build from an example directory writes the binary beside main.go.
+/examples/mcp-server/mcp-server
+/examples/ollama-agent/ollama-agent
+/examples/postgres-attack/agent/agent
+/examples/sample-app/agent/agent
+
 # Python (sdk/python/) — none of this existed before the SDK landed, so
 # nothing caught it: `git add sdk/` would have committed venvs, bytecode,
 # and coverage artifacts straight into the public repo.

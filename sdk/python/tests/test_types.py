@@ -546,3 +546,79 @@ class TestEscalationReceipt:
             }
         )
         assert escalation.resolution_receipt is None
+
+
+class TestNullSafetyAndNewFields:
+    def test_evaluation_result_null_arrays_and_citations(self):
+        wire = {
+            "decision": "allowed",
+            "action_taken": "allowed",
+            "rule_results": None,
+            "applied_rule_results": None,
+            "primary_citation": None,
+            "applied_primary_citation": None,
+            "decision_receipt": None,
+        }
+        result = EvaluationResult.from_dict(wire)
+        assert result.decision == "allowed"
+        assert result.rule_results == []
+        assert result.applied_rule_results == []
+        assert result.primary_citation is None
+        assert result.applied_primary_citation is None
+
+    def test_rule_result_and_envelope_null_nested_objects(self):
+        rr = RuleResult.from_dict({"rule_id": "r1", "citation": None})
+        assert rr.citation.document_id == ""
+
+        env = ActionEnvelope.from_dict(
+            {
+                "tool_name": "bash",
+                "context": None,
+                "cwd": "/tmp/work",
+                "integrity": {"hash": "sha256:abc", "signed_by": "proxy-1"},
+            }
+        )
+        assert env.cwd == "/tmp/work"
+        assert env.integrity == {"hash": "sha256:abc", "signed_by": "proxy-1"}
+        assert env.context.verified.customer_tier == ""
+        d = env.to_dict()
+        assert d["cwd"] == "/tmp/work"
+        assert d["integrity"] == {"hash": "sha256:abc", "signed_by": "proxy-1"}
+
+    def test_envelope_context_null_subobjects(self):
+        ctx = EnvelopeContext.from_dict({"verified": None, "session_state": None})
+        assert ctx.verified.content_categories == []
+        assert ctx.session_state.tool_sequence == []
+
+    def test_evaluation_result_202_fields_round_trip(self):
+        wire = {
+            "decision": "escalated",
+            "action_taken": "escalated",
+            "envelope_id": "env-99",
+            "escalation_id": "env-99",
+            "poll_url": "/escalations/env-99",
+        }
+        result = EvaluationResult.from_dict(wire)
+        assert result.envelope_id == "env-99"
+        assert result.escalation_id == "env-99"
+        assert result.poll_url == "/escalations/env-99"
+        d = result.to_dict()
+        assert d["envelope_id"] == "env-99"
+        assert d["escalation_id"] == "env-99"
+        assert d["poll_url"] == "/escalations/env-99"
+
+    def test_package_version_dynamic(self):
+        import importlib
+        from importlib.metadata import PackageNotFoundError
+        from unittest.mock import patch
+
+        import toolguard
+
+        assert isinstance(toolguard.__version__, str)
+        assert toolguard.__version__ != ""
+        assert toolguard.__version__ != "0.1.0"
+
+        with patch("importlib.metadata.version", side_effect=PackageNotFoundError):
+            reloaded = importlib.reload(toolguard)
+            assert reloaded.__version__ == "0.0.0.dev0"
+        importlib.reload(toolguard)

@@ -66,14 +66,14 @@ pkg/audit/       SHA-256 hash-chained traces, offline replay verifier,
                  and diagnostics), primary citations, suggested response,
                  escalation target, engine version, normalized policy-set
                  hash, schema version, chain links, and signer - so tampering
-                 with a hashed field is detected. Escalation-resolution
-                 fields, redacted parameters, context snapshot, and
-                 token/cost counters are recorded but not hashed; the exact
-                 current set is `canonicalTraceV2` in
-                 `pkg/audit/canonical.go`. Marker-less historical records
-                 continue to use the immutable v1 encoder.
-                 Escalation approvals are written as their own chained
-                 entries.
+                 with a hashed field is detected. New records use
+                 `canonicalTraceV3` in `pkg/audit/canonical.go`, which hashes
+                 every field including judge evidence, escalation-resolution
+                 fields, redacted parameters, context snapshot, and agent
+                 token/cost counters. Historical v1 (marker-less) and v2
+                 records continue to verify via their immutable versioned
+                 encoders. Escalation approvals are written as their own
+                 chained entries.
 
 cmd/tg/          The one-shot CLI for policy authoring, local evaluation,
                  coding-agent protection, and offline audit workflows.
@@ -87,8 +87,9 @@ cmd/tg-proxy/    HTTP service: POST /evaluate, hash-chained JSONL
 cmd/battle-test/ Adversarial harness - drives a local LLM (Gemma 4
                  today, Qwen 3.x once integrated) against the engine.
 
-examples/        Five self-contained policy bundles, each with its own
-                 policies, mock tools, test script, and README.
+examples/        Eight example directories (domain policy bundles, coding-agent
+                 guard, MCP server, Ollama agent, and sample app), each with
+                 its own policies, mock tools or hooks, tests, and README.
 ```
 
 ## The evaluation pipeline
@@ -109,7 +110,7 @@ For every `/evaluate` request the proxy walks this sequence:
 4. **Engine evaluation** - every loaded policy whose scope matches
    the envelope contributes its rules to the evaluation. Each rule
    walks its condition tree (`and` / `or` / `not` plus leaf
-   comparisons or one of the six classifier leaves listed below).
+   comparisons or one of the nine classifier leaves listed below).
 5. **Effect resolution** - among all rules that fired, the strongest
    effect wins by severity hierarchy (`deny` > `escalate` > `flag` >
    `allow`).
@@ -164,6 +165,7 @@ conditions:
   command_classify: ...
   llm_classify: ...
   write_classify: ...
+  read_classify: ...
   http_classify: ...
   secret_classify: ...
 

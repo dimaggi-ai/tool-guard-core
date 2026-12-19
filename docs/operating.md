@@ -97,16 +97,17 @@ Notes:
 ### Docker / Kubernetes
 
 The shipped `Dockerfile` produces a distroless-nonroot image with
-`tg-proxy` as the default entrypoint. Multi-stage; final image is
-~10 MB statically linked.
+`tg-proxy` as the default entrypoint and `tg` also on `PATH`. Multi-stage;
+the final image is ~37 MB (~12 MB `tg-proxy` + ~23 MB `tg` statically linked
+on `distroless/static-debian12:nonroot`).
 
 ```sh
-docker build -t ghcr.io/dimaggi-ai/tool-guard-core:0.8.1 .
+docker build -t tool-guard-core:0.9.0 .
 docker run --rm \
   -p 9090:9090 \
   -v "$(pwd)/policies:/policies:ro" \
   -v "$(pwd)/audit:/var/lib/tg" \
-  ghcr.io/dimaggi-ai/tool-guard-core:0.8.1 \
+  tool-guard-core:0.9.0 \
   -policy-dir /policies \
   -audit-log /var/lib/tg/decisions.jsonl \
   -listen :9090

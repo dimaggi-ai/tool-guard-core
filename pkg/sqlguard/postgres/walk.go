@@ -15,11 +15,24 @@ func walk(root *pg_query.Node, visit func(*pg_query.Node)) {
 	if root == nil {
 		return
 	}
-	visit(root)
-	descend(root.ProtoReflect(), visit)
+	walkMessages(root, func(msg any) {
+		if node, ok := msg.(*pg_query.Node); ok && node != nil {
+			visit(node)
+		}
+	})
 }
 
-func descend(m protoreflect.Message, visit func(*pg_query.Node)) {
+// walkMessages descends every protobuf message under root (including both
+// *pg_query.Node wrappers and direct message fields such as InsertStmt.Relation
+// *pg_query.RangeVar, IntoClause.Rel *pg_query.RangeVar, and SelectStmt.Larg/Rarg).
+func walkMessages(root *pg_query.Node, visit func(any)) {
+	if root == nil {
+		return
+	}
+	handleMessage(root.ProtoReflect(), visit)
+}
+
+func descend(m protoreflect.Message, visit func(any)) {
 	m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
 		switch fd.Kind() {
 		case protoreflect.MessageKind, protoreflect.GroupKind:
@@ -44,15 +57,10 @@ func descend(m protoreflect.Message, visit func(*pg_query.Node)) {
 	})
 }
 
-func handleMessage(m protoreflect.Message, visit func(*pg_query.Node)) {
+func handleMessage(m protoreflect.Message, visit func(any)) {
 	if m == nil || !m.IsValid() {
 		return
 	}
-	// If this is a *pg_query.Node, invoke the visitor and recurse from
-	// the Node level (the oneof inside Node is walked from there).
-	if node, ok := m.Interface().(*pg_query.Node); ok && node != nil {
-		walk(node, visit)
-		return
-	}
+	visit(m.Interface())
 	descend(m, visit)
 }

@@ -182,6 +182,15 @@ func isHexDigit(c byte) bool {
 	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
 }
 
+// Bounded printf simulation limits shared by guardPrintfOutput and
+// cmdPrintfOutput so attacker-controlled formats like `printf '%9999999999s' x`
+// or repeated wide conversions cannot OOM the process.
+const (
+	maxPrintfWidth       = 4096
+	maxPrintfPasses      = 1024
+	maxPrintfOutputBytes = 64 * 1024
+)
+
 // guardPrintfOutput returns what printf prints: the format applied to the
 // arguments, reused while arguments are left (bash and coreutils printf).
 // printf -v NAME prints nothing. A conversion the guard does not read
@@ -204,9 +213,9 @@ func guardPrintfOutput(args []shellToken) (string, bool) {
 	}
 	format, rest := vals[0], vals[1:]
 	var b strings.Builder
-	for pass := 0; pass < 1024; pass++ {
+	for pass := 0; pass < maxPrintfPasses; pass++ {
 		used, stop, ok := guardPrintfPass(&b, format, &rest)
-		if !ok {
+		if !ok || b.Len() > maxPrintfOutputBytes {
 			return "", false
 		}
 		if stop || used == 0 || len(rest) == 0 {
@@ -234,7 +243,7 @@ func guardPrintfPass(b *strings.Builder, format string, args *[]string) (used in
 			return 0, true
 		}
 		n, err := strconv.Atoi(strings.TrimSpace(v))
-		return n, err == nil && n > -4096 && n < 4096
+		return n, err == nil && n > -maxPrintfWidth && n < maxPrintfWidth
 	}
 	lit := strings.Builder{}
 	flush := func() {
@@ -284,7 +293,11 @@ func guardPrintfPass(b *strings.Builder, format string, args *[]string) (used in
 				j++
 			}
 			if j > k {
-				width, _ = strconv.Atoi(format[k:j])
+				n, err := strconv.Atoi(format[k:j])
+				if err != nil {
+					return used, false, false
+				}
+				width = n
 			}
 		}
 		if j < len(format) && format[j] == '.' {
@@ -302,13 +315,19 @@ func guardPrintfPass(b *strings.Builder, format string, args *[]string) (used in
 				for j < len(format) && format[j] >= '0' && format[j] <= '9' {
 					j++
 				}
-				prec, _ = strconv.Atoi(format[k:j])
+				if j > k {
+					n, err := strconv.Atoi(format[k:j])
+					if err != nil {
+						return used, false, false
+					}
+					prec = n
+				}
 			}
 		}
 		for j < len(format) && strings.IndexByte("hlLqjzt", format[j]) >= 0 && format[j] != 'q' {
 			j++
 		}
-		if j >= len(format) || width > 4096 || prec > 4096 {
+		if j >= len(format) || width > maxPrintfWidth || prec > maxPrintfWidth || b.Len() > maxPrintfOutputBytes {
 			return used, false, false
 		}
 		conv := format[j]

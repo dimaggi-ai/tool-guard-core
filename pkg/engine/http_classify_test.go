@@ -174,3 +174,40 @@ func TestHTTPClassify_FailClosed(t *testing.T) {
 		t.Error("empty http_classify should not fire")
 	}
 }
+
+func TestHTTPClassify_MethodTrimSpaceAndNonStringURLFailClosed(t *testing.T) {
+	// Whitespace around method must not bypass denied_methods or allowed_methods.
+	denyMethod := hc(&domain.HTTPClassify{Require: domain.HTTPRequire{
+		DeniedMethods: []string{"DELETE"},
+	}})
+	if !EvalCondition(denyMethod, map[string]interface{}{
+		"parameters.url":    "https://ok.com/x",
+		"parameters.method": "  delete \t",
+	}) {
+		t.Fatal("whitespace-padded denied method should fire")
+	}
+	allowMethod := hc(&domain.HTTPClassify{Require: domain.HTTPRequire{
+		AllowedMethods: []string{"GET"},
+	}})
+	if EvalCondition(allowMethod, map[string]interface{}{
+		"parameters.url":    "https://ok.com/x",
+		"parameters.method": " get ",
+	}) {
+		t.Fatal("whitespace-padded allowed method should not fire")
+	}
+
+	// Non-string URL must fail closed even when only denied_hosts is configured.
+	denyHost := hc(&domain.HTTPClassify{Require: domain.HTTPRequire{
+		DeniedHosts: []string{"evil.com"},
+	}})
+	for _, badURL := range []interface{}{
+		[]interface{}{"https://evil.com/x"},
+		map[string]interface{}{"href": "https://evil.com/x"},
+		12345,
+		nil,
+	} {
+		if !EvalCondition(denyHost, map[string]interface{}{"parameters.url": badURL}) {
+			t.Errorf("non-string url %#v should fail closed even with deny-only denied_hosts", badURL)
+		}
+	}
+}

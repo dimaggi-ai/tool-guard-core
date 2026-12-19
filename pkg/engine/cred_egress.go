@@ -182,18 +182,15 @@ func (f *egressFlow) credRefs(raw string, quotesLiteral bool) []credRef {
 	for i := 0; i < len(raw); i++ {
 		c := raw[i]
 		if !quotesLiteral {
-			if q == '\'' {
-				if c == '\'' {
-					q = 0
+			if q == 0 {
+				if next, ok := skipShellQuote(raw, i); ok {
+					i = next - 1
+					continue
 				}
-				continue
 			}
 			switch {
 			case c == '\\':
 				i++
-				continue
-			case c == '\'' && q == 0:
-				q = '\''
 				continue
 			case c == '"':
 				if q == '"' {

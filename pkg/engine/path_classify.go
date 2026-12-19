@@ -248,14 +248,23 @@ func matchPathPrefix(path, prefix string) bool {
 
 // normalizeIfWindowsPath rewrites "\" to "/" only when s itself is shaped
 // like an absolute Windows path: drive-letter ("C:\..." or "C:/...") or UNC
-// ("\\server\share\..."). Those are the only two absolute-path shapes
-// filepath.Clean/EvalSymlinks ever produce on a real Windows build, so this
-// check is exact, not a heuristic that could miss a genuine Windows
-// candidate. Anything else — including a plain Unix path that happens to
-// contain a literal "\" in a component name — is returned unchanged, so a
-// real Unix filename's backslash is never mistaken for a path separator.
+// ("\\server\share\..."). For drive-letter paths it also folds the drive
+// letter to uppercase so "c:/..." and "C:/..." compare equal. Those are the
+// only two absolute-path shapes filepath.Clean/EvalSymlinks ever produce on a
+// real Windows build, so this check is exact, not a heuristic that could miss
+// a genuine Windows candidate. Anything else — including a plain Unix path
+// that happens to contain a literal "\" in a component name — is returned
+// unchanged, so a real Unix filename's backslash is never mistaken for a path
+// separator.
 func normalizeIfWindowsPath(s string) string {
-	if isWindowsDriveLetterPath(s) || strings.HasPrefix(s, `\\`) {
+	if isWindowsDriveLetterPath(s) {
+		out := strings.ReplaceAll(s, `\`, "/")
+		if out[0] >= 'a' && out[0] <= 'z' {
+			out = string(out[0]-'a'+'A') + out[1:]
+		}
+		return out
+	}
+	if strings.HasPrefix(s, `\\`) {
 		return strings.ReplaceAll(s, `\`, "/")
 	}
 	return s
@@ -284,8 +293,8 @@ func matchSegments(pParts, xParts []string) bool {
 				// trailing ** matches everything beneath this point
 				return true
 			}
-			// Try absorbing 0..len(xParts) components into **.
-			for k := 0; k <= len(xParts); k++ {
+			// Try absorbing 0..len(xParts)-i components starting at i into **.
+			for k := i; k <= len(xParts); k++ {
 				if matchSegments(rest, xParts[k:]) {
 					return true
 				}

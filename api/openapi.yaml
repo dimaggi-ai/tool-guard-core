@@ -38,7 +38,7 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/Readiness"}
         "503":
-          description: Fail-closed mode is enabled and no policies are loaded.
+          description: Fail-closed mode is enabled and no policies are loaded, or the audit writer is poisoned (auditPoisoned) and cannot safely append further traces.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Readiness"}
@@ -359,6 +359,9 @@ components:
         integration_type: {type: string}
         proxy_version: {type: string}
         tls_verified: {type: boolean}
+        cwd:
+          type: string
+          description: Working directory of the calling agent when the tool call was proposed; path classifiers resolve relative targets against this directory.
         integrity:
           type: object
           properties:
@@ -379,16 +382,20 @@ components:
         rules_triggered: {type: integer, minimum: 0}
         rule_results:
           type: array
+          description: Per-rule evaluation outcomes (always a JSON array, never null).
           items: {$ref: "#/components/schemas/RuleResult"}
         applied_rule_results:
           type: array
-          description: Matched rules that contributed to the action actually applied; excludes shadow-only gating telemetry when enforcement controls the action.
+          description: Matched rules that contributed to the action actually applied; excludes shadow-only gating telemetry when enforcement controls the action. Always a JSON array when present.
           items: {$ref: "#/components/schemas/RuleResult"}
-        primary_citation: {$ref: "#/components/schemas/Citation"}
+        primary_citation:
+          allOf:
+            - $ref: "#/components/schemas/Citation"
+          description: Optional citation for the rule that owns the aggregate raw decision; omitted when no rule produced a citation.
         applied_primary_citation:
           allOf:
             - $ref: "#/components/schemas/Citation"
-          description: Citation for the rule that controls action_taken; may differ from primary_citation when a stricter shadow rule owns the raw decision.
+          description: Optional citation for the rule that controls action_taken; may differ from primary_citation when a stricter shadow rule owns the raw decision and is omitted when no applied rule produced a citation.
         is_near_miss: {type: boolean}
         suggested_response: {type: string}
         decision_receipt:

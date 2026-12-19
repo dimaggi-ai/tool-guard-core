@@ -96,13 +96,18 @@ func evalLLMClassifyWithDetail(s *domain.LLMClassify, fields map[string]interfac
 		return true, fmt.Sprintf("llm_classify: prompt field %q is not a string (%T) — fail closed", s.PromptField, rawPrompt)
 	}
 
-	// Optional: image URL for multimodal classification.
+	// Optional: image URL for multimodal classification. When the field is
+	// present, it must be a string — a non-string value fails closed rather
+	// than silently dropping the image.
 	var imageURL string
 	if s.ImageURLField != "" {
 		if rawURL, ok := resolveField(s.ImageURLField, fields); ok {
-			if u, ok := rawURL.(string); ok {
-				imageURL = u
+			u, ok := rawURL.(string)
+			if !ok {
+				addJudgeRecord(fields, newJudgeCall(backend, model, prompt, "").failed(domain.JudgeStatusMalformed, "image_url_not_string"))
+				return true, fmt.Sprintf("llm_classify: image_url field %q is not a string (%T) — fail closed", s.ImageURLField, rawURL)
 			}
+			imageURL = u
 		}
 	}
 

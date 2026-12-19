@@ -7,6 +7,9 @@ on:
     branches: [main]
   workflow_call:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     name: test ${{ matrix.os }} / go ${{ matrix.go }}
@@ -30,7 +33,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # TestPolicyCompatCoverage needs the release tags (and their tree
           # objects, for git ls-tree/show) to assert every tag has a policy
@@ -41,7 +44,7 @@ jobs:
           fetch-tags: true
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ matrix.go }}
           cache: true
@@ -75,7 +78,7 @@ jobs:
           GOOS=wasip1 GOARCH=wasm CGO_ENABLED=0 go build -o "$portability_dir/tg-proxy-wasip1.wasm" ./cmd/tg-proxy
 
       - name: Unit tests with -race
-        run: go test -race -count=1 ./pkg/... ./cmd/... ./api/... ./examples/mcp-server
+        run: go test -race -count=1 ./pkg/... ./cmd/... ./api/... ./examples/mcp-server ./internal/...
 
       # The OpenCode bridge is plain JS over the same tg hook contract; keep it
       # honest against the real binary, not just against fixtures.
@@ -84,6 +87,11 @@ jobs:
         run: |
           go build -o bin/tg ./cmd/tg
           node --test examples/coding-agent-guard/opencode/toolguard.test.mjs
+
+      - name: Example agent response contracts
+        run: |
+          go test -race -count=1 ./examples/sample-app/agent ./examples/ollama-agent
+          go -C examples/postgres-attack/agent test -race -count=1 ./...
 
       - name: Coverage on critical packages
         run: |
@@ -104,12 +112,13 @@ jobs:
       - name: Integration tests
         run: go test -race -count=1 -tags=integration ./cmd/tg/... ./cmd/tg-proxy/...
 
-      # The PostgreSQL parse-tree walker (and its protobuf dependency) builds
-      # only under the opt-in pg_strict tag, so the default test run above
-      # never compiles it.
-      - name: PostgreSQL strict parser tests
+      # Each parser must compile and pass with its own build tag.
+      - name: Strict SQL parser tests
         if: matrix.os == 'ubuntu-latest'
-        run: go test -race -count=1 -tags=pg_strict ./pkg/sqlguard/postgres
+        run: |
+          go test -race -count=1 -tags=pg_strict ./pkg/sqlguard/postgres
+          go test -race -count=1 -tags=mysql_strict ./pkg/sqlguard/mysql
+          go test -race -count=1 -tags=sqlite_strict ./pkg/sqlguard/sqlite
 
       - name: Exported Go API matches reviewed baseline
         if: matrix.os == 'ubuntu-latest'
@@ -137,12 +146,12 @@ jobs:
           - "3.10"
           - "3.12"
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.12"
           cache: true
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
       # test_contract.py builds `tg` from source itself and skips gracefully
@@ -176,8 +185,8 @@ jobs:
     name: govulncheck
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.12"
       - name: Install govulncheck
@@ -189,8 +198,8 @@ jobs:
     name: examples build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.12"
           cache: true
@@ -262,14 +271,14 @@ jobs:
     name: goreleaser config check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.12"
       - name: Validate .goreleaser.yaml
-        uses: goreleaser/goreleaser-action@v6
+        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
         with:
           distribution: goreleaser
           version: "v2.18.3"
@@ -285,6 +294,7 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_select_stress_baseline.py'
           python3 -m unittest discover -s scripts -p 'test_*python_dist.py'
           python3 -m unittest discover -s scripts -p 'test_verify_pypi_release.py'
+          python3 -m unittest discover -s scripts -p 'test_check_harness_evidence.py'
 
   go-reproducible:
     name: Go reproducibility

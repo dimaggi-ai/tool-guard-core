@@ -40,6 +40,11 @@ type classifier struct{}
 
 func (classifier) Dialect() string { return Dialect }
 
+type tableRef struct {
+	name      string
+	qualified bool
+}
+
 func (c classifier) Classify(sql string) (sqlguard.Classification, error) {
 	p := parser.New()
 	stmts, _, err := p.Parse(sql, "", "")
@@ -49,6 +54,7 @@ func (c classifier) Classify(sql string) (sqlguard.Classification, error) {
 	cl := sqlguard.Classification{Dialect: Dialect, StmtCount: len(stmts)}
 
 	funcSet := map[string]struct{}{}
+	tableSet := map[string]struct{}{}
 	for _, stmt := range stmts {
 		kind := topLevelKind(stmt)
 		cl.TopLevelKinds = append(cl.TopLevelKinds, kind)
@@ -71,8 +77,24 @@ func (c classifier) Classify(sql string) (sqlguard.Classification, error) {
 			cl.UsesProgram = true
 		}
 
-		// Walk the AST collecting every function call.
-		stmt.Accept(&funcVisitor{out: funcSet})
+		// Walk the AST collecting function calls, referenced tables, CTE
+		// names, and SELECT ... INTO OUTFILE / INTO DUMPFILE clauses.
+		v := &astVisitor{
+			funcs:    funcSet,
+			cteNames: map[string]struct{}{},
+		}
+		stmt.Accept(v)
+		if v.usesProgram {
+			cl.UsesProgram = true
+		}
+		for _, tr := range v.tables {
+			if !tr.qualified {
+				if _, isCTE := v.cteNames[tr.name]; isCTE {
+					continue
+				}
+			}
+			tableSet[tr.name] = struct{}{}
+		}
 	}
 
 	if len(funcSet) > 0 {
@@ -85,14 +107,21 @@ func (c classifier) Classify(sql string) (sqlguard.Classification, error) {
 		sort.Strings(cl.Functions)
 		sort.Strings(cl.FunctionsQualified)
 	}
+	if len(tableSet) > 0 {
+		cl.Tables = make([]string, 0, len(tableSet))
+		for tbl := range tableSet {
+			cl.Tables = append(cl.Tables, tbl)
+		}
+		sort.Strings(cl.Tables)
+	}
 
-	cl.ReadOnly = cl.IsPureSelect() && !cl.UsesDynamicSQL && !cl.UsesProgram
+	cl.ReadOnly = cl.IsPureSelect() && !cl.UsesDynamicSQL && !cl.UsesProgram && !cl.MutatesViaCTE
 	return cl, nil
 }
 
 func topLevelKind(stmt ast.StmtNode) sqlguard.Kind {
 	switch stmt.(type) {
-	case *ast.SelectStmt:
+	case *ast.SelectStmt, *ast.SetOprStmt:
 		return sqlguard.KindSelect
 	case *ast.InsertStmt:
 		return sqlguard.KindInsert
@@ -164,32 +193,63 @@ func isMySQLCreateRoutine(stmt ast.StmtNode) bool {
 	return false
 }
 
-// funcVisitor walks the AST collecting function names. Implements
-// ast.Visitor.
-type funcVisitor struct {
-	out map[string]struct{}
+// astVisitor walks the TiDB AST collecting function calls, table names,
+// CTE names, and file-writing SELECT ... INTO OUTFILE / INTO DUMPFILE clauses.
+type astVisitor struct {
+	funcs       map[string]struct{}
+	cteNames    map[string]struct{}
+	tables      []tableRef
+	usesProgram bool
 }
 
-func (v *funcVisitor) Enter(n ast.Node) (ast.Node, bool) {
-	if fc, ok := n.(*ast.FuncCallExpr); ok {
-		// FuncCallExpr.FnName is a model.CIStr — use its O (original).
-		name := strings.ToLower(fc.FnName.L)
-		if name == "" {
-			name = strings.ToLower(fc.FnName.O)
-		}
+func (v *astVisitor) Enter(n ast.Node) (ast.Node, bool) {
+	switch node := n.(type) {
+	case *ast.FuncCallExpr:
+		name := ciStrLower(node.FnName)
 		if name != "" {
-			v.out[name] = struct{}{}
+			v.funcs[name] = struct{}{}
 		}
-	}
-	if agg, ok := n.(*ast.AggregateFuncExpr); ok {
-		name := strings.ToLower(agg.F)
+	case *ast.AggregateFuncExpr:
+		name := strings.ToLower(node.F)
 		if name != "" {
-			v.out[name] = struct{}{}
+			v.funcs[name] = struct{}{}
+		}
+	case *ast.CommonTableExpression:
+		if name := ciStrLower(node.Name); name != "" {
+			v.cteNames[name] = struct{}{}
+		}
+	case *ast.TableName:
+		if !node.IsAlias {
+			tbl := ciStrLower(node.Name)
+			if tbl != "" {
+				schema := ciStrLower(node.Schema)
+				if schema != "" {
+					v.tables = append(v.tables, tableRef{name: schema + "." + tbl, qualified: true})
+				} else {
+					v.tables = append(v.tables, tableRef{name: tbl, qualified: false})
+				}
+			}
+		}
+	case *ast.SelectIntoOption:
+		if node.Tp == ast.SelectIntoOutfile || node.Tp == ast.SelectIntoDumpfile {
+			v.usesProgram = true
+		}
+	case *ast.SelectStmt:
+		if node.SelectIntoOpt != nil &&
+			(node.SelectIntoOpt.Tp == ast.SelectIntoOutfile || node.SelectIntoOpt.Tp == ast.SelectIntoDumpfile) {
+			v.usesProgram = true
 		}
 	}
 	return n, false
 }
 
-func (v *funcVisitor) Leave(n ast.Node) (ast.Node, bool) {
+func (v *astVisitor) Leave(n ast.Node) (ast.Node, bool) {
 	return n, true
+}
+
+func ciStrLower(s ast.CIStr) string {
+	if s.L != "" {
+		return strings.ToLower(s.L)
+	}
+	return strings.ToLower(s.O)
 }

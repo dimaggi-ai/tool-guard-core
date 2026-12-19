@@ -60,8 +60,8 @@ func TestSecretCommandsTruncationDiagnostic(t *testing.T) {
 	result := engine.NewEvaluator().Evaluate(&envelope, []domain.Policy{policy}, domain.PolicyModeEnforcement)
 	for _, rule := range result.RuleResults {
 		if rule.RuleID == "rule-secret-in-agent-note" {
-			if rule.Matched || !strings.Contains(rule.Details, "truncated=true") || !strings.Contains(rule.Details, "scanned_bytes=65536") {
-				t.Fatalf("truncated clean prefix lost its scan metadata: matched=%t detail=%s", rule.Matched, rule.Details)
+			if !rule.Matched || !strings.Contains(rule.Details, "truncated=true") || !strings.Contains(rule.Details, "scanned_bytes=65536") {
+				t.Fatalf("truncated input must match and retain scan metadata: matched=%t detail=%s", rule.Matched, rule.Details)
 			}
 			return
 		}

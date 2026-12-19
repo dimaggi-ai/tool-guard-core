@@ -73,6 +73,8 @@ class TestToolGuardCallbackHandler:
             tool_name="search",
             parameters={"query": "hello"},
             tool_group="general",
+            framework="langgraph",
+            integration_type="langgraph_middleware",
         )
 
     def test_denied_raises_tool_denied(self):
@@ -104,6 +106,8 @@ class TestToolGuardCallbackHandler:
             tool_name="issue_refund",
             parameters={"amount": 50},
             tool_group="monetary_outflow",
+            framework="langgraph",
+            integration_type="langgraph_middleware",
         )
 
     def test_non_json_input_string(self):
@@ -118,6 +122,8 @@ class TestToolGuardCallbackHandler:
             tool_name="search",
             parameters={"input": "run a search for apples"},
             tool_group="general",
+            framework="langgraph",
+            integration_type="langgraph_middleware",
         )
 
     def test_unknown_tool_defaults_general_group(self):
@@ -131,29 +137,37 @@ class TestToolGuardCallbackHandler:
             tool_name="some_new_tool",
             parameters={},
             tool_group="general",
+            framework="langgraph",
+            integration_type="langgraph_middleware",
         )
 
-    def test_framework_overridden_to_langgraph(self):
+    def test_framework_stamped_per_call_without_mutating_client(self):
         """
         The adapter must stamp framework="langgraph" and
-        integration_type="langgraph_middleware" on the client it receives.
-        We verify this by inspecting what on_tool_start passes down after
-        the constructor ran — since we bypassed __init__ in helper methods,
-        we also run the assignment logic directly here.
+        integration_type="langgraph_middleware" per call without mutating the
+        caller's shared ToolGuard instance.
         """
-        import toolguard.adapters.langchain as lc_mod
+        real_client = ToolGuard(mode="proxy", proxy_url="http://localhost:9090")
+        handler = ToolGuardCallbackHandler(real_client)
 
-        real_client = MagicMock()
-        real_client.framework = "sdk"
-        real_client.integration_type = "sdk"
-        real_client.evaluate = MagicMock(return_value=_make_result("allowed"))
+        assert real_client.framework == "sdk"
+        assert real_client.integration_type == "sdk"
 
-        # Simulate what __init__ does to the client (framework override)
-        real_client.framework = lc_mod.Framework.LANGGRAPH
-        real_client.integration_type = lc_mod.IntegrationType.LANGGRAPH_MIDDLEWARE
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "decision": "allowed",
+            "action_taken": "allowed",
+        }
+        mock_resp.raise_for_status = MagicMock()
+        with patch("httpx.post", return_value=mock_resp) as mock_post:
+            handler.on_tool_start({"name": "search"}, '{"q": "hi"}')
 
-        assert real_client.framework == "langgraph"
-        assert real_client.integration_type == "langgraph_middleware"
+        payload = mock_post.call_args[1]["json"]
+        assert payload["framework"] == "langgraph"
+        assert payload["integration_type"] == "langgraph_middleware"
+        assert real_client.framework == "sdk"
+        assert real_client.integration_type == "sdk"
 
     def test_real_dispatcher_propagates_deny(self):
         """

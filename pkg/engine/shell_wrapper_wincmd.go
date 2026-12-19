@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -342,9 +343,11 @@ func cmdEchoLines(w []shellToken) []string {
 // while arguments are left. ok is false when the format holds a % that is
 // none of these.
 func cmdPrintfOutput(args []string) (out string, ok bool) {
-	if strings.Contains(cmdPrintfConvRe.ReplaceAllLiteralString(args[0], ""), "%") {
+	if len(args) == 0 || strings.Contains(cmdPrintfConvRe.ReplaceAllLiteralString(args[0], ""), "%") {
 		return "", false
 	}
+	format := args[0]
+	locs := cmdPrintfConvRe.FindAllStringIndex(format, -1)
 	rest := args[1:]
 	next := func() string {
 		if len(rest) == 0 {
@@ -355,19 +358,36 @@ func cmdPrintfOutput(args []string) (out string, ok bool) {
 		return a
 	}
 	var b strings.Builder
-	for {
+	for pass := 0; pass < maxPrintfPasses; pass++ {
 		used := false
-		b.WriteString(cmdPrintfConvRe.ReplaceAllStringFunc(args[0], func(m string) string {
-			if m == "%%" {
-				return "%"
+		last := 0
+		for _, loc := range locs {
+			b.WriteString(format[last:loc[0]])
+			if b.Len() > maxPrintfOutputBytes {
+				return "", false
 			}
-			used = true
-			return cmdPrintfConv(m, next)
-		}))
+			m := format[loc[0]:loc[1]]
+			if m == "%%" {
+				b.WriteByte('%')
+			} else {
+				used = true
+				piece, good := cmdPrintfConv(m, next)
+				if !good || b.Len()+len(piece) > maxPrintfOutputBytes {
+					return "", false
+				}
+				b.WriteString(piece)
+			}
+			last = loc[1]
+		}
+		b.WriteString(format[last:])
+		if b.Len() > maxPrintfOutputBytes {
+			return "", false
+		}
 		if !used || len(rest) == 0 {
 			return b.String(), true
 		}
 	}
+	return "", false
 }
 
 // cmdPrintfConv returns what the conversion m of a printf format (not %%)
@@ -379,8 +399,9 @@ func cmdPrintfOutput(args []string) (out string, ok bool) {
 // float conversions write the number the argument holds (0 when it holds
 // none, as bash writes it after its error). The text is padded with blanks
 // (or zeros, for a number with the 0 flag) to the width, on the left unless
-// the - flag is given.
-func cmdPrintfConv(m string, next func() string) string {
+// the - flag is given. ok is false when width or precision exceeds
+// maxPrintfWidth or overflows int.
+func cmdPrintfConv(m string, next func() string) (string, bool) {
 	spec := m[1 : len(m)-1]
 	verb := m[len(m)-1]
 	flags := ""
@@ -390,16 +411,33 @@ func cmdPrintfConv(m string, next func() string) string {
 		}
 		spec = spec[1:]
 	}
-	num := func(s string) int {
-		n, _ := strconv.Atoi(strings.TrimSpace(s))
-		return n
+	num := func(s string) (int, bool) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return 0, true
+		}
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			if errors.Is(err, strconv.ErrRange) {
+				return 0, false
+			}
+			return 0, true
+		}
+		if n < -maxPrintfWidth || n > maxPrintfWidth {
+			return 0, false
+		}
+		return n, true
 	}
 	width, prec := 0, -1
 	widthText, precText, hasPrec := strings.Cut(spec, ".")
+	var good bool
 	if widthText == "*" {
-		width = num(next())
+		width, good = num(next())
 	} else {
-		width = num(widthText)
+		width, good = num(widthText)
+	}
+	if !good {
+		return "", false
 	}
 	if width < 0 {
 		flags += "-"
@@ -407,9 +445,12 @@ func cmdPrintfConv(m string, next func() string) string {
 	}
 	if hasPrec {
 		if precText == "*" {
-			prec = num(next())
+			prec, good = num(next())
 		} else {
-			prec = num(precText)
+			prec, good = num(precText)
+		}
+		if !good {
+			return "", false
 		}
 	}
 	arg := next()
@@ -437,25 +478,25 @@ func cmdPrintfConv(m string, next func() string) string {
 	}
 	switch verb {
 	case 's', 'q':
-		return pad(cut(arg))
+		return pad(cut(arg)), true
 	case 'b':
 		if prec >= 0 {
 			arg = cmdDecodeEscapes(arg)
 		}
-		return pad(cut(arg))
+		return pad(cut(arg)), true
 	case 'c':
 		if arg == "" {
-			return pad("")
+			return pad(""), true
 		}
 		_, size := utf8.DecodeRuneInString(arg)
-		return pad(arg[:size])
+		return pad(arg[:size]), true
 	case 'd', 'i':
-		return fmt.Sprintf(format+"d", printfInt(arg))
+		return fmt.Sprintf(format+"d", printfInt(arg)), true
 	case 'o', 'u', 'x', 'X':
 		if verb == 'u' {
 			verb = 'd'
 		}
-		return fmt.Sprintf(format+string(verb), uint64(printfInt(arg)))
+		return fmt.Sprintf(format+string(verb), uint64(printfInt(arg))), true
 	case 'a':
 		verb = 'x'
 	case 'A':
@@ -465,7 +506,7 @@ func cmdPrintfConv(m string, next func() string) string {
 	if c, ok := printfCharCode(arg); ok {
 		f = float64(c)
 	}
-	return fmt.Sprintf(format+string(verb), f)
+	return fmt.Sprintf(format+string(verb), f), true
 }
 
 // printfInt returns the number that a printf argument for an integer

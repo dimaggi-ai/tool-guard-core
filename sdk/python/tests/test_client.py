@@ -122,16 +122,57 @@ class TestCLIMode:
             with pytest.raises(RuntimeError, match="exited 2"):
                 client.evaluate_raw("search", {})
 
-    def test_no_policies_returns_allowed(self, tmp_path):
-        """Empty policy_dir → allowed (no policies = not governed)."""
+    def test_empty_policy_dir_fails_closed(self, tmp_path):
+        """Empty policy_dir must fail closed with ValueError."""
         client = ToolGuard(
             mode="cli",
             policy_dir=str(tmp_path),  # empty dir
             agent_id="a",
             org_id="o",
         )
-        result = client.evaluate_raw("anything", {})
-        assert result.decision == Decision.ALLOWED
+        with pytest.raises(ValueError, match="no \\*.yaml or \\*.yml"):
+            client.evaluate_raw("anything", {})
+
+    def test_missing_policy_dir_fails_closed(self, tmp_path):
+        """Missing policy_dir must fail closed with FileNotFoundError."""
+        client = ToolGuard(
+            mode="cli",
+            policy_dir=str(tmp_path / "does-not-exist"),
+            agent_id="a",
+            org_id="o",
+        )
+        with pytest.raises(FileNotFoundError, match="policy_dir"):
+            client.evaluate_raw("anything", {})
+
+    def test_policy_dir_not_a_directory_fails_closed(self, tmp_path):
+        """A file passed as policy_dir must fail closed with ValueError."""
+        file_path = tmp_path / "not_a_dir.yaml"
+        file_path.write_text("policy_id: p\n")
+        client = ToolGuard(
+            mode="cli",
+            policy_dir=str(file_path),
+            agent_id="a",
+            org_id="o",
+        )
+        with pytest.raises(ValueError, match="not a directory"):
+            client.evaluate_raw("anything", {})
+
+    def test_missing_policy_file_fails_closed(self, tmp_path):
+        """Missing policy_file must fail closed with FileNotFoundError."""
+        client = ToolGuard(
+            mode="cli",
+            policy_file=str(tmp_path / "missing.yaml"),
+            agent_id="a",
+            org_id="o",
+        )
+        with pytest.raises(FileNotFoundError, match="policy_file"):
+            client.evaluate_raw("anything", {})
+
+    def test_no_policy_source_in_cli_mode_fails_closed(self):
+        """CLI mode with neither policy_file nor policy_dir must fail closed."""
+        client = ToolGuard(mode="cli", agent_id="a", org_id="o")
+        with pytest.raises(ValueError, match="requires policy_file or policy_dir"):
+            client.evaluate_raw("anything", {})
 
     def test_policy_file_mode(self, tmp_path):
         policy = tmp_path / "p.yaml"
@@ -228,9 +269,10 @@ class TestProxyMode:
             org_id="proxy-org",
         )
 
-    def _mock_httpx_post(self, decision: str):
+    def _mock_httpx_post(self, decision: str, status_code: int = 200, extra: dict = None):
         response = MagicMock()
-        response.json.return_value = {
+        response.status_code = status_code
+        body = {
             "decision": decision,
             "action_taken": decision,
             "effective_mode": "enforcement",
@@ -240,6 +282,9 @@ class TestProxyMode:
             "rule_results": [],
             "is_near_miss": False,
         }
+        if extra:
+            body.update(extra)
+        response.json.return_value = body
         response.raise_for_status = MagicMock()
         return response
 
@@ -308,6 +353,138 @@ class TestProxyMode:
         assert payload["parameters"] == {"amount": 100}
         assert payload["framework"] == "sdk"
         assert payload["integration_type"] == "sdk"
+
+    @pytest.mark.parametrize("status_code", [403, 429, 500, 503])
+    def test_boundary_and_fail_closed_http_statuses_parse_decision(self, status_code):
+        """403/429/500/503 with valid EvaluationResult JSON must parse as EvaluationResult."""
+        import httpx
+
+        client = self._make_client()
+        mock_resp = self._mock_httpx_post(
+            "denied",
+            status_code=status_code,
+            extra={"decision_reason": f"status {status_code} deny"},
+        )
+        mock_resp.raise_for_status.side_effect = httpx.HTTPStatusError(
+            str(status_code), request=MagicMock(), response=MagicMock()
+        )
+        with patch("httpx.post", return_value=mock_resp):
+            result = client.evaluate_raw("write_file", {"path": "/etc/passwd"})
+        assert result.decision == Decision.DENIED
+        assert result.action_taken == ActionTaken.DENIED
+        assert result.decision_reason == f"status {status_code} deny"
+
+        with patch("httpx.post", return_value=mock_resp):
+            with pytest.raises(ToolDenied) as exc_info:
+                client.evaluate("write_file", {"path": "/etc/passwd"})
+        assert exc_info.value.result.decision == Decision.DENIED
+
+    def test_202_escalation_preserves_poll_fields(self):
+        client = self._make_client()
+        mock_resp = self._mock_httpx_post(
+            "escalated",
+            status_code=202,
+            extra={
+                "envelope_id": "env-202",
+                "escalation_id": "env-202",
+                "poll_url": "/escalations/env-202",
+            },
+        )
+        with patch("httpx.post", return_value=mock_resp):
+            with pytest.raises(ToolEscalated) as exc_info:
+                client.evaluate("issue_refund", {"amount": 2000})
+        res = exc_info.value.result
+        assert res.envelope_id == "env-202"
+        assert res.escalation_id == "env-202"
+        assert res.poll_url == "/escalations/env-202"
+
+    def test_non_evaluation_503_raises_http_status_error(self):
+        """A 503 without decision/action_taken (e.g. gateway HTML) raises HTTPStatusError."""
+        import httpx
+
+        client = self._make_client()
+        mock_resp = MagicMock()
+        mock_resp.status_code = 503
+        mock_resp.json.side_effect = ValueError("not json")
+        mock_resp.raise_for_status.side_effect = httpx.HTTPStatusError(
+            "503", request=MagicMock(), response=MagicMock()
+        )
+        with patch("httpx.post", return_value=mock_resp):
+            with pytest.raises(httpx.HTTPStatusError):
+                client.evaluate_raw("search", {})
+
+    def test_escalation_helpers(self):
+        client = self._make_client()
+        esc_payload = {
+            "id": "env-123",
+            "state": "approved",
+            "created_at": "2026-12-19T00:00:00Z",
+            "expires_at": "2026-12-19T00:15:00Z",
+            "approver": "alice",
+            "approver_reason": "verified",
+            "envelope": {"tool_name": "issue_refund"},
+            "decision": {"decision": "escalated", "action_taken": "escalated"},
+        }
+        get_resp = MagicMock()
+        get_resp.json.return_value = esc_payload
+        get_resp.raise_for_status = MagicMock()
+        with patch("httpx.get", return_value=get_resp) as mock_get:
+            esc = client.get_escalation("env-123")
+        assert esc.id == "env-123"
+        assert esc.state == "approved"
+        mock_get.assert_called_once_with(
+            "http://localhost:9090/escalations/env-123", timeout=5.0
+        )
+
+        post_resp = MagicMock()
+        post_resp.json.return_value = esc_payload
+        post_resp.raise_for_status = MagicMock()
+        with patch("httpx.post", return_value=post_resp) as mock_post:
+            esc = client.approve_escalation(
+                "env-123", approver_token="secret-tok", approver="alice", reason="ok"
+            )
+        assert esc.state == "approved"
+        assert mock_post.call_args[0][0] == "http://localhost:9090/escalations/env-123/approve"
+        assert mock_post.call_args[1]["headers"] == {"Authorization": "Bearer secret-tok"}
+        assert mock_post.call_args[1]["json"] == {"approver": "alice", "reason": "ok"}
+
+        with patch("httpx.post", return_value=post_resp) as mock_post:
+            client.deny_escalation("env-123", approver_token="secret-tok")
+        assert mock_post.call_args[0][0] == "http://localhost:9090/escalations/env-123/deny"
+        assert mock_post.call_args[1]["json"] == {}
+
+    def test_escalation_helpers_reject_cli_mode_and_empty_args(self):
+        cli_client = ToolGuard(mode="cli")
+        with pytest.raises(ValueError, match="only supported in proxy mode"):
+            cli_client.get_escalation("env-1")
+        with pytest.raises(ValueError, match="only supported in proxy mode"):
+            cli_client.approve_escalation("env-1", approver_token="tok")
+
+        proxy_client = self._make_client()
+        with pytest.raises(ValueError, match="escalation_id"):
+            proxy_client.get_escalation("")
+        with pytest.raises(ValueError, match="escalation_id"):
+            proxy_client.approve_escalation("", approver_token="tok")
+        with pytest.raises(ValueError, match="approver_token"):
+            proxy_client.deny_escalation("env-1", approver_token="")
+
+    def test_per_call_overrides_do_not_mutate_client(self):
+        client = self._make_client()
+        mock_resp = self._mock_httpx_post("allowed")
+        with patch("httpx.post", return_value=mock_resp) as mock_post:
+            client.evaluate_raw(
+                "read_file",
+                {"path": "README.md"},
+                framework="mcp",
+                integration_type="mcp_proxy",
+                cwd="/workspace/repo",
+            )
+        payload = mock_post.call_args[1]["json"]
+        assert payload["framework"] == "mcp"
+        assert payload["integration_type"] == "mcp_proxy"
+        assert payload["cwd"] == "/workspace/repo"
+        assert client.framework == "sdk"
+        assert client.integration_type == "sdk"
 
 
 # ---------------------------------------------------------------------------

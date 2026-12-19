@@ -159,20 +159,26 @@ func TestVelocity_IgnoresClientTimestamp(t *testing.T) {
 	}
 }
 
-func TestVelocity_DoesNotOverrideCallerSupplied(t *testing.T) {
+func TestVelocity_OverridesCallerSuppliedSpoof(t *testing.T) {
 	url, stop := startVelocityProxy(t)
 	defer stop()
 
-	// Caller supplies its own (authoritative) agent_velocity already over
-	// the cap. The proxy must NOT overwrite it, so a single $1 refund is
-	// denied on the caller's figure — proving the ledger stays in charge.
-	env := refundEnvelope("ledger-agent", 1)
+	// Spend $5,000 legitimately across 10 calls.
+	for i := 0; i < 10; i++ {
+		if _, out := postTo(t, url, refundEnvelope("spoof-agent", 500)); out["decision"] != "allowed" {
+			t.Fatalf("call %d: expected allow, got %v", i+1, out["decision"])
+		}
+	}
+	// Caller attempts to bypass the velocity cap by spoofing a zeroed
+	// agent_velocity block. When -velocity-track is enabled, the server
+	// tracker is authoritative and MUST overwrite caller-supplied velocity.
+	env := refundEnvelope("spoof-agent", 100)
 	env["context"] = map[string]any{
 		"verified": map[string]any{
-			"agent_velocity": map[string]any{"monetary_sum_1h": 9000},
+			"agent_velocity": map[string]any{"monetary_sum_1h": 0, "monetary_count_1h": 0},
 		},
 	}
 	if _, out := postTo(t, url, env); out["decision"] != "denied" {
-		t.Errorf("caller-supplied velocity should be honoured (deny), got %v", out["decision"])
+		t.Errorf("caller-supplied zeroed velocity must not bypass -velocity-track (want deny), got %v", out["decision"])
 	}
 }

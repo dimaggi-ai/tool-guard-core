@@ -164,15 +164,15 @@ func zshQualDelimited(q string, k int, quoted bool) (string, int) {
 	}
 	if quoted {
 		for j := k + 1; j < len(q); j++ {
+			if next, ok := skipShellQuote(q, j); ok {
+				j = next - 1
+				continue
+			}
 			switch q[j] {
 			case '\\':
 				j++
-			case '\'', '"':
-				e := strings.IndexByte(q[j+1:], q[j])
-				if e < 0 {
-					return zshDequote(q[k+1:]), len(q)
-				}
-				j += e + 1
+			case '"':
+				j = skipDoubleQuoteRaw(q, j) - 1
 			case close:
 				return zshDequote(q[k+1 : j]), j + 1
 			}
@@ -192,20 +192,24 @@ func zshQualDelimited(q string, k int, quoted bool) (string, int) {
 func zshDequote(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
+		if next, closed, ok := skipShellQuoteEnd(s, i); ok {
+			switch {
+			case s[i] == '$':
+				b.WriteString(s[i:next])
+			case closed:
+				b.WriteString(s[i+1 : next-1])
+			default:
+				b.WriteString(s[i+1 : next])
+			}
+			i = next - 1
+			continue
+		}
 		switch c := s[i]; c {
 		case '\\':
 			if i+1 < len(s) {
 				i++
 				b.WriteByte(s[i])
 			}
-		case '\'':
-			j := strings.IndexByte(s[i+1:], '\'')
-			if j < 0 {
-				b.WriteString(s[i+1:])
-				return b.String()
-			}
-			b.WriteString(s[i+1 : i+1+j])
-			i += j + 1
 		case '"':
 			i++
 			for i < len(s) && s[i] != '"' {

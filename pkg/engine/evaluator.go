@@ -45,8 +45,8 @@ func (e *Evaluator) Evaluate(envelope *domain.ActionEnvelope, policies []domain.
 
 	// Step 3: Evaluate all rules from all matched policies, recording each
 	// policy's mode so enforcement and shadow effects can be resolved separately.
-	var allResults []domain.RuleResult
-	var enforcedResults []domain.RuleResult
+	allResults := []domain.RuleResult{}
+	enforcedResults := []domain.RuleResult{}
 	var judgeRecords []domain.JudgeRecord
 	rulesTriggered := 0
 	shadowEffectMatched := false

@@ -1,7 +1,13 @@
 package main
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +15,12 @@ import (
 	"github.com/dimaggi-ai/tool-guard-core/pkg/domain"
 	"github.com/dimaggi-ai/tool-guard-core/pkg/engine"
 	"github.com/dimaggi-ai/tool-guard-core/pkg/policyload"
+)
+
+const (
+	proxyJudgeKeySuffix = ".judge-key"
+	proxyJudgeKeyLabel  = "tool-guard judge input key v1\x00"
+	proxyJudgeKeyBytes  = 32
 )
 
 // ── policy loading ─────────────────────────────────────────────────────────
@@ -54,6 +66,14 @@ func (p *proxy) reload() error {
 		return fmt.Errorf("hash loaded policy set: %w", err)
 	}
 
+	if p.auditPath != "" {
+		if secret, kerr := loadOrCreateProxyJudgeSecret(p.auditPath); kerr != nil {
+			log.Printf("tg-proxy: judge input key unavailable, judge records carry no input hash: %v", kerr)
+		} else {
+			engine.SetJudgeInputKey(deriveProxyJudgeInputKey(secret, policySetHash))
+		}
+	}
+
 	p.mu.Lock()
 	p.policies = loaded
 	p.policySetHash = policySetHash
@@ -66,4 +86,72 @@ func (p *proxy) policyCount() int {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return len(p.policies)
+}
+
+func loadOrCreateProxyJudgeSecret(auditLog string) ([]byte, error) {
+	path := auditLog + proxyJudgeKeySuffix
+	if secret, err := readProxyJudgeSecret(path); err == nil {
+		return secret, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	dir := filepath.Dir(path)
+	if dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("judge key dir: %w", err)
+		}
+	}
+	secret := make([]byte, proxyJudgeKeyBytes)
+	if _, err := rand.Read(secret); err != nil {
+		return nil, fmt.Errorf("judge key: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp*")
+	if err != nil {
+		return nil, fmt.Errorf("judge key: %w", err)
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return nil, fmt.Errorf("judge key: %w", err)
+	}
+	if _, err := tmp.WriteString(hex.EncodeToString(secret) + "\n"); err != nil {
+		tmp.Close()
+		return nil, fmt.Errorf("judge key: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return nil, fmt.Errorf("judge key: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, fmt.Errorf("judge key: %w", err)
+	}
+	if err := os.Link(tmp.Name(), path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return readProxyJudgeSecret(path)
+		}
+		return nil, fmt.Errorf("judge key: %w", err)
+	}
+	return secret, nil
+}
+
+func readProxyJudgeSecret(path string) ([]byte, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	secret, err := hex.DecodeString(strings.TrimSpace(string(raw)))
+	if err != nil || len(secret) != proxyJudgeKeyBytes {
+		return nil, fmt.Errorf("judge key %s: want %d bytes as hex", path, proxyJudgeKeyBytes)
+	}
+	return secret, nil
+}
+
+func deriveProxyJudgeInputKey(secret []byte, policySetHash string) []byte {
+	if len(secret) == 0 {
+		return nil
+	}
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(proxyJudgeKeyLabel))
+	mac.Write([]byte(policySetHash))
+	return mac.Sum(nil)
 }

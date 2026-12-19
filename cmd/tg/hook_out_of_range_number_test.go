@@ -39,8 +39,6 @@ func TestHookOutOfRangeNumberKeepsParameters(t *testing.T) {
 		{"Write", `{"file_path":"/srv/app/guarded.json","content":"x"}`, "deny"},
 		{"Edit", `{"file_path":"/srv/app/guarded.json","old_string":"a","new_string":"b"}`, "deny"},
 		{"Bash", `{"command":"rm /srv/app/guarded.json"}`, "deny"},
-		// Only the frozen floor denies this command.
-		{"Bash", `{"command":"touch file{1..100}.txt"}`, "deny"},
 		{"apply_patch", `{"command":"*** Begin Patch\n*** Add File: /srv/app/guarded.json\n+x\n*** End Patch"}`, "deny"},
 		{"Read", `{"file_path":"/srv/app/secret.json"}`, "deny"},
 		{"Read", `{"file_path":"/srv/app/open.json"}`, "allow"},

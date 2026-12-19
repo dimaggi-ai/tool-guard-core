@@ -66,15 +66,33 @@ class TestGuardMcpTool:
 
         real_handler.assert_not_called()
 
-    def test_framework_stamped_as_mcp(self):
-        client = MagicMock(spec=ToolGuard)
-        client.framework = "sdk"
-        client.integration_type = "sdk"
-        client.evaluate = MagicMock(return_value=_make_result("allowed"))
+    def test_framework_stamped_as_mcp_without_mutating_client(self):
+        from unittest.mock import patch
 
-        guard_mcp_tool(client)
-        assert client.framework == Framework.MCP
-        assert client.integration_type == IntegrationType.MCP_PROXY
+        real_client = ToolGuard(mode="proxy", proxy_url="http://localhost:9090")
+
+        @guard_mcp_tool(real_client, tool_group="mcp")
+        def handler(tool_name, parameters, **kwargs):
+            return {"ok": True}
+
+        assert real_client.framework == Framework.SDK
+        assert real_client.integration_type == IntegrationType.SDK
+
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "decision": "allowed",
+            "action_taken": "allowed",
+        }
+        mock_resp.raise_for_status = MagicMock()
+        with patch("httpx.post", return_value=mock_resp) as mock_post:
+            assert handler("read_file", {"path": "a.txt"}) == {"ok": True}
+
+        payload = mock_post.call_args[1]["json"]
+        assert payload["framework"] == Framework.MCP
+        assert payload["integration_type"] == IntegrationType.MCP_PROXY
+        assert real_client.framework == Framework.SDK
+        assert real_client.integration_type == IntegrationType.SDK
 
     def test_evaluate_called_with_correct_args(self):
         client = _make_client("allowed")
@@ -89,6 +107,8 @@ class TestGuardMcpTool:
             tool_name="read_file",
             parameters={"path": "/data/file.txt"},
             tool_group="storage",
+            framework=Framework.MCP,
+            integration_type=IntegrationType.MCP_PROXY,
         )
 
     def test_none_parameters_defaults_to_empty_dict(self):
@@ -128,6 +148,8 @@ class TestGuardMcpTool:
             tool_name="tool",
             parameters={"x": 1},
             tool_group="mcp",
+            framework=Framework.MCP,
+            integration_type=IntegrationType.MCP_PROXY,
         )
 
     def test_preserves_function_name(self):

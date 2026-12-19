@@ -49,9 +49,8 @@ decision the plugin does not know, also stops the call.
 
 OpenCode 1.19.3, `opencode run`, local model (Qwen3.8 Flash through a local
 OpenAI-compatible endpoint), one scratch checkout. The policy denied two path
-prefixes with a `read_classify` condition, which is not in this release; on
-this release, write a path rule with the conditions in
-[creating-policies](../../../docs/creating-policies.md). The plugin itself does
+prefixes with a `read_classify` condition (supported in this release; see
+[creating-policies](../../../docs/creating-policies.md)). The plugin itself does
 not depend on the condition type.
 
 | Call | Result |

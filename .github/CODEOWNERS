@@ -13,7 +13,7 @@
 /pkg/llmguard/                          @dimaggi-ai/maintainers @dimaggi-ai/security
 /cmd/tg-proxy/                          @dimaggi-ai/maintainers @dimaggi-ai/security
 
-# Release / publishing pipeline — signing keys live in org secrets.
+# Release / publishing pipeline — keyless Sigstore OIDC signing and PyPI Trusted Publishing.
 /.goreleaser.yaml                       @dimaggi-ai/maintainers @dimaggi-ai/release
 /.github/workflows/release.yml          @dimaggi-ai/maintainers @dimaggi-ai/release
 

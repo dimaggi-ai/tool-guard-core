@@ -30,6 +30,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"iter"
 	"math"
 	"os/exec"
@@ -187,6 +188,11 @@ func runEscalationReviewer(path string, timeout time.Duration, maxScore float64,
 	dec := json.NewDecoder(bytes.NewReader(out.Bytes()))
 	if err := dec.Decode(&resp); err != nil || resp.Score == nil {
 		rec.Status, rec.ErrClass, rec.FailModeApplied = reviewStatusMalformed, "no_score", "closed"
+		return rec
+	}
+	var trailing json.RawMessage
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		rec.Status, rec.ErrClass, rec.FailModeApplied = reviewStatusMalformed, "trailing_tokens", "closed"
 		return rec
 	}
 	score := *resp.Score
