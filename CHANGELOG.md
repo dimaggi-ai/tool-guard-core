@@ -219,9 +219,9 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   instead of counting sampled envelopes as values.
 
 - The retained harness run measured commit
-  `99d15d78f9e5fa957a70aa17152f84cf4a5b57a3` on 2026-12-15, on Claude Code 2.1.337
-  with `claude-haiku-5-5`, Codex CLI 0.177.3 with `gpt-6-luna` and Antigravity
-  CLI 1.5.30 with its default model. `make release-binding` checks
+  `0d933c384911892518a94ac56694534ab1a9e1c5` on 2026-12-19, on Claude Code 2.1.353
+  with `claude-haiku-5-5`, Codex CLI 0.179.0 with `gpt-6-luna` and Antigravity
+  CLI 1.6.1 with its default model. `make release-binding` checks
   the measured binary hash and Go VCS metadata, verifier hash, and source
   changes since the measured commit.
 - The harness verifier copies sign-in files with mode 0600 by default. It
@@ -2162,7 +2162,7 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `--dangerously-skip-permissions` is reported as a measurement, not as a pass:
   in an earlier run on 1.5.4 it ran no call at all, calls the hook allowed
   included, so a blocked call there does not show a guard decision. In the
-  release run on 1.5.30 it ran the calls that the hook allowed.
+  release run on 1.6.1 it ran the calls that the hook allowed.
 - Documentation about Antigravity escalation was wrong in both directions. An earlier entry
   claimed an escalated call is refused without `--dangerously-skip-permissions`
   with no evidence; a single re-measurement then withdrew the claim entirely,
@@ -2200,7 +2200,7 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   Antigravity CLI 1.5.4, started with `--dangerously-skip-permissions` in
   headless print mode, a `run_command` call ran after the hook answered `ask`
   in 3 of 3 runs and after it answered `force_ask` in 3 of 3 runs. That flag
-  approves permission requests. The release run used 1.5.30. With the flag, the
+  approves permission requests. The release run used 1.6.1. With the flag, the
   escalated call ran in 3 of 3 runs in it; the stage table in
   `docs/support-matrix.md` gives the counts. On
   1.5.3 without the flag, in four local runs whose records are not in the
@@ -2213,8 +2213,8 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `-antigravity-escalation ask` restores `ask`, and the case
   `agy_write_context_file_ask_override` pins what that emits. The outcome of
   an escalation with `--dangerously-skip-permissions` differs between these
-  versions: on 1.5.9 no escalated call ran, on 1.5.4, 1.5.25 and 1.5.30
-  every one did. An operator who runs Antigravity with `--dangerously-skip-permissions`
+  versions: on 1.5.9 no escalated call ran, on 1.5.4, 1.5.25, 1.5.30 and
+  1.6.1 every one did. An operator who runs Antigravity with `--dangerously-skip-permissions`
   gets deny protection and no escalation protection unless
   `TG_ESCALATE_AS=deny` is set.
   `verify-harnesses.sh` measures both configurations each time a maintainer
@@ -2237,9 +2237,11 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `codex_apply_patch_move_to_protected_denied`,
   `codex_apply_patch_second_file_protected_denied` and
   `codex_apply_patch_private_key_denied` pin this.
-  The release run measured the new reading: Codex CLI 0.177.3 wrote the
-  allowed file with `apply_patch` in 3 of 3 runs, and the call for the
-  protected file was blocked in 3 of 3 runs.
+  The release run measured the new reading on Codex CLI 0.179.0. It wrote the
+  allowed file with `apply_patch` in 2 of 3 runs, and the call for the
+  protected file was blocked in 2 of 3 runs. In the other run of each stage
+  the hook received no call and the file was not written, so that run shows
+  nothing.
 - The config templates in `examples/coding-agent-guard/config/` carry a
   `_comment` key. Codex CLI 0.166.0 rejects a `hooks.json` that has it: on
   start it warns `unknown field _comment` and loads no hook. Observed once on

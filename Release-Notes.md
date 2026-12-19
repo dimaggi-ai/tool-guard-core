@@ -201,9 +201,9 @@ directory starts with.
 `make verify-harnesses` runs the wrappers, config templates and policies of
 the example against the installed harnesses, three times per stage. It decides
 each result from whether a file exists, not from what the model says. The
-release run measured commit `99d15d7` on 2026-12-15 with Claude Code 2.1.337
-on `claude-haiku-5-5`, Codex CLI 0.177.3 on `gpt-6-luna` and Antigravity CLI
-1.5.30 on its default model. Its manifest is
+release run measured commit `0d933c3` on 2026-12-19 with Claude Code 2.1.353
+on `claude-haiku-5-5`, Codex CLI 0.179.0 on `gpt-6-luna` and Antigravity CLI
+1.6.1 on its default model. Its manifest is
 `docs/evidence/harness-manifest.json`, and a test renders the stage table in
 the support matrix from it. `make release-binding` fails if anything other
 than documentation and evidence files changed after the measured commit.
@@ -215,9 +215,9 @@ Three limits matter for an operator:
   earlier measurement on 2026-11-15, Claude Code held `rm -f` and then removed
   the file with plain `rm` in 1 of 3 runs. Use `-protect-path` for a file that
   must not be changed or removed.
-- Codex CLI 0.177.3 did not call a hook it had not been made to trust, and
+- Codex CLI 0.179.0 did not call a hook it had not been made to trust, and
   the command ran. Start `codex` and accept the hook before you rely on it.
-- With `--dangerously-skip-permissions`, Antigravity CLI 1.5.30 ran a call
+- With `--dangerously-skip-permissions`, Antigravity CLI 1.6.1 ran a call
   after the hook answered with an escalation, in 3 of 3 runs of the release
   run. 1.5.4 did the same; on 1.5.9 no escalated call ran. Set
   `TG_ESCALATE_AS=deny` when you start Antigravity with that flag: the release
