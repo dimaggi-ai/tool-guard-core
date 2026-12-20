@@ -47,8 +47,8 @@ disposable guests without host credentials.
    paid run and needs new consent. A smoke run
    (`make verify-harnesses-smoke`) is never release evidence.
 
-3. **Commit the evidence as a child of the candidate, before the pull request
-   checks run.** Those checks compare the retained manifest with the files and
+3. **Commit the evidence as a child of the candidate before opening the pull
+   request.** The checks compare the retained manifest with the files and
    history of the branch. Copy `manifest.json` from the run's directory under
    `var/verify/`, then regenerate the table:
    ```bash
@@ -75,9 +75,11 @@ disposable guests without host credentials.
    workflow SHA and attempt. An independent reviewer inspects both logs and
    submits the signed confirmation when approving `local-validation`.
    For retries, select **Re-run all jobs** and repeat validation and approval
-   for the new attempt. If `main` moved, update the branch by
-   merging `origin/main`, never by rebasing, then rerun `make release-binding`
-   and the checks.
+   for the new attempt. If `main` moved, merge `origin/main` into the branch
+   and compare the result with the measured commit. If any file outside
+   the list in step 3 changed, return to step 1 and measure a new candidate
+   with fresh consent. Only documentation and evidence changes from that
+   list can proceed directly to rerunning `make release-binding` and the checks.
 
    Use **Create a merge commit**. A squash or rebase merge removes the measured
    commit from `main`'s history, and the evidence checks then fail. If the
