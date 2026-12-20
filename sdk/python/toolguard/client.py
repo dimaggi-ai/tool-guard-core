@@ -40,6 +40,7 @@ from toolguard.types import (
     EvaluationResult,
     Framework,
     IntegrationType,
+    PolicyMode,
 )
 
 
@@ -54,6 +55,60 @@ _EXITCODE_DECISION: dict[int, str] = {
 # body (allowed/denied/flagged 200, escalated 202, protected-path 403,
 # rate-limited 429, evaluator panic fail-closed 500, no-policies fail-closed 503).
 _EVALUATION_STATUS_CODES: tuple[int, ...] = (200, 202, 403, 429, 500, 503)
+
+# Required enum fields of EvaluationResult (api/openapi.yaml).
+_EVALUATION_ENUMS: dict[str, tuple[str, ...]] = {
+    "decision": (
+        Decision.ALLOWED,
+        Decision.FLAGGED,
+        Decision.ESCALATED,
+        Decision.DENIED,
+    ),
+    "action_taken": (
+        ActionTaken.ALLOWED,
+        ActionTaken.FLAGGED,
+        ActionTaken.ESCALATED,
+        ActionTaken.DENIED,
+        ActionTaken.ALLOWED_SHADOW,
+    ),
+    "effective_mode": (PolicyMode.SHADOW, PolicyMode.ENFORCEMENT),
+}
+
+# Extra required fields of the 202 EscalatedEvaluation body.
+_ESCALATION_FIELDS: tuple[str, ...] = ("envelope_id", "escalation_id", "poll_url")
+
+
+def _parse_evaluation(resp: Any) -> EvaluationResult:
+    """Parse a tg-proxy evaluation body; raise ValueError if it is malformed."""
+    if resp.status_code not in _EVALUATION_STATUS_CODES:
+        raise ValueError(f"unexpected /evaluate status {resp.status_code}")
+    data = resp.json()  # invalid JSON raises a ValueError subclass
+    if not isinstance(data, dict):
+        raise ValueError(
+            f"malformed EvaluationResult: expected dict, got {type(data).__name__}"
+        )
+    for key, allowed in _EVALUATION_ENUMS.items():
+        if data.get(key) not in allowed:
+            raise ValueError(
+                f"malformed EvaluationResult: {key}={data.get(key)!r}, "
+                f"expected one of {allowed}"
+            )
+    if resp.status_code >= 400 and (
+        data["decision"] != Decision.DENIED or data["action_taken"] != ActionTaken.DENIED
+    ):
+        raise ValueError("malformed EvaluationResult: expected a denial on error")
+    if resp.status_code == 202:
+        if data["action_taken"] != ActionTaken.ESCALATED:
+            raise ValueError("malformed EvaluationResult: expected escalation on 202")
+        for key in _ESCALATION_FIELDS:
+            if not isinstance(data.get(key), str) or not data[key]:
+                raise ValueError(
+                    f"malformed EvaluationResult: 202 requires non-empty {key}"
+                )
+    try:
+        return EvaluationResult.from_dict(data)
+    except (AttributeError, KeyError, TypeError) as exc:
+        raise ValueError(f"malformed EvaluationResult: {exc}") from exc
 
 
 class ToolGuard:
@@ -489,20 +544,10 @@ class ToolGuard:
             json=payload,
             timeout=5.0,
         )
-        if resp.status_code in _EVALUATION_STATUS_CODES:
-            try:
-                data = resp.json()
-            except Exception:
-                data = None
-            # A non-2xx body must carry every field OpenAPI requires, else
-            # it is a transport error rather than an evaluation.
-            required = ["decision", "action_taken"]
-            if not 200 <= resp.status_code < 300:
-                required.append("effective_mode")
-            if isinstance(data, dict) and all(
-                isinstance(data.get(key), str) and data[key] for key in required
-            ):
-                return EvaluationResult.from_dict(data)
-
-        resp.raise_for_status()
-        return EvaluationResult.from_dict(resp.json())
+        try:
+            return _parse_evaluation(resp)
+        except ValueError:
+            # Error statuses surface as httpx.HTTPStatusError. A malformed
+            # success body has no decision to fall back to, so fail closed.
+            resp.raise_for_status()
+            raise

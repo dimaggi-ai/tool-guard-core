@@ -158,6 +158,7 @@ class TestToolGuardCallbackHandler:
         mock_resp.json.return_value = {
             "decision": "allowed",
             "action_taken": "allowed",
+            "effective_mode": "enforcement",
         }
         mock_resp.raise_for_status = MagicMock()
         with patch("httpx.post", return_value=mock_resp) as mock_post:

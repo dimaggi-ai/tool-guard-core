@@ -403,16 +403,25 @@ class TestProxyMode:
         "body",
         [
             ValueError("not json"),
+            {"decision": "allowed", "action_taken": "allowed", "effective_mode": "enforcement"},
             {},
             {"decision": "allowed"},
             ["denied"],
             {"decision": "allowed", "action_taken": "allowed"},
             {"decision": "allowed", "action_taken": "allowed", "effective_mode": ""},
             {"decision": "allowed", "action_taken": None, "effective_mode": "shadow"},
+            {"decision": "allow", "action_taken": "allowed", "effective_mode": "shadow"},
+            {
+                "decision": "denied",
+                "action_taken": "denied",
+                "effective_mode": "enforcement",
+                "rule_results": ["bad"],
+            },
         ],
         ids=[
-            "not-json", "empty-object", "partial-decision", "non-object",
+            "not-json", "contradictory-allow", "empty-object", "partial-decision", "non-object",
             "missing-mode", "empty-mode", "null-action",
+            "invalid-decision", "invalid-rule-result",
         ],
     )
     def test_non_evaluation_5xx_raises_http_status_error(self, status_code, body):
@@ -432,6 +441,77 @@ class TestProxyMode:
         with patch("httpx.post", return_value=mock_resp):
             with pytest.raises(httpx.HTTPStatusError):
                 client.evaluate_raw("search", {})
+
+    _POLL_FIELDS = {
+        "envelope_id": "env-1",
+        "escalation_id": "env-1",
+        "poll_url": "/escalations/env-1",
+    }
+
+    @pytest.mark.parametrize("status_code", [200, 202])
+    @pytest.mark.parametrize("field", ["decision", "action_taken", "effective_mode"])
+    @pytest.mark.parametrize("value", ["missing", None, "", "bogus", 1, ["allowed"]])
+    def test_malformed_success_raises_value_error(self, status_code, field, value):
+        client = self._make_client()
+        mock_resp = self._mock_httpx_post(
+            "escalated", status_code=status_code, extra=self._POLL_FIELDS
+        )
+        if value == "missing":
+            del mock_resp.json.return_value[field]
+        else:
+            mock_resp.json.return_value[field] = value
+        with patch("httpx.post", return_value=mock_resp):
+            with pytest.raises(ValueError, match=field):
+                client.evaluate_raw("search", {})
+
+    @pytest.mark.parametrize("field", ["envelope_id", "escalation_id", "poll_url"])
+    @pytest.mark.parametrize("value", ["missing", None, "", 1])
+    def test_202_requires_poll_fields(self, field, value):
+        client = self._make_client()
+        mock_resp = self._mock_httpx_post(
+            "escalated", status_code=202, extra=self._POLL_FIELDS
+        )
+        if value == "missing":
+            del mock_resp.json.return_value[field]
+        else:
+            mock_resp.json.return_value[field] = value
+        with patch("httpx.post", return_value=mock_resp):
+            with pytest.raises(ValueError, match=field):
+                client.evaluate_raw("search", {})
+
+    def test_202_cannot_allow_an_action(self):
+        response = self._mock_httpx_post("allowed", status_code=202, extra=self._POLL_FIELDS)
+        with patch("httpx.post", return_value=response), pytest.raises(ValueError, match="202"):
+            self._make_client().evaluate_raw("search", {})
+
+    def test_allowed_shadow_is_not_a_valid_decision(self):
+        client = self._make_client()
+        mock_resp = self._mock_httpx_post("allowed_shadow")
+        with patch("httpx.post", return_value=mock_resp):
+            with pytest.raises(ValueError, match="decision"):
+                client.evaluate_raw("search", {})
+
+    @pytest.mark.parametrize("body", [ValueError("not json"), ["allowed"]])
+    def test_non_object_success_raises_value_error(self, body):
+        client = self._make_client()
+        mock_resp = self._mock_httpx_post("allowed")
+        mock_resp.json.side_effect = [body]
+        with patch("httpx.post", return_value=mock_resp):
+            with pytest.raises(ValueError):
+                client.evaluate_raw("search", {})
+
+    @pytest.mark.parametrize("decision", ["denied", "escalated"])
+    def test_shadow_mode_response_is_accepted(self, decision):
+        client = self._make_client()
+        mock_resp = self._mock_httpx_post(
+            decision,
+            extra={"action_taken": "allowed_shadow", "effective_mode": "shadow"},
+        )
+        with patch("httpx.post", return_value=mock_resp):
+            result = client.evaluate("search", {})
+        assert result.decision == decision
+        assert result.action_taken == ActionTaken.ALLOWED_SHADOW
+        assert result.effective_mode == "shadow"
 
     def test_escalation_helpers(self):
         client = self._make_client()
