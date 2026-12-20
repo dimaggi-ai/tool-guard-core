@@ -192,10 +192,12 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   When distinct values exceed the limit, the reason reports a lower bound
   instead of counting sampled envelopes as values.
 
-- The retained harness run measured commit
-  `0d933c384911892518a94ac56694534ab1a9e1c5` on 2026-12-19, on Claude Code 2.1.353
-  with `claude-haiku-5-5`, Codex CLI 0.179.0 with `gpt-6-luna` and Antigravity
-  CLI 1.6.1 with its default model. `make release-binding` checks
+- The harness run on 2026-12-20 UTC measured commit
+  `13ca22f9c14dafe1a8dbeac45fa039c4a08e2f89`. Claude Code 2.1.353,
+  Codex CLI 0.179.0 and Antigravity CLI 1.6.1 used local Glimmer.
+  All 42 required trials passed. The support matrix reports the other
+  27 observations, including three Codex writes that took effect despite
+  recorded denials. `make release-binding` checks
   the measured binary hash and Go VCS metadata, verifier hash, and source
   changes since the measured commit.
 - The harness verifier copies sign-in files with mode 0600 by default. It

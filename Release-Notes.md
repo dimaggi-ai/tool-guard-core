@@ -198,15 +198,17 @@ directory starts with.
 
 ### What was measured
 
-`make verify-harnesses` runs the wrappers, config templates and policies of
-the example against the installed harnesses, three times per stage. It decides
-each result from whether a file exists, not from what the model says. The
-release run measured commit `0d933c3` on 2026-12-19 with Claude Code 2.1.353
-on `claude-haiku-5-5`, Codex CLI 0.179.0 on `gpt-6-luna` and Antigravity CLI
-1.6.1 on its default model. Its manifest is
-`docs/evidence/harness-manifest.json`, and a test renders the stage table in
-the support matrix from it. `make release-binding` fails if anything other
-than documentation and evidence files changed after the measured commit.
+The verifier ran 23 stages three times each on commit `13ca22f` on
+2026-12-20 UTC. Claude Code 2.1.353, Codex CLI 0.179.0 and Antigravity
+CLI 1.6.1 used local Glimmer. The verifier checked file effects and hook
+records. All 42 required trials passed. The other 27 trials recorded
+behavior, including three Codex writes that took effect despite a denial
+in the hook log. See the [support matrix](docs/support-matrix.md) for the
+local adapter settings and outcomes.
+
+The stage table comes from `docs/evidence/harness-manifest.json`.
+`make release-binding` checks the measured binary and permits only
+documentation and evidence changes after the measured commit.
 
 Three limits matter for an operator:
 
@@ -229,10 +231,8 @@ different version or permission mode can behave differently.
 
 ### Review
 
-The four-model panel reviewed changes through November 2026. The December
-harness results apply to commit `0d933c3`. The policies have changed
-since that run. The revised candidate still needs a panel review, a new
-harness run and a release binding check.
+The four-model panel reviewed changes through November 2026. The revised
+candidate still needs panel review.
 
 ### New conditions and commands
 

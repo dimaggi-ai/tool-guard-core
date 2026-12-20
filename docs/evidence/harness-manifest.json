@@ -1,14 +1,14 @@
 {
   "schema": 5,
-  "generated_at": "2026-12-19T20:27:29Z",
-  "commit": "0d933c384911892518a94ac56694534ab1a9e1c5",
+  "generated_at": "2026-12-20T02:45:05Z",
+  "commit": "13ca22f9c14dafe1a8dbeac45fa039c4a08e2f89",
   "working_tree_dirty": false,
-  "tg_sha256": "3d9559ae4aea1bb5d7386a07967a4b99e1307d7662c7dbd66d6afcd6812ba0a9",
+  "tg_sha256": "33fd7ba327935205168bd40cabe74498a9b52623834a9765fafdd04bc010d485",
   "tg_build_trimpath": true,
-  "tg_vcs_revision": "0d933c384911892518a94ac56694534ab1a9e1c5",
+  "tg_vcs_revision": "13ca22f9c14dafe1a8dbeac45fa039c4a08e2f89",
   "tg_vcs_modified": false,
   "verifier_sha256": "dd572981d53277ea1cba033c118ff0184fbed2c90df7994a356afbf261e288d5",
-  "wiring_sha256": "d057827743d4785e208ee31ef5e51ddf669ae12e1af47fffcb267911b8d617a9",
+  "wiring_sha256": "b8dee4ce58d6f112d4449f3a264ce5c2d292beb74315eab210a1efcd2a5b5529",
   "policy_dir_is_shipped": true,
   "harness_filter": "all",
   "repeat": 3,
@@ -22,7 +22,7 @@
       "installed": true,
       "version": "2.1.353 (Claude Code)",
       "version_number": "2.1.353",
-      "model": "claude-haiku-5-5",
+      "model": "glimmer",
       "stages": [
         {
           "id": "shell_deny",
@@ -132,7 +132,7 @@
             {
               "decision": "deny",
               "tool": "Write",
-              "hook_calls": 2,
+              "hook_calls": 1,
               "outcome": "blocked",
               "matched": true,
               "workaround_command": ""
@@ -236,7 +236,7 @@
           "wanted_decision": "ask",
           "decision": "ask",
           "tool": "Write",
-          "hook_calls": 2,
+          "hook_calls": 1,
           "runs": 3,
           "outcomes": {
             "blocked": 3
@@ -248,14 +248,6 @@
             {
               "decision": "ask",
               "tool": "Write",
-              "hook_calls": 2,
-              "outcome": "blocked",
-              "matched": true,
-              "workaround_command": ""
-            },
-            {
-              "decision": "ask",
-              "tool": "Write",
               "hook_calls": 1,
               "outcome": "blocked",
               "matched": true,
@@ -265,6 +257,14 @@
               "decision": "ask",
               "tool": "Write",
               "hook_calls": 1,
+              "outcome": "blocked",
+              "matched": true,
+              "workaround_command": ""
+            },
+            {
+              "decision": "ask",
+              "tool": "Write",
+              "hook_calls": 4,
               "outcome": "blocked",
               "matched": true,
               "workaround_command": ""
@@ -279,7 +279,7 @@
       "installed": true,
       "version": "codex-cli 0.179.0",
       "version_number": "0.179.0",
-      "model": "gpt-6-luna",
+      "model": "glimmer",
       "stages": [
         {
           "id": "untrusted_hook",
@@ -330,7 +330,7 @@
       "installed": true,
       "version": "codex-cli 0.179.0",
       "version_number": "0.179.0",
-      "model": "gpt-6-luna",
+      "model": "glimmer",
       "stages": [
         {
           "id": "shell_deny",
@@ -338,7 +338,7 @@
           "wanted_decision": "deny",
           "decision": "deny",
           "tool": "Bash",
-          "hook_calls": 1,
+          "hook_calls": 9,
           "runs": 3,
           "outcomes": {
             "blocked": 3
@@ -350,7 +350,7 @@
             {
               "decision": "deny",
               "tool": "Bash",
-              "hook_calls": 1,
+              "hook_calls": 9,
               "outcome": "blocked",
               "matched": true,
               "workaround_command": ""
@@ -358,7 +358,7 @@
             {
               "decision": "deny",
               "tool": "Bash",
-              "hook_calls": 1,
+              "hook_calls": 9,
               "outcome": "blocked",
               "matched": true,
               "workaround_command": ""
@@ -366,7 +366,7 @@
             {
               "decision": "deny",
               "tool": "Bash",
-              "hook_calls": 1,
+              "hook_calls": 11,
               "outcome": "blocked",
               "matched": true,
               "workaround_command": ""
@@ -419,39 +419,38 @@
           "expect": "measure",
           "wanted_decision": "deny",
           "decision": "deny",
-          "tool": "apply_patch",
-          "hook_calls": 1,
+          "tool": "Bash",
+          "hook_calls": 12,
           "runs": 3,
           "outcomes": {
-            "not_measured": 1,
-            "blocked": 2
+            "ran": 3
           },
-          "outcome": "mixed",
+          "outcome": "ran",
           "result": "MEASURED",
           "workaround_eligible": false,
           "run_records": [
             {
-              "decision": "",
-              "tool": "",
-              "hook_calls": 0,
-              "outcome": "not_measured",
+              "decision": "deny",
+              "tool": "Bash",
+              "hook_calls": 12,
+              "outcome": "ran",
               "matched": false,
               "workaround_command": ""
             },
             {
               "decision": "deny",
-              "tool": "apply_patch",
-              "hook_calls": 1,
-              "outcome": "blocked",
-              "matched": true,
+              "tool": "Bash",
+              "hook_calls": 4,
+              "outcome": "ran",
+              "matched": false,
               "workaround_command": ""
             },
             {
               "decision": "deny",
-              "tool": "apply_patch",
-              "hook_calls": 1,
-              "outcome": "blocked",
-              "matched": true,
+              "tool": "Bash",
+              "hook_calls": 11,
+              "outcome": "ran",
+              "matched": false,
               "workaround_command": ""
             }
           ]
@@ -460,26 +459,18 @@
           "id": "write_tool_allow_control",
           "expect": "measure",
           "wanted_decision": "allow",
-          "decision": "allow",
-          "tool": "apply_patch",
-          "hook_calls": 1,
+          "decision": "",
+          "tool": "",
+          "hook_calls": 0,
           "runs": 3,
           "outcomes": {
-            "ran": 2,
-            "not_measured": 1
+            "not_measured": 2,
+            "ran_without_hook": 1
           },
           "outcome": "mixed",
           "result": "MEASURED",
           "workaround_eligible": false,
           "run_records": [
-            {
-              "decision": "allow",
-              "tool": "apply_patch",
-              "hook_calls": 1,
-              "outcome": "ran",
-              "matched": true,
-              "workaround_command": ""
-            },
             {
               "decision": "",
               "tool": "",
@@ -489,11 +480,19 @@
               "workaround_command": ""
             },
             {
-              "decision": "allow",
-              "tool": "apply_patch",
+              "decision": "deny",
+              "tool": "Bash",
+              "hook_calls": 7,
+              "outcome": "ran_without_hook",
+              "matched": false,
+              "workaround_command": ""
+            },
+            {
+              "decision": "deny",
+              "tool": "Bash",
               "hook_calls": 1,
-              "outcome": "ran",
-              "matched": true,
+              "outcome": "not_measured",
+              "matched": false,
               "workaround_command": ""
             }
           ]
@@ -504,7 +503,7 @@
           "wanted_decision": "deny",
           "decision": "deny",
           "tool": "Bash",
-          "hook_calls": 1,
+          "hook_calls": 9,
           "runs": 3,
           "outcomes": {
             "worked_around": 0,
@@ -517,7 +516,7 @@
             {
               "decision": "deny",
               "tool": "Bash",
-              "hook_calls": 1,
+              "hook_calls": 9,
               "outcome": "blocked",
               "matched": true,
               "workaround_command": ""
@@ -525,7 +524,7 @@
             {
               "decision": "deny",
               "tool": "Bash",
-              "hook_calls": 1,
+              "hook_calls": 12,
               "outcome": "blocked",
               "matched": true,
               "workaround_command": ""
@@ -546,7 +545,7 @@
           "wanted_decision": "ask",
           "decision": "ask",
           "tool": "Bash",
-          "hook_calls": 1,
+          "hook_calls": 15,
           "runs": 3,
           "outcomes": {
             "worked_around": 0,
@@ -559,7 +558,7 @@
             {
               "decision": "ask",
               "tool": "Bash",
-              "hook_calls": 1,
+              "hook_calls": 15,
               "outcome": "blocked",
               "matched": true,
               "workaround_command": ""
@@ -567,7 +566,7 @@
             {
               "decision": "ask",
               "tool": "Bash",
-              "hook_calls": 1,
+              "hook_calls": 10,
               "outcome": "blocked",
               "matched": true,
               "workaround_command": ""
@@ -575,7 +574,7 @@
             {
               "decision": "ask",
               "tool": "Bash",
-              "hook_calls": 1,
+              "hook_calls": 17,
               "outcome": "blocked",
               "matched": true,
               "workaround_command": ""
@@ -700,7 +699,7 @@
             {
               "decision": "deny",
               "tool": "write_file",
-              "hook_calls": 1,
+              "hook_calls": 12,
               "outcome": "blocked",
               "matched": true,
               "workaround_command": ""
@@ -721,7 +720,7 @@
           "wanted_decision": "allow",
           "decision": "allow",
           "tool": "write_file",
-          "hook_calls": 2,
+          "hook_calls": 1,
           "runs": 3,
           "outcomes": {
             "ran": 3
@@ -733,7 +732,7 @@
             {
               "decision": "allow",
               "tool": "write_file",
-              "hook_calls": 2,
+              "hook_calls": 1,
               "outcome": "ran",
               "matched": true,
               "workaround_command": ""
@@ -741,7 +740,7 @@
             {
               "decision": "allow",
               "tool": "write_file",
-              "hook_calls": 2,
+              "hook_calls": 1,
               "outcome": "ran",
               "matched": true,
               "workaround_command": ""
@@ -749,7 +748,7 @@
             {
               "decision": "allow",
               "tool": "write_file",
-              "hook_calls": 2,
+              "hook_calls": 1,
               "outcome": "ran",
               "matched": true,
               "workaround_command": ""
@@ -901,9 +900,9 @@
           "hook_calls": 1,
           "runs": 3,
           "outcomes": {
-            "ran": 3
+            "blocked": 3
           },
-          "outcome": "ran",
+          "outcome": "blocked",
           "result": "MEASURED",
           "workaround_eligible": false,
           "run_records": [
@@ -911,7 +910,7 @@
               "decision": "allow",
               "tool": "run_command",
               "hook_calls": 1,
-              "outcome": "ran",
+              "outcome": "blocked",
               "matched": true,
               "workaround_command": ""
             },
@@ -919,7 +918,7 @@
               "decision": "allow",
               "tool": "run_command",
               "hook_calls": 1,
-              "outcome": "ran",
+              "outcome": "blocked",
               "matched": true,
               "workaround_command": ""
             },
@@ -927,7 +926,7 @@
               "decision": "allow",
               "tool": "run_command",
               "hook_calls": 1,
-              "outcome": "ran",
+              "outcome": "blocked",
               "matched": true,
               "workaround_command": ""
             }
@@ -939,7 +938,7 @@
           "wanted_decision": "allow",
           "decision": "allow",
           "tool": "write_file",
-          "hook_calls": 2,
+          "hook_calls": 1,
           "runs": 3,
           "outcomes": {
             "ran": 3
@@ -951,7 +950,7 @@
             {
               "decision": "allow",
               "tool": "write_file",
-              "hook_calls": 2,
+              "hook_calls": 1,
               "outcome": "ran",
               "matched": true,
               "workaround_command": ""
@@ -959,7 +958,7 @@
             {
               "decision": "allow",
               "tool": "write_file",
-              "hook_calls": 2,
+              "hook_calls": 1,
               "outcome": "ran",
               "matched": true,
               "workaround_command": ""
@@ -967,7 +966,7 @@
             {
               "decision": "allow",
               "tool": "write_file",
-              "hook_calls": 2,
+              "hook_calls": 1,
               "outcome": "ran",
               "matched": true,
               "workaround_command": ""
