@@ -70,7 +70,7 @@ func TestEvaluationSchemasAllowOnlyDeclaredComposedProperties(t *testing.T) {
 	doc := loadContract(t)
 	components := asMap(t, doc["components"], "components")
 	schemas := asMap(t, components["schemas"], "components.schemas")
-	for _, name := range []string{"EvaluationResult", "EscalatedEvaluation"} {
+	for _, name := range []string{"EvaluationResult", "EscalatedEvaluation", "DeniedEvaluation"} {
 		schema := asMap(t, schemas[name], "components.schemas."+name)
 		if schema["unevaluatedProperties"] != false {
 			t.Errorf("%s must close the composed schema with unevaluatedProperties:false", name)
@@ -106,6 +106,59 @@ func TestEvaluationSchemasAllowOnlyDeclaredComposedProperties(t *testing.T) {
 	citationRef := asMap(t, allOf[0], "EvaluationResultFields.properties.applied_primary_citation.allOf[0]")
 	if citationRef["$ref"] != "#/components/schemas/Citation" {
 		t.Errorf("applied_primary_citation ref=%v, want Citation", citationRef["$ref"])
+	}
+}
+
+func TestEvaluateResponseSchemasMatchStatus(t *testing.T) {
+	doc := loadContract(t)
+	evaluate := asMap(t, asMap(t, doc["paths"], "paths")["/evaluate"], "paths./evaluate")
+	responses := asMap(t, asMap(t, evaluate["post"], "/evaluate.post")["responses"], "/evaluate.responses")
+	for code, name := range map[string]string{
+		"200": "EvaluationResult", "202": "EscalatedEvaluation", "403": "DeniedEvaluation",
+		"429": "DeniedEvaluation", "500": "DeniedEvaluation", "503": "DeniedEvaluation",
+	} {
+		response := asMap(t, responses[code], code)
+		content := asMap(t, response["content"], code+".content")
+		media := asMap(t, content["application/json"], code+".application/json")
+		if ref := asMap(t, media["schema"], code+".schema")["$ref"]; ref != "#/components/schemas/"+name {
+			t.Errorf("/evaluate %s schema=%v, want %s", code, ref, name)
+		}
+	}
+
+	schemas := asMap(t, asMap(t, doc["components"], "components")["schemas"], "components.schemas")
+	variant := func(name string) map[string]any {
+		schema := asMap(t, schemas[name], name)
+		allOf, ok := schema["allOf"].([]any)
+		if !ok || len(allOf) != 2 || schema["unevaluatedProperties"] != false {
+			t.Fatalf("%s must be a closed two-part composition", name)
+		}
+		if ref := asMap(t, allOf[0], name+".allOf[0]")["$ref"]; ref != "#/components/schemas/EvaluationResultFields" {
+			t.Fatalf("%s base ref=%v", name, ref)
+		}
+		return asMap(t, allOf[1], name+".allOf[1]")
+	}
+
+	denied := asMap(t, variant("DeniedEvaluation")["properties"], "DeniedEvaluation.properties")
+	for _, field := range []string{"decision", "action_taken"} {
+		if got := asMap(t, denied[field], field)["const"]; got != "denied" {
+			t.Errorf("DeniedEvaluation.%s const=%v, want denied", field, got)
+		}
+	}
+
+	escalated := variant("EscalatedEvaluation")
+	properties := asMap(t, escalated["properties"], "EscalatedEvaluation.properties")
+	if got := asMap(t, properties["action_taken"], "action_taken")["const"]; got != "escalated" {
+		t.Errorf("EscalatedEvaluation.action_taken const=%v, want escalated", got)
+	}
+	required := map[any]bool{}
+	list, _ := escalated["required"].([]any)
+	for _, name := range list {
+		required[name] = true
+	}
+	for _, field := range []string{"envelope_id", "escalation_id", "poll_url"} {
+		if !required[field] || asMap(t, properties[field], field)["minLength"] != 1 {
+			t.Errorf("EscalatedEvaluation.%s must be required and non-empty", field)
+		}
 	}
 }
 

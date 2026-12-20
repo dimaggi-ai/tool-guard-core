@@ -118,24 +118,24 @@ paths:
           description: An unconditional protected-path boundary denied the action.
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/EvaluationResult"}
+              schema: {$ref: "#/components/schemas/DeniedEvaluation"}
         "405": {$ref: "#/components/responses/MethodNotAllowed"}
         "413": {$ref: "#/components/responses/RequestTooLarge"}
         "429":
           description: The configured evaluation rate limit denied the action.
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/EvaluationResult"}
+              schema: {$ref: "#/components/schemas/DeniedEvaluation"}
         "500":
           description: The evaluator panicked and was failed closed.
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/EvaluationResult"}
+              schema: {$ref: "#/components/schemas/DeniedEvaluation"}
         "503":
           description: Fail-closed mode is enabled and no policies are loaded.
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/EvaluationResult"}
+              schema: {$ref: "#/components/schemas/DeniedEvaluation"}
   /escalations:
     get:
       tags: [Escalations]
@@ -404,15 +404,24 @@ components:
       allOf:
         - $ref: "#/components/schemas/EvaluationResultFields"
       unevaluatedProperties: false
+    DeniedEvaluation:
+      allOf:
+        - $ref: "#/components/schemas/EvaluationResultFields"
+        - type: object
+          properties:
+            decision: {const: denied}
+            action_taken: {const: denied}
+      unevaluatedProperties: false
     EscalatedEvaluation:
       allOf:
         - $ref: "#/components/schemas/EvaluationResultFields"
         - type: object
           required: [envelope_id, escalation_id, poll_url]
           properties:
-            envelope_id: {type: string}
-            escalation_id: {type: string}
-            poll_url: {type: string}
+            action_taken: {const: escalated}
+            envelope_id: {type: string, minLength: 1}
+            escalation_id: {type: string, minLength: 1}
+            poll_url: {type: string, minLength: 1}
       unevaluatedProperties: false
     RuleResult:
       type: object
