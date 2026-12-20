@@ -60,6 +60,29 @@ class VerifyReleaseTransactionTests(unittest.TestCase):
         result = self.run_guard()
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_runbook_measures_before_pr_and_reverifies_main_before_tag(self) -> None:
+        runbook = (self.repo / "RELEASING.md").read_text(encoding="utf-8")
+        lines = [line.strip() for line in runbook.splitlines()]
+        self.assertFalse([line for line in lines if line.startswith("git push origin main")])
+        # One paid measurement: a single runnable line.
+        self.assertEqual(lines.count("make verify-harnesses"), 1)
+        position = -1
+        for marker in (
+            "scripts/snapshot-policies.sh vX.Y.Z HEAD",
+            "make verify-harnesses",
+            'git commit -m "docs: harness evidence for vX.Y.Z"',
+            "make release-binding",
+            "Use **Create a merge commit**. A squash or rebase merge removes the measured",
+            "git switch --detach origin/main",
+            'bash scripts/rebuild-measured-tg.sh "$measured"',
+            'make release-binding TG="$measured/tg"',
+            'git tag -a vX.Y.Z -m "Tool Guard Core vX.Y.Z"',
+            "bash scripts/verify-release-tag-head.sh vX.Y.Z origin/main",
+            "git push origin vX.Y.Z",
+        ):
+            self.assertIn(marker, lines[position + 1:])
+            position = lines.index(marker, position + 1)
+
     def test_harness_source_gate_cannot_be_omitted_or_weakened(self) -> None:
         original = self.workflow_path.read_text()
         gate = HARNESS_GATE

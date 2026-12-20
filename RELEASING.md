@@ -10,60 +10,110 @@ guard catching it after the fact — do it right the first time.
 
 ## The order
 
-1. **Land all release work on `main`.** Either merge directly, or if
-   the work happened on a long-lived `release/vX.Y.Z` branch, merge
-   (or fast-forward) that branch into `main` **and push `main`** —
-   before the next step, not after:
-   ```bash
-   git checkout main
-   git merge --ff-only release/vX.Y.Z   # or a real merge if history diverged
-   git push origin main
-   ```
-   If `--ff-only` refuses, `main` and the release branch have
-   diverged — resolve that with a real merge/rebase before continuing.
-   Don't tag a branch that isn't `main`.
+Before starting, verify that branch protection requires reviewed pull
+requests on `main`. Stop if that requirement is missing. Include the snapshot
+and harness evidence in the release pull request. Run builds and tests in
+disposable guests without host credentials.
 
-2. **Snapshot the policies BEFORE harness measurement and tagging.**
-   The tag-triggered release workflow runs the test suite at the tag,
-   and `TestPolicyCompatCoverage` requires the tag's own snapshot to
-   exist in that tree — a snapshot committed after tagging can never
-   reach the immutable tag, and a snapshot committed *after*
-   `make verify-harnesses` would change measured policy files if not
-   landed first. Commit the snapshot first, then run `make verify-harnesses`
-   (when harness evidence must be refreshed) and commit the resulting
-   evidence/docs:
+1. **Freeze the reviewed candidate on a release branch.** Finish the code,
+   policies, tests, workflows and reviews first. Bring the branch up to date
+   with `origin/main`, do any squash or rebase now, and commit the policy
+   snapshot:
    ```bash
+   git fetch origin
+   git switch release/vX.Y.Z
+   git merge-base --is-ancestor origin/main HEAD   # must succeed
    scripts/snapshot-policies.sh vX.Y.Z HEAD
    git add testdata/policy-compat/vX.Y.Z
-   git commit -m "test: policy-compat snapshot for vX.Y.Z"
-   # If measured code/policies changed, refresh release harness evidence now:
-   # make verify-harnesses
-   # git add docs/evidence/harness-manifest.json docs/support-matrix.md
-   # git commit -m "docs: refresh harness evidence for vX.Y.Z"
-   git push origin main
+   git commit -m "test: policy-compat snapshot for vX.Y.Z"   # skip if unchanged
+   git status --porcelain --untracked-files=all   # must print nothing
+   git rev-parse HEAD                             # the candidate commit
    ```
+   The snapshot belongs in the candidate for two reasons. The tag's own test
+   run requires it (`TestPolicyCompatCoverage`), and it is not a documentation
+   or evidence file, so `make release-binding` rejects it if it lands after
+   the measurement. Run the full test suite before step 2, but expect the
+   harness manifest tests to fail if the retained manifest is from an older
+   candidate. No other failure is acceptable. From here on, do not amend,
+   rebase or squash the candidate.
 
-3. **Run `make release-binding` and verify the Go and Python artifacts
-   BEFORE pushing the immutable tag:**
+2. **Measure the clean candidate once.** `make verify-harnesses` makes paid
+   model calls. Get the maintainer's explicit consent for this run, at this
+   commit, before starting it:
    ```bash
+   make verify-harnesses
+   ```
+   If the run fails, keep its output and find the cause. A retry is another
+   paid run and needs new consent. A smoke run
+   (`make verify-harnesses-smoke`) is never release evidence.
+
+3. **Commit the evidence as a child of the candidate, before the pull request
+   checks run.** Those checks compare the retained manifest with the files and
+   history of the branch. Copy `manifest.json` from the run's directory under
+   `var/verify/`, then regenerate the table:
+   ```bash
+   cp var/verify/RUN/manifest.json docs/evidence/harness-manifest.json
+   TG_UPDATE_HARNESS_EVIDENCE=1 go test ./cmd/tg/ \
+     -run TestSupportMatrixEvidenceBlockMatchesManifest -count=1
+   # Update the measured commit, versions and results in the hand-written docs.
+   git add docs/evidence/harness-manifest.json docs/support-matrix.md \
+     CHANGELOG.md Release-Notes.md
+   git commit -m "docs: harness evidence for vX.Y.Z"
    make release-binding
+   go test ./... -race -count=1
+   ```
+   After the candidate, only top-level `*.md` files, Markdown files under
+   `docs/`, and `.json`, `.jsonl` or `.txt` files in `docs/evidence/` may
+   change. Any other change, including a review fix or a source change merged
+   from `main`, makes a new candidate: return to step 1. The old measurement
+   does not cover it.
+
+4. **Open the pull request and merge it with a merge commit.** Push the
+   release branch only with the maintainer's consent. Wait for every required
+   check and review on the final head. If `main` moved, update the branch by
+   merging `origin/main`, never by rebasing, then rerun `make release-binding`
+   and the checks.
+
+   Use **Create a merge commit**. A squash or rebase merge removes the measured
+   commit from `main`'s history, and the evidence checks then fail. If the
+   repository settings do not allow merge commits, stop and ask the maintainer.
+   Do not bypass branch protection.
+
+5. **Verify the exact final `main` BEFORE pushing the immutable tag.** A green
+   pull request does not replace this step. Wait for the `Checks` run on the
+   merge commit to pass. Obtain maintainer consent before creating the local
+   tag. Use a clean checkout of the merge commit:
+   ```bash
+   git fetch origin
+   git switch --detach origin/main
+   git status --porcelain --untracked-files=all   # must print nothing
+   measured="$(mktemp -d)"
+   bash scripts/rebuild-measured-tg.sh "$measured"
+   make release-binding TG="$measured/tg"
+   go build ./... && go vet ./... && go test ./... -race -count=1
    git tag -a vX.Y.Z -m "Tool Guard Core vX.Y.Z"
    rm -rf .git/go-reproducible dist/python
    bash scripts/verify-go-reproducible.sh .git/go-reproducible --release
    bash scripts/verify-python-reproducible.sh dist/python
    python3 scripts/verify-python-dist.py dist/python --expected-version X.Y.Z
+   git fetch origin
+   bash scripts/verify-release-tag-head.sh vX.Y.Z origin/main
    ```
-   `make release-binding` confirms the retained harness manifest binds to
-   the exact source tree and measured `tg` binary before you push an
-   immutable `v*` tag. `setuptools-scm` derives the final Python version
-   from the local tag, so the Python exact-version check runs against the
-   local tag. Both reproducibility scripts refuse a nonempty output
-   directory, so the `rm` line clears output from an earlier run or
-   release. The tag is still local at this point. If any verification
-   command fails, delete or correct the local tag and fix the release
-   commit; do not push the tag.
+   `make release-binding` confirms that the measured commit is an ancestor of
+   this `main`, that only documentation and evidence changed after it, and that
+   the rebuilt `tg` is the measured binary. It makes no model calls.
+   `setuptools-scm` derives the final Python version from the local tag, so the
+   Python exact-version check runs against the local tag. Both reproducibility
+   scripts refuse a nonempty output directory, so the `rm` line clears output
+   from an earlier run or release. The last command confirms that `main` did
+   not move while the checks ran.
 
-4. **Push the tag** (this triggers `.github/workflows/release.yml`,
+   The tag is still local at this point. If any command fails, delete the local
+   tag and do not push it. Fix the cause through a pull request, then repeat
+   this step on the new `main`. A fix outside the documentation and evidence
+   files needs a new candidate from step 1.
+
+6. **Push the tag**, with the maintainer's explicit consent (this triggers `.github/workflows/release.yml`,
    which builds, runs GoReleaser, and publishes the GitHub Release +
    container image + SBOMs, then attests build provenance and
    cosign-signs the container manifests — the workflow verifies the
@@ -72,7 +122,7 @@ guard catching it after the fact — do it right the first time.
    git push origin vX.Y.Z
    ```
 
-5. **Watch the Release workflow.** Its first real step verifies the tag
+7. **Watch the Release workflow.** Its first real step verifies the tag
    resolves to `origin/main`'s exact HEAD and fails immediately, before any
    build/publish work, if it does not. If a transient failure leaves an
    unpublished draft release, re-run the failed workflow for the same tag.
@@ -84,7 +134,7 @@ guard catching it after the fact — do it right the first time.
    have recorded it, and they cannot change a recorded version. The v0.8.0
    tag was re-created after the proxy recorded it, so the proxy and the git
    tag now resolve to different commits. Fix
-   `main` and release the next patch version from step 1. A repository ruleset,
+   `main` through a pull request and release the next patch version from step 1. A repository ruleset,
    added after v0.8.0, blocks updating or deleting `v*` tags.
 
 ## Before tagging at all
