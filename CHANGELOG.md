@@ -172,8 +172,7 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   release source, verifier, and measured `tg` binary (`release.yml` rebuilds
   `tg` at the manifest commit with `scripts/rebuild-measured-tg.sh` and checks
   its SHA-256 alongside source provenance; `make release-binding` also checks
-  the local binary). The historical manifest blocks release until a new
-  measurement.
+  the local binary).
 - The example wrapper requires one JSON object with a valid decision in the
   expected dialect field before returning a response.
 - Native-write allow controls require a matching hook record for the expected
@@ -2208,11 +2207,11 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `codex_apply_patch_move_to_protected_denied`,
   `codex_apply_patch_second_file_protected_denied` and
   `codex_apply_patch_private_key_denied` pin this.
-  The release run measured the new reading on Codex CLI 0.179.0. It wrote the
-  allowed file with `apply_patch` in 2 of 3 runs, and the call for the
-  protected file was blocked in 2 of 3 runs. In the other run of each stage
-  the hook received no call and the file was not written, so that run shows
-  nothing.
+  For commit `13ca22f`, the controls recorded no allowed write through
+  `apply_patch`. No harness run has measured the new reading:
+  the three Codex CLI 0.179.0 protected writes took effect, and the hook
+  records name `Bash`. The earlier run at `0d933c3` recorded two allowed
+  writes and two blocked calls through `apply_patch` in three trials each.
 - The config templates in `examples/coding-agent-guard/config/` carry a
   `_comment` key. Codex CLI 0.166.0 rejects a `hooks.json` that has it: on
   start it warns `unknown field _comment` and loads no hook. Observed once on
