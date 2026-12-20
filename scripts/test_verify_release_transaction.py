@@ -24,6 +24,7 @@ class VerifyReleaseTransactionTests(unittest.TestCase):
         for relative in (
             "scripts/verify-release-transaction.py",
             ".github/workflows/release.yml",
+            ".github/workflows/local-validation.yml",
             ".github/workflows/ci.yml",
             ".github/workflows/policy-protection.yml",
             ".goreleaser.yaml",
