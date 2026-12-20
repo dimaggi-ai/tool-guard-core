@@ -35,6 +35,22 @@ func windowsFormDirs(t *testing.T) (prot, other windowsForm) {
 	return newWindowsForm(pc), newWindowsForm(od)
 }
 
+func TestWindowsLiteralDriveChange(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "temp", "tools")
+	for _, name := range []string{"protected", "other"} {
+		if err := os.MkdirAll(filepath.Join(root, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prefixes := []string{filepath.Join(root, "protected")}
+	for _, name := range []string{"protected", "other"} {
+		cmd := "cd '" + filepath.Join(root, name) + "' && touch settings.json"
+		if hit, why := ViolatesProtectedPaths(envCmd("bash", cmd), prefixes); hit != (name == "protected") {
+			t.Errorf("%q: hit=%v, reason=%s", cmd, hit, why)
+		}
+	}
+}
+
 // TestWindowsPathFormsReachProtectedWrite: a write into a protected
 // directory is found in every Windows spelling of the path and through every
 // way a shell command carries a directory: a plain operand, a variable set

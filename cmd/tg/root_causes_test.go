@@ -203,13 +203,8 @@ func TestCodingAgentStarterPolicy_QuotesSpecialCharsInPaths(t *testing.T) {
 // ── protect.go: InstalledSHA256 uses original bytes when changed == false ──
 
 func TestProtect_UnchangedConfigHashesOriginalBytes(t *testing.T) {
-	tmp := t.TempDir()
-	cfgPath := filepath.Join(tmp, "settings.json")
+	tmp, cfgPath, tgPath, _ := protectFixture(t)
 	polPath := filepath.Join(tmp, "policy.yaml")
-	tgPath := filepath.Join(tmp, "tg")
-	if err := os.WriteFile(tgPath, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.WriteFile(polPath, []byte(hookAllowPolicy), 0o600); err != nil {
 		t.Fatal(err)
 	}

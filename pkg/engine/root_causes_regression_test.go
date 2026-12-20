@@ -476,17 +476,22 @@ func TestM4_LLMClassifyNonStringImageURLFailsClosed(t *testing.T) {
 	}
 }
 
-// Timeout cancellation regression: ViolatesProtectedPaths and
-// ViolatesProtectedReadPaths fail closed on budget expiry and exit worker
-// goroutines promptly.
-func TestProtectTimeoutStopsPromptly(t *testing.T) {
+// Use an already expired deadline regardless of the OS clock resolution.
+// Workers can still read the budget after the caller receives a denial.
+func expireProtectBudget(t *testing.T) {
+	t.Helper()
 	protectRunning.Wait()
 	old := protectBudget
-	protectBudget = time.Nanosecond
-	defer func() {
-		protectBudget = old
+	protectBudget = 0
+	t.Cleanup(func() {
 		protectRunning.Wait()
-	}()
+		protectBudget = old
+	})
+}
+
+// Both paths must deny on expiry and stop their workers promptly.
+func TestProtectTimeoutStopsPromptly(t *testing.T) {
+	expireProtectBudget(t)
 
 	writeParams, _ := json.Marshal(map[string]string{"file_path": "/tmp/ok.txt", "content": "x"})
 	writeEnv := &domain.ActionEnvelope{ToolName: "Write", Parameters: writeParams}

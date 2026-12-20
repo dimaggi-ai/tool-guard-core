@@ -1563,6 +1563,12 @@ func sigmaText(s string) string {
 	return sb.String()
 }
 
+// A plain single-quoted drive path keeps its backslashes in Bash. When
+// these are the only backslashes, treating them as letter escapes can
+// turn a single cd operand into a fictitious two-operand directory change.
+// Keep the native, numeric-escape and exact Bash readings below.
+var literalDriveChange = lazyRegexp(`^[ \t]*(?:cd|pushd|chdir)[ \t]+'[A-Za-z]:\\[A-Za-z0-9_./~\\-]*'[ \t]*(?:(?:&&|\|\||;|\n)[^\\]*)?$`)
+
 // decodedTexts is the decoded reading: quotes removed (and a $ before a
 // quote), escapes decoded, the other backslashes removed. A NUL gives two
 // texts: the text up to it, and the whole text without it.
@@ -1572,6 +1578,9 @@ func decodedTexts(s string) []string {
 	// characters: a newline there separates commands in a later reading.
 	for i := 0; i+1 < len(s); i++ {
 		if s[i] == '\\' && strings.IndexByte(netLetterEscapes, s[i+1]) >= 0 {
+			if netWindows && literalDriveChange.MatchString(s) {
+				break
+			}
 			for _, d := range decodeText(s, true) {
 				if !containsString(out, d) {
 					out = append(out, d)
