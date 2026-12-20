@@ -494,10 +494,13 @@ class ToolGuard:
                 data = resp.json()
             except Exception:
                 data = None
-            if (
-                isinstance(data, dict)
-                and "decision" in data
-                and "action_taken" in data
+            # A non-2xx body must carry every field OpenAPI requires, else
+            # it is a transport error rather than an evaluation.
+            required = ["decision", "action_taken"]
+            if not 200 <= resp.status_code < 300:
+                required.append("effective_mode")
+            if isinstance(data, dict) and all(
+                isinstance(data.get(key), str) and data[key] for key in required
             ):
                 return EvaluationResult.from_dict(data)
 

@@ -401,8 +401,19 @@ class TestProxyMode:
     @pytest.mark.parametrize("status_code", [500, 503])
     @pytest.mark.parametrize(
         "body",
-        [ValueError("not json"), {}, {"decision": "allowed"}, ["denied"]],
-        ids=["not-json", "empty-object", "partial-decision", "non-object"],
+        [
+            ValueError("not json"),
+            {},
+            {"decision": "allowed"},
+            ["denied"],
+            {"decision": "allowed", "action_taken": "allowed"},
+            {"decision": "allowed", "action_taken": "allowed", "effective_mode": ""},
+            {"decision": "allowed", "action_taken": None, "effective_mode": "shadow"},
+        ],
+        ids=[
+            "not-json", "empty-object", "partial-decision", "non-object",
+            "missing-mode", "empty-mode", "null-action",
+        ],
     )
     def test_non_evaluation_5xx_raises_http_status_error(self, status_code, body):
         """A 500/503 without a full evaluation result raises HTTPStatusError."""
