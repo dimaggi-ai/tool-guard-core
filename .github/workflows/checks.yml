@@ -1,0 +1,46 @@
+name: Checks
+run-name: Checks for ${{ github.sha }}
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# A false job condition counts as skipped. Deliberately fail expression
+# evaluation before dispatch if a partial rerun reuses an old approval.
+jobs:
+  local-validation:
+    if: github.repository == 'dimaggi-ai/tool-guard-core'
+    permissions:
+      actions: read
+    uses: ./.github/workflows/local-validation.yml
+
+  verify:
+    if: >-
+      github.repository == 'dimaggi-ai/tool-guard-core' &&
+      success() &&
+      fromJSON(needs.local-validation.outputs.approval == format('{0}/{1}', github.run_id, github.run_attempt)
+      && 'true' || 'Run all jobs and confirm this attempt')
+    needs: local-validation
+    uses: ./.github/workflows/ci.yml
+    with:
+      approval: ${{ needs.local-validation.outputs.approval }}
+
+  policy-protection:
+    if: >-
+      github.repository == 'dimaggi-ai/tool-guard-core' &&
+      success() &&
+      fromJSON(needs.local-validation.outputs.approval == format('{0}/{1}', github.run_id, github.run_attempt)
+      && 'true' || 'Run all jobs and confirm this attempt')
+    needs: local-validation
+    uses: ./.github/workflows/policy-protection.yml
+    with:
+      approval: ${{ needs.local-validation.outputs.approval }}

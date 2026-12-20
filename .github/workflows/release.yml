@@ -8,17 +8,37 @@ on:
 permissions:
   contents: read
 
+# A false job condition counts as skipped. Deliberately fail expression
+# evaluation before dispatch if a partial rerun reuses an old approval.
 jobs:
+  local-validation:
+    if: github.repository == 'dimaggi-ai/tool-guard-core'
+    permissions:
+      actions: read
+    uses: ./.github/workflows/local-validation.yml
+
   # Guards against the v0.3.0 failure mode and stale reviewed heads: a new tag
   # must point at main's exact current commit, not merely an ancestor of main.
   # A rerun may resume the same immutable tag only when a draft already exists
   # and main advanced normally as its descendant.
   preflight:
+    if: >-
+      github.repository == 'dimaggi-ai/tool-guard-core' &&
+      success() &&
+      fromJSON(needs.local-validation.outputs.approval == format('{0}/{1}', github.run_id, github.run_attempt)
+      && 'true' || 'Run all jobs and confirm this attempt')
+    needs: local-validation
     name: Verify tag is releasable
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
+      - name: Require confirmation for this attempt
+        if: ${{ needs.local-validation.outputs.approval != format('{0}/{1}', github.run_id, github.run_attempt) }}
+        shell: bash
+        run: |
+          echo "::error::Run all jobs and confirm local results for this attempt."
+          exit 1
       - name: Reject unsupported tag shapes
         run: |
           if [[ ! "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -68,26 +88,51 @@ jobs:
   # verification in ci.yml means tag releases cannot silently omit a race,
   # vulnerability, policy-lint, SDK, platform, or GoReleaser-config check.
   verify:
+    if: >-
+      github.repository == 'dimaggi-ai/tool-guard-core' &&
+      success() &&
+      fromJSON(needs.local-validation.outputs.approval == format('{0}/{1}', github.run_id, github.run_attempt)
+      && 'true' || 'Run all jobs and confirm this attempt')
     name: Full CI verification
-    needs: preflight
+    needs: [local-validation, preflight]
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml
+    with:
+      approval: ${{ needs.local-validation.outputs.approval }}
 
   # The attack suites in policy-protection.yml run on main and on pull
   # requests; a tag must pass them too before anything is published.
   policy-protection:
+    if: >-
+      github.repository == 'dimaggi-ai/tool-guard-core' &&
+      success() &&
+      fromJSON(needs.local-validation.outputs.approval == format('{0}/{1}', github.run_id, github.run_attempt)
+      && 'true' || 'Run all jobs and confirm this attempt')
     name: Policy protection suites
-    needs: preflight
+    needs: [local-validation, preflight]
     permissions:
       contents: read
     uses: ./.github/workflows/policy-protection.yml
+    with:
+      approval: ${{ needs.local-validation.outputs.approval }}
 
   python-package:
+    if: >-
+      github.repository == 'dimaggi-ai/tool-guard-core' &&
+      success() &&
+      fromJSON(needs.local-validation.outputs.approval == format('{0}/{1}', github.run_id, github.run_attempt)
+      && 'true' || 'Run all jobs and confirm this attempt')
     name: Build Python package
-    needs: verify
+    needs: [local-validation, verify]
     runs-on: ubuntu-latest
     steps:
+      - name: Require confirmation for this attempt
+        if: ${{ needs.local-validation.outputs.approval != format('{0}/{1}', github.run_id, github.run_attempt) }}
+        shell: bash
+        run: |
+          echo "::error::Run all jobs and confirm local results for this attempt."
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # setuptools-scm derives the SDK version from the release tag.
@@ -111,9 +156,14 @@ jobs:
           retention-days: 7
 
   release:
+    if: >-
+      github.repository == 'dimaggi-ai/tool-guard-core' &&
+      success() &&
+      fromJSON(needs.local-validation.outputs.approval == format('{0}/{1}', github.run_id, github.run_attempt)
+      && 'true' || 'Run all jobs and confirm this attempt')
     name: Stage artifacts and signed images
     timeout-minutes: 120
-    needs: [preflight, verify, policy-protection, python-package]
+    needs: [local-validation, preflight, verify, policy-protection, python-package]
     runs-on: ubuntu-latest
     permissions:
       contents: write     # GitHub Releases
@@ -121,6 +171,12 @@ jobs:
       id-token: write     # actions/attest-build-provenance (OIDC signing)
       attestations: write # actions/attest-build-provenance (publish the attestation)
     steps:
+      - name: Require confirmation for this attempt
+        if: ${{ needs.local-validation.outputs.approval != format('{0}/{1}', github.run_id, github.run_attempt) }}
+        shell: bash
+        run: |
+          echo "::error::Run all jobs and confirm local results for this attempt."
+          exit 1
       - name: Refuse to mutate an already-public release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -190,7 +246,7 @@ jobs:
       - name: Compare clean tagged builds
         run: bash scripts/verify-go-reproducible.sh .git/go-reproducible --release
       - name: Retain checksum evidence
-        if: always()
+        if: always() && needs.local-validation.outputs.approval == format('{0}/{1}', github.run_id, github.run_attempt)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: go-release-reproducibility
@@ -278,8 +334,13 @@ jobs:
           done
 
   publish-python:
+    if: >-
+      github.repository == 'dimaggi-ai/tool-guard-core' &&
+      success() &&
+      fromJSON(needs.local-validation.outputs.approval == format('{0}/{1}', github.run_id, github.run_attempt)
+      && 'true' || 'Run all jobs and confirm this attempt')
     name: Publish Python package to PyPI
-    needs: [python-package, release]
+    needs: [local-validation, python-package, release]
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -288,6 +349,12 @@ jobs:
       contents: read
       id-token: write
     steps:
+      - name: Require confirmation for this attempt
+        if: ${{ needs.local-validation.outputs.approval != format('{0}/{1}', github.run_id, github.run_attempt) }}
+        shell: bash
+        run: |
+          echo "::error::Run all jobs and confirm local results for this attempt."
+          exit 1
       - name: Checkout release verification code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -316,8 +383,13 @@ jobs:
           skip-existing: true
 
   finalize-release:
+    if: >-
+      github.repository == 'dimaggi-ai/tool-guard-core' &&
+      success() &&
+      fromJSON(needs.local-validation.outputs.approval == format('{0}/{1}', github.run_id, github.run_attempt)
+      && 'true' || 'Run all jobs and confirm this attempt')
     name: Verify registries and publish GitHub Release
-    needs: [release, publish-python]
+    needs: [local-validation, release, publish-python]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -326,6 +398,12 @@ jobs:
       # the tag for the registry-verification helper below.
       GH_REPO: ${{ github.repository }}
     steps:
+      - name: Require confirmation for this attempt
+        if: ${{ needs.local-validation.outputs.approval != format('{0}/{1}', github.run_id, github.run_attempt) }}
+        shell: bash
+        run: |
+          echo "::error::Run all jobs and confirm local results for this attempt."
+          exit 1
       - name: Checkout release verification code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

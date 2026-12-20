@@ -48,6 +48,13 @@ class VerifyReleaseTransactionTests(unittest.TestCase):
             text=True,
         )
 
+    def test_release_requires_local_confirmation(self):
+        before = self.workflow_path.read_text()
+        self.workflow_path.write_text(before.replace("    needs: local-validation\n", ""))
+        result = self.run_guard()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("local confirmation", result.stderr)
+
     def test_current_wiring_passes(self) -> None:
         result = self.run_guard()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -75,10 +82,10 @@ class VerifyReleaseTransactionTests(unittest.TestCase):
 
     def test_release_requires_policy_protection(self) -> None:
         original = self.workflow_path.read_text()
-        needs = "    needs: [preflight, verify, policy-protection, python-package]\n"
+        needs = "    needs: [local-validation, preflight, verify, policy-protection, python-package]\n"
         call = "    uses: ./.github/workflows/policy-protection.yml\n"
         for old, new in (
-            (needs, "    needs: [preflight, verify, python-package]\n"),
+            (needs, "    needs: [local-validation, preflight, verify, python-package]\n"),
             (call, "    uses: ./.github/workflows/ci.yml\n"),
         ):
             with self.subTest(old=old):

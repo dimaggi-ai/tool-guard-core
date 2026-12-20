@@ -1,0 +1,72 @@
+name: Confirm native CI
+
+on:
+  workflow_call:
+    outputs:
+      approval:
+        value: ${{ jobs.confirm.outputs.approval }}
+
+permissions:
+  actions: read
+
+jobs:
+  confirm:
+    name: Confirm local Linux and macOS results
+    environment: local-validation
+    if: github.repository == 'dimaggi-ai/tool-guard-core'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      approval: ${{ steps.verify.outputs.approval }}
+    steps:
+      # No candidate checkout. Keep the trust roots in this protected environment.
+      - name: Verify reviewer and signed receipt
+        id: verify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEWER_IDS: ${{ vars.LOCAL_CI_REVIEWER_IDS }}
+          PUBLIC_KEY: ${{ vars.LOCAL_CI_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" > reviews.json
+          python3 - <<'PY'
+          import base64, json, os, re, subprocess
+          from pathlib import Path
+
+          env = os.environ
+          run = env["GITHUB_RUN_ID"] + "/" + env["GITHUB_RUN_ATTEMPT"]
+          prefix = f"I confirm local CI passed {run} "
+          # History spans attempts. Never fall back to a prior attempt or
+          # choose between conflicting decisions for this attempt.
+          matches = []
+          for page in json.loads(Path("reviews.json").read_text()):
+              for item in page:
+                  if not any(e["name"] == "local-validation" for e in item["environments"]):
+                      continue
+                  comment = (item.get("comment") or "").strip()
+                  if comment.startswith(prefix):
+                      matches.append((item, comment[len(prefix):]))
+          if len(matches) != 1:
+              raise SystemExit("Expected one confirmation for attempt " + run)
+          review, receipt = matches[0]
+          user = review["user"]
+          uid = str(user["id"])
+          if review["state"] != "approved" or user["type"] != "User" or not uid.isdecimal():
+              raise SystemExit("A designated reviewer must approve this attempt")
+          reviewers = [i.strip() for i in env["REVIEWER_IDS"].split(",")]
+          if uid not in reviewers or not all(re.fullmatch("[1-9][0-9]*", i) for i in reviewers):
+              raise SystemExit("Expected an authorized GitHub reviewer")
+          sha, digest, proof = receipt.split()
+          if sha != env["GITHUB_SHA"] or not re.fullmatch("[0-9a-f]{64}", digest):
+              raise SystemExit("Incorrect revision or evidence digest")
+          message = f'native-ci-v4 {env["GITHUB_REPOSITORY"]} {env["GITHUB_REF"]} {run} {sha} {digest}\n'
+          Path("message").write_bytes(message.encode())
+          Path("public.pem").write_text(env["PUBLIC_KEY"] + "\n")
+          Path("signature").write_bytes(base64.b64decode(proof, validate=True))
+          subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", "public.pem",
+                          "-rawin", "-in", "message", "-sigfile", "signature"], check=True)
+          print(f"Confirmed by reviewer {uid} for {run}, evidence SHA-256 {digest}")
+          with open(env["GITHUB_OUTPUT"], "a") as out:
+              print("approval=" + run, file=out)
+          PY

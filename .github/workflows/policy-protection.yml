@@ -15,21 +15,34 @@ name: Policy Protection
 # have. Run it yourself per examples/content-gen/README.md.
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-  # release.yml runs these suites before it publishes a tag.
+  # checks.yml and release.yml require confirmed local results first.
   workflow_call:
+    inputs:
+      approval:
+        type: string
+        required: true
 
 permissions:
   contents: read
 
+# A false job condition counts as skipped. Deliberately fail expression
+# evaluation before dispatch if a partial rerun reuses an old approval.
 jobs:
   deterministic:
+    if: >-
+      github.repository == 'dimaggi-ai/tool-guard-core' &&
+      success() &&
+      fromJSON(inputs.approval == format('{0}/{1}', github.run_id, github.run_attempt)
+      && 'true' || 'Run all jobs and confirm this attempt')
     name: deterministic policies (finance · business-ops · sample app)
     runs-on: ubuntu-latest
     steps:
+      - name: Require confirmation for this attempt
+        if: ${{ inputs.approval != format('{0}/{1}', github.run_id, github.run_attempt) }}
+        shell: bash
+        run: |
+          echo "::error::Run all jobs and confirm local results for this attempt."
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
@@ -48,9 +61,20 @@ jobs:
         run: make sample
 
   sql-shell-path:
+    if: >-
+      github.repository == 'dimaggi-ai/tool-guard-core' &&
+      success() &&
+      fromJSON(inputs.approval == format('{0}/{1}', github.run_id, github.run_attempt)
+      && 'true' || 'Run all jobs and confirm this attempt')
     name: SQL injection · shell escape · path traversal blocked
     runs-on: ubuntu-latest
     steps:
+      - name: Require confirmation for this attempt
+        if: ${{ inputs.approval != format('{0}/{1}', github.run_id, github.run_attempt) }}
+        shell: bash
+        run: |
+          echo "::error::Run all jobs and confirm local results for this attempt."
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
@@ -64,7 +88,7 @@ jobs:
         run: make test-postgres-full
 
       - name: Dump proxy logs on failure
-        if: failure()
+        if: failure() && inputs.approval == format('{0}/{1}', github.run_id, github.run_attempt)
         run: |
           cd examples/postgres-attack
           docker compose logs tg-proxy | tail -100 || true

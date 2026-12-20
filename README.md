@@ -1,7 +1,6 @@
 # Tool Guard Core
 
-[![CI](https://github.com/dimaggi-ai/tool-guard-core/actions/workflows/ci.yml/badge.svg)](https://github.com/dimaggi-ai/tool-guard-core/actions/workflows/ci.yml)
-[![Policy Protection](https://github.com/dimaggi-ai/tool-guard-core/actions/workflows/policy-protection.yml/badge.svg)](https://github.com/dimaggi-ai/tool-guard-core/actions/workflows/policy-protection.yml)
+[![CI](https://github.com/dimaggi-ai/tool-guard-core/actions/workflows/checks.yml/badge.svg)](https://github.com/dimaggi-ai/tool-guard-core/actions/workflows/checks.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/dimaggi-ai/tool-guard-core.svg)](https://pkg.go.dev/github.com/dimaggi-ai/tool-guard-core)
 [![Go Report Card](https://goreportcard.com/badge/github.com/dimaggi-ai/tool-guard-core)](https://goreportcard.com/report/github.com/dimaggi-ai/tool-guard-core)
 [![License](https://img.shields.io/badge/license-Apache_2.0-blue.svg)](LICENSE)
@@ -542,7 +541,7 @@ bash <bundle>/test-policies.sh                                          # assert
 
 ### Policy assertion suites in CI
 
-The [![Policy Protection](https://github.com/dimaggi-ai/tool-guard-core/actions/workflows/policy-protection.yml/badge.svg)](https://github.com/dimaggi-ai/tool-guard-core/actions/workflows/policy-protection.yml)
+The [![Policy Protection](https://github.com/dimaggi-ai/tool-guard-core/actions/workflows/checks.yml/badge.svg)](https://github.com/dimaggi-ai/tool-guard-core/actions/workflows/checks.yml)
 workflow runs the no-LLM bundle suites (finance, business-ops, the
 sample app, and postgres-attack) against a live `tg-proxy` on each
 push; a green check means each suite's attack envelopes were denied.

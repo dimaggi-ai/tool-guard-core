@@ -208,6 +208,20 @@ cosign_verify_step = step(
     release_job, "Verify container signatures (fail release if unsigned)"
 )
 checks = {
+    "release preflight requires local confirmation": (
+        "\n  local-validation:\n    if: github.repository == 'dimaggi-ai/tool-guard-core'\n"
+        "    permissions:\n      actions: read\n"
+        "    uses: ./.github/workflows/local-validation.yml\n" in workflow
+        and preflight.startswith(
+            "    if: >-\n      github.repository == 'dimaggi-ai/tool-guard-core' &&\n"
+            "      success() &&\n"
+            "      fromJSON(needs.local-validation.outputs.approval == "
+            "format('{0}/{1}', github.run_id, github.run_attempt)\n"
+            "      && 'true' || 'Run all jobs and confirm this attempt')\n"
+            "    needs: local-validation\n"
+        )
+        and "    needs: [local-validation, python-package, release]\n" in python_publish_job
+    ),
     "Go release requires harness evidence before publication": (
         len(binding_indices) == 1
         and binding_indices[0] == len(preflight_steps) - 1
@@ -217,10 +231,10 @@ checks = {
         and active(workflow).count("scripts/check-harness-evidence.py") == 1
         # --source-only skips the measured binary; it is not release evidence.
         and "--source-only" not in active(workflow)
-        and "    needs: preflight" in region(workflow, "\n  verify:\n", "\n  policy-protection:\n")
-        and "    needs: verify" in region(workflow, "\n  python-package:\n", "\n  release:\n")
-        and "    needs: [preflight, verify, policy-protection, python-package]" in release_job
-        and "    needs: preflight\n" in region(workflow, "\n  policy-protection:\n", "\n  python-package:\n")
+        and "    needs: [local-validation, preflight]" in region(workflow, "\n  verify:\n", "\n  policy-protection:\n")
+        and "    needs: [local-validation, verify]" in region(workflow, "\n  python-package:\n", "\n  release:\n")
+        and "    needs: [local-validation, preflight, verify, policy-protection, python-package]" in release_job
+        and "    needs: [local-validation, preflight]\n" in region(workflow, "\n  policy-protection:\n", "\n  python-package:\n")
         and "    uses: ./.github/workflows/policy-protection.yml" in region(
             workflow, "\n  policy-protection:\n", "\n  python-package:\n")
     ),
@@ -296,7 +310,7 @@ checks = {
     "runbook verifies tag-derived Python version before publishing tag": (
         0 <= local_tag_index < local_version_check_index < tag_push_index
     ),
-    "finalizer waits for artifacts and PyPI": "    needs: [release, publish-python]" in workflow,
+    "finalizer waits for artifacts and PyPI": "    needs: [local-validation, release, publish-python]" in workflow,
     "checkout-free finalizer has repository context": "      GH_REPO: ${{ github.repository }}" in workflow,
     "first finalizer attempt rejects unexpected public state": "was already public on the first finalizer attempt" in workflow,
     "promotion retry accepts a previously completed edit": "was already promoted by an earlier attempt" in workflow,
