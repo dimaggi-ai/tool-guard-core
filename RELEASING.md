@@ -70,7 +70,12 @@ disposable guests without host credentials.
 
 4. **Open the pull request and merge it with a merge commit.** Push the
    release branch only with the maintainer's consent. Wait for every required
-   check and review on the final head. If `main` moved, update the branch by
+   check and review on the final head. For each Checks or Release run,
+   a maintainer must start isolated Linux and macOS validation for the exact
+   workflow SHA and attempt. An independent reviewer inspects both logs and
+   submits the signed confirmation when approving `local-validation`.
+   For retries, select **Re-run all jobs** and repeat validation and approval
+   for the new attempt. If `main` moved, update the branch by
    merging `origin/main`, never by rebasing, then rerun `make release-binding`
    and the checks.
 
@@ -79,13 +84,14 @@ disposable guests without host credentials.
    repository settings do not allow merge commits, stop and ask the maintainer.
    Do not bypass branch protection.
 
-5. **Verify the exact final `main` BEFORE pushing the immutable tag.** A green
-   pull request does not replace this step. Wait for the `Checks` run on the
-   merge commit to pass. Obtain maintainer consent before creating the local
-   tag. Use a clean checkout of the merge commit:
+5. **Verify the exact final `main` before pushing the immutable tag.**
+   Wait for the `Checks` run on the merge commit to pass. Set `APPROVED_SHA`
+   to that run's full merge commit ID. Obtain maintainer consent before
+   creating the local tag. In a clean checkout, stop on any error.
    ```bash
    git fetch origin
    git switch --detach origin/main
+   test "$(git rev-parse HEAD)" = "${APPROVED_SHA:?set the reviewed merge SHA}" || exit 1
    git status --porcelain --untracked-files=all   # must print nothing
    measured="$(mktemp -d)"
    bash scripts/rebuild-measured-tg.sh "$measured"
@@ -113,16 +119,15 @@ disposable guests without host credentials.
    this step on the new `main`. A fix outside the documentation and evidence
    files needs a new candidate from step 1.
 
-6. **Push the tag**, with the maintainer's explicit consent (this triggers `.github/workflows/release.yml`,
-   which builds, runs GoReleaser, and publishes the GitHub Release +
-   container image + SBOMs, then attests build provenance and
-   cosign-signs the container manifests — the workflow verifies the
-   signatures before going green):
+6. **Push the tag** with the maintainer's explicit consent. After the
+   approval in step 4, the Release workflow stages artifacts, attests build
+   provenance, signs and verifies the container images, publishes to PyPI
+   and finally publishes the GitHub Release.
    ```bash
    git push origin vX.Y.Z
    ```
 
-7. **Watch the Release workflow.** Its first real step verifies the tag
+7. **Watch the Release workflow.** After approval, preflight verifies the tag
    resolves to `origin/main`'s exact HEAD and fails immediately, before any
    build/publish work, if it does not. If a transient failure leaves an
    unpublished draft release, re-run the failed workflow for the same tag.

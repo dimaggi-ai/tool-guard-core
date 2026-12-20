@@ -18,7 +18,9 @@ def test_ci_matrix_matches_classifiers():
 
     text = workflow.read_text(encoding="utf-8")
     matrix = re.search(
-        r"^  sdk-python:\n.*?^        python:\n((?:          - .*\n)+)", text, re.M | re.S
+        r"^  sdk-python:\n(?:    [^\n]*\n|\n)*?^      matrix:\n"
+        r"(?:        #[^\n]*\n)*        python:\n((?:          - [^\n]*\n)+)",
+        text, re.M,
     )
     assert matrix, "sdk-python python matrix not found in ci.yml"
     tested = re.findall(r'"(3\.\d+)"', matrix.group(1))
