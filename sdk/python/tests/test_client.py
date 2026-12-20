@@ -398,16 +398,25 @@ class TestProxyMode:
         assert res.escalation_id == "env-202"
         assert res.poll_url == "/escalations/env-202"
 
-    def test_non_evaluation_503_raises_http_status_error(self):
-        """A 503 without decision/action_taken (e.g. gateway HTML) raises HTTPStatusError."""
+    @pytest.mark.parametrize("status_code", [500, 503])
+    @pytest.mark.parametrize(
+        "body",
+        [ValueError("not json"), {}, {"decision": "allowed"}, ["denied"]],
+        ids=["not-json", "empty-object", "partial-decision", "non-object"],
+    )
+    def test_non_evaluation_5xx_raises_http_status_error(self, status_code, body):
+        """A 500/503 without a full evaluation result raises HTTPStatusError."""
         import httpx
 
         client = self._make_client()
         mock_resp = MagicMock()
-        mock_resp.status_code = 503
-        mock_resp.json.side_effect = ValueError("not json")
+        mock_resp.status_code = status_code
+        if isinstance(body, Exception):
+            mock_resp.json.side_effect = body
+        else:
+            mock_resp.json.return_value = body
         mock_resp.raise_for_status.side_effect = httpx.HTTPStatusError(
-            "503", request=MagicMock(), response=MagicMock()
+            str(status_code), request=MagicMock(), response=MagicMock()
         )
         with patch("httpx.post", return_value=mock_resp):
             with pytest.raises(httpx.HTTPStatusError):

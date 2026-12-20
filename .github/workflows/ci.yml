@@ -162,10 +162,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # pyproject.toml declares support for 3.10-3.12; test the bounds.
+        # Every version classified in sdk/python/pyproject.toml;
+        # tests/test_ci_matrix.py keeps the two lists equal.
         python:
           - "3.10"
+          - "3.11"
           - "3.12"
+          - "3.13"
+          - "3.14"
     steps:
       - name: Require confirmation for this attempt
         if: ${{ inputs.approval != format('{0}/{1}', github.run_id, github.run_attempt) }}
