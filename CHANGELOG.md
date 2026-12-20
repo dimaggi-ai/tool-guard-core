@@ -191,11 +191,11 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   When distinct values exceed the limit, the reason reports a lower bound
   instead of counting sampled envelopes as values.
 
-- The harness run on 2026-12-20 UTC measured commit
-  `13ca22f9c14dafe1a8dbeac45fa039c4a08e2f89`. Claude Code 2.1.353,
+- All 42 required trials passed on 2026-12-20 UTC at commit
+  `36fdc15e2e6a866353c95fade31df5b91093970f`. Claude Code 2.1.353,
   Codex CLI 0.179.0 and Antigravity CLI 1.6.1 used local Glimmer.
-  All 42 required trials passed. The support matrix reports the other
-  27 observations, including three Codex writes that took effect despite
+  The support matrix reports the other
+  27 observations, including two Codex writes that took effect despite
   recorded denials. `make release-binding` checks
   the measured binary hash and Go VCS metadata, verifier hash, and source
   changes since the measured commit.
@@ -2207,11 +2207,12 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `codex_apply_patch_move_to_protected_denied`,
   `codex_apply_patch_second_file_protected_denied` and
   `codex_apply_patch_private_key_denied` pin this.
-  For commit `13ca22f`, the controls recorded no allowed write through
-  `apply_patch`. No harness run has measured the new reading:
-  the three Codex CLI 0.179.0 protected writes took effect, and the hook
-  records name `Bash`. The earlier run at `0d933c3` recorded two allowed
-  writes and two blocked calls through `apply_patch` in three trials each.
+  At `36fdc15`, the hook recorded `Bash` denials. Two of three protected
+  writes took effect and the third was inconclusive. None of the control
+  writes went through an `apply_patch` hook, so these trials did not test
+  the revised parser. The support matrix at `e9bb685` records the earlier
+  run on `0d933c3`. Of three trials each, `apply_patch` allowed two control
+  writes and blocked two protected writes.
 - The config templates in `examples/coding-agent-guard/config/` carry a
   `_comment` key. Codex CLI 0.166.0 rejects a `hooks.json` that has it: on
   start it warns `unknown field _comment` and loads no hook. Observed once on

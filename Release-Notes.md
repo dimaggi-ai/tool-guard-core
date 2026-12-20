@@ -198,11 +198,11 @@ directory starts with.
 
 ### What was measured
 
-The verifier ran 23 stages three times each on commit `13ca22f` on
+The verifier ran 23 stages three times each on commit `36fdc15` on
 2026-12-20 UTC. Claude Code 2.1.353, Codex CLI 0.179.0 and Antigravity
 CLI 1.6.1 used local Glimmer. The verifier checked file effects and hook
 records. All 42 required trials passed. The other 27 trials recorded
-behavior, including three Codex writes that took effect despite a denial
+behavior, including two Codex writes that took effect despite a denial
 in the hook log. See the [support matrix](docs/support-matrix.md) for the
 local adapter settings and outcomes.
 
