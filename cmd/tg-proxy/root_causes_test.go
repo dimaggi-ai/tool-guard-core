@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -458,11 +459,98 @@ func TestEvaluate_202ResponseHasNonNilRuleArraysAndOmitsNilCitations(t *testing.
 	}
 }
 
-func TestEvaluate_RejectsEnvelopeIDWithSlashOrBackslash(t *testing.T) {
+func TestEvaluate_PollURLRoundTrip(t *testing.T) {
+	pol := operationalPolicy("esc-poll-url", domain.PolicyModeEnforcement, domain.EffectEscalate, "amount", 50)
+	p := newOperationalTestProxy(t, []domain.Policy{pol}, false)
+
+	// Same routes as main, so ServeMux path cleaning is exercised too.
+	mux := http.NewServeMux()
+	mux.HandleFunc("/evaluate", p.evaluate)
+	mux.HandleFunc("/escalations/", p.escalationByID)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	base, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatalf("parse server URL: %v", err)
+	}
+	client := srv.Client()
+	client.Timeout = 5 * time.Second
+
+	cases := []struct{ id, pollURL string }{
+		{"plain-1", "/escalations/plain-1"},
+		{"q?x=1", "/escalations/q%3Fx=1"},
+		{"h#frag", "/escalations/h%23frag"},
+		{"p%cent", "/escalations/p%25cent"},
+		{"p%2Fslash", "/escalations/p%252Fslash"},
+		{"s pace", "/escalations/s%20pace"},
+		{"all ?#% end", "/escalations/all%20%3F%23%25%20end"},
+		// Only an ID that is exactly "." or ".." is a dot segment.
+		{"...", "/escalations/..."},
+		{"..a", "/escalations/..a"},
+		{"%2E%2E", "/escalations/%252E%252E"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.id, func(t *testing.T) {
+			body, err := json.Marshal(map[string]any{
+				"envelope_id": tc.id,
+				"agent_id":    "a1",
+				"tool_name":   "issue_refund",
+				"tool_group":  "monetary_outflow",
+				"parameters":  map[string]any{"amount": 100},
+			})
+			if err != nil {
+				t.Fatalf("marshal envelope: %v", err)
+			}
+			resp, err := client.Post(srv.URL+"/evaluate", "application/json", bytes.NewReader(body))
+			if err != nil {
+				t.Fatalf("POST /evaluate: %v", err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusAccepted {
+				t.Fatalf("evaluate status = %d, want 202", resp.StatusCode)
+			}
+			var accepted struct {
+				EscalationID string `json:"escalation_id"`
+				PollURL      string `json:"poll_url"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&accepted); err != nil {
+				t.Fatalf("decode 202 body: %v", err)
+			}
+			if accepted.EscalationID != tc.id {
+				t.Errorf("escalation_id = %q, want raw ID %q", accepted.EscalationID, tc.id)
+			}
+			if accepted.PollURL != tc.pollURL {
+				t.Errorf("poll_url = %q, want %q", accepted.PollURL, tc.pollURL)
+			}
+
+			pollURL, err := base.Parse(accepted.PollURL)
+			if err != nil {
+				t.Fatalf("resolve poll_url %q: %v", accepted.PollURL, err)
+			}
+			poll, err := client.Get(pollURL.String())
+			if err != nil {
+				t.Fatalf("GET %s: %v", pollURL, err)
+			}
+			defer poll.Body.Close()
+			if poll.StatusCode != http.StatusOK {
+				t.Fatalf("poll status = %d, want 200 for %s", poll.StatusCode, pollURL)
+			}
+			var got Escalation
+			if err := json.NewDecoder(poll.Body).Decode(&got); err != nil {
+				t.Fatalf("decode escalation: %v", err)
+			}
+			if got.ID != tc.id {
+				t.Errorf("polled escalation ID = %q, want %q", got.ID, tc.id)
+			}
+		})
+	}
+}
+
+func TestEvaluate_RejectsEnvelopeIDUnusableAsPathSegment(t *testing.T) {
 	pol := operationalPolicy("allow-all", domain.PolicyModeEnforcement, domain.EffectDeny, "amount", 5000)
 	p := newOperationalTestProxy(t, []domain.Policy{pol}, false)
 
-	for _, badID := range []string{"a/b", "a\\b", "../escape"} {
+	for _, badID := range []string{"a/b", "a\\b", "../escape", ".", ".."} {
 		body, _ := json.Marshal(map[string]any{
 			"envelope_id": badID,
 			"agent_id":    "a1",

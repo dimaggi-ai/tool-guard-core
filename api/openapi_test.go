@@ -462,6 +462,36 @@ func TestActionEnvelopeIncludesCwdAndIntegrity(t *testing.T) {
 	}
 }
 
+func TestActionEnvelopeIDRejectsPathSeparators(t *testing.T) {
+	doc := loadContract(t)
+	components := asMap(t, doc["components"], "components")
+	schemas := asMap(t, components["schemas"], "components.schemas")
+	env := asMap(t, schemas["ActionEnvelope"], "components.schemas.ActionEnvelope")
+	props := asMap(t, env["properties"], "ActionEnvelope.properties")
+	id := asMap(t, props["envelope_id"], "ActionEnvelope.properties.envelope_id")
+	excluded := asMap(t, id["not"], "envelope_id.not")
+	dots, ok := excluded["enum"].([]any)
+	if !ok || len(dots) != 2 || dots[0] != "." || dots[1] != ".." {
+		t.Fatalf("unexpected excluded dot segments: %v", dots)
+	}
+	pattern, ok := id["pattern"].(string)
+	if !ok {
+		t.Fatalf("ActionEnvelope.envelope_id pattern = %T, want string", id["pattern"])
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		t.Fatalf("ActionEnvelope.envelope_id pattern %q: %v", pattern, err)
+	}
+	for value, want := range map[string]bool{
+		"": true, "env-1": true, "urn:env.1_a b": true,
+		"/": false, `\`: false, "a/b": false, `a\b`: false, "../env": false, "env\n/b": false,
+	} {
+		if got := re.MatchString(value); got != want {
+			t.Errorf("envelope_id %q matches = %v, want %v", value, got, want)
+		}
+	}
+}
+
 func TestReadyz503DocumentsAuditPoisoned(t *testing.T) {
 	doc := loadContract(t)
 	paths := asMap(t, doc["paths"], "paths")

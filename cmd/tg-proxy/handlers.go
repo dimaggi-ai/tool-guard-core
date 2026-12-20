@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -229,6 +230,13 @@ func (p *proxy) evaluate(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.ContainsAny(env.EnvelopeID, `/\`) {
 		writeJSON(w, http.StatusBadRequest, errBody("decode envelope: envelope_id must not contain '/' or '\\'"))
+		return
+	}
+	// "." and ".." are URL dot segments. Percent-encoding cannot protect them:
+	// common clients normalize %2E%2E as well, so an escalation with such an ID
+	// could not be polled or resolved.
+	if env.EnvelopeID == "." || env.EnvelopeID == ".." {
+		writeJSON(w, http.StatusBadRequest, errBody("decode envelope: envelope_id must not be '.' or '..'"))
 		return
 	}
 	if env.EnvelopeID == "" {
@@ -554,7 +562,7 @@ func (p *proxy) evaluate(w http.ResponseWriter, r *http.Request) {
 			"suggested_response":   result.SuggestedResponse,
 			"envelope_id":          env.EnvelopeID,
 			"escalation_id":        env.EnvelopeID,
-			"poll_url":             "/escalations/" + env.EnvelopeID,
+			"poll_url":             "/escalations/" + url.PathEscape(env.EnvelopeID),
 		}
 		if result.PrimaryCitation != nil {
 			respBody["primary_citation"] = result.PrimaryCitation

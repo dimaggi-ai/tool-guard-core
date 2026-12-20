@@ -582,6 +582,10 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- `POST /evaluate` now returns HTTP 400 if `envelope_id` contains a slash
+  or backslash or is exactly `.` or `..`. If you use paths as IDs, switch
+  to unique IDs that fit in one URL path segment. For escalations, use
+  the returned `poll_url`, which now encodes characters such as `?` and `#`.
 - A `tg hook` deny or ask reason starts with what the guard found in this
   command, then the rule id, then one next step:
   `Tool Guard: force-push to a protected branch rewrites published history

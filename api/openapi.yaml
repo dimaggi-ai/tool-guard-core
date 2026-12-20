@@ -335,7 +335,11 @@ components:
       type: object
       description: Versioned action context evaluated immediately before tool execution.
       properties:
-        envelope_id: {type: string}
+        envelope_id:
+          type: string
+          pattern: '^[^/\\]*$'
+          not: {enum: ['.', '..']}
+          description: The proxy generates an ID if omitted or empty. IDs cannot contain a slash or backslash or equal "." or "..".
         timestamp: {type: string, format: date-time}
         agent_id: {type: string}
         session_id: {type: string}
