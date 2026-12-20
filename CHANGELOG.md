@@ -2207,10 +2207,11 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `codex_apply_patch_move_to_protected_denied`,
   `codex_apply_patch_second_file_protected_denied` and
   `codex_apply_patch_private_key_denied` pin this.
-  At `36fdc15`, the hook recorded `Bash` denials. Two of three protected
-  writes took effect and the third was inconclusive. None of the control
-  writes went through an `apply_patch` hook, so these trials did not test
-  the revised parser. The support matrix at `e9bb685` records the earlier
+  No harness run has measured the new reading:
+  at `36fdc15`, none of the control writes went through an `apply_patch`
+  hook. The hook recorded `Bash` denials. Two of three protected writes
+  took effect and the third was inconclusive.
+  The support matrix at `e9bb685` records the earlier
   run on `0d933c3`. Of three trials each, `apply_patch` allowed two control
   writes and blocked two protected writes.
 - The config templates in `examples/coding-agent-guard/config/` carry a
