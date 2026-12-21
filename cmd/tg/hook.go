@@ -200,6 +200,7 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 	var protectPath repeatablePathFlag
 	fs.Var(&protectPath, "protect-path", "path prefix denied before policy eval; repeat for multiple paths")
 	protectSelf := fs.Bool("protect-self", false, "shorthand: also protect the policy dir/file and $HOME/.claude from writes")
+	protectEscalate := fs.Bool("protect-escalate", false, "return unresolved-word protected-path hits as escalations (ask, honoring -escalate-as) with a Severity: high note, joining strictest-wins with read-floor and policy checks; direct, ancestor, pattern, link, self-modify, cap, and check-failure hits remain non-overridable deny")
 	protectReadPaths := fs.String("protect-read-paths", "", "comma list of path prefixes; a file-read tool (read/grep/glob/ls…) or a shell command that NAMES one is denied BEFORE policy eval, unconditionally. Opt-in: -protect-path stays write-only so an existing install keeps its behaviour")
 	var protectReadPath repeatablePathFlag
 	fs.Var(&protectReadPath, "protect-read-path", "path prefix denied to reads as well as writes; repeat for multiple paths")
@@ -553,37 +554,110 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 		}
 	}
 
-	// ── Protected paths (Feature B) — BEFORE policy eval, unconditional ──
+	// ── Protected paths (Feature B) — BEFORE policy eval ──
+	// All non-overridable findings (Direct, SelfModify, Ancestor, Pattern,
+	// Link, Cap, CheckFailed, patchDeny, and read-floor hits) always deny.
+	// Only pure unresolved-word uncertainty (ProtectClassUnknown) becomes an
+	// ask under -protect-escalate, and it NEVER returns early: read-floor and
+	// policy evaluation still run, and the strictest verdict (deny > ask > allow)
+	// wins across all stages.
 	protectList := append(splitCSVPaths(*protectPaths), protectPath...)
 	if *protectSelf {
 		protectList = append(selfProtectPaths(*policyDir, *policyFile), protectList...)
 	}
+	var floorRules []domain.RuleResult
+	floorDec := ""
+	floorReason := ""
+	makeFloorResult := func(dec, reason string, rules []domain.RuleResult) *domain.EvaluationResult {
+		d, a := hookDecisionToDomain(dec)
+		copied := append([]domain.RuleResult(nil), rules...)
+		return &domain.EvaluationResult{
+			Decision:           d,
+			ActionTaken:        a,
+			DecisionReason:     reason,
+			RulesEvaluated:     len(copied),
+			RulesTriggered:     len(copied),
+			RuleResults:        copied,
+			AppliedRuleResults: copied,
+		}
+	}
 	if patchDeny != "" {
-		emitAudited("deny", "Tool Guard: "+patchDeny, nil)
+		reason := "Tool Guard: " + patchDeny
+		floorRules = append(floorRules, domain.RuleResult{
+			RuleID:   "core/protect-paths",
+			RuleName: "Protected write path floor",
+			PolicyID: "core/operator-floor",
+			Matched:  true,
+			Effect:   domain.EffectDeny,
+			Severity: "high",
+			Details:  "class=check_failed",
+		})
+		emitAudited("deny", reason, makeFloorResult("deny", reason, floorRules))
 		return 0
 	}
+	var strictestWrite engine.ProtectFinding
 	for e := range envs.protectViews() {
-		if violated, reason := engine.ViolatesProtectedPaths(withHarnessCwd(e, in.Cwd), protectList); violated {
-			emitAudited("deny", reason, nil)
-			return 0
+		view := withHarnessCwd(e, in.Cwd)
+		rep := engine.EvaluateProtectedPaths(view, protectList)
+		if !rep.Violated() {
+			continue
+		}
+		f := rep.Strictest()
+		if f.Class > strictestWrite.Class {
+			strictestWrite = f
+		}
+		if f.Class == engine.ProtectClassDirect || f.Class == engine.ProtectClassSelfModify || f.Class == engine.ProtectClassCheckFailed {
+			break
 		}
 	}
+	if strictestWrite.Class != engine.ProtectClassNone {
+		effect := domain.EffectDeny
+		if *protectEscalate && !strictestWrite.Class.NonOverridable() {
+			effect = domain.EffectEscalate
+			floorDec = "ask"
+			floorReason = withProtectSeverity(strictestWrite.Reason)
+		} else {
+			floorDec = "deny"
+			floorReason = strictestWrite.Reason
+		}
+		floorRules = append(floorRules, domain.RuleResult{
+			RuleID:   "core/protect-paths",
+			RuleName: "Protected write path floor",
+			PolicyID: "core/operator-floor",
+			Matched:  true,
+			Effect:   effect,
+			Severity: "high",
+			Details:  "class=" + strictestWrite.Class.String(),
+		})
+	}
 
-	// ── Protected READ paths — the same unconditional pre-policy floor, and
-	// deliberately a separate flag. The write-side primitive exempts read-only
-	// tool names, because protecting a path must not break reading it. That is
-	// right for the guard's own configuration and wrong for secrets: an agent
-	// that cannot WRITE ~/.ssh can still READ it into its context. So the read
-	// floor is a distinct operator switch, named in the generated hook args, so
-	// what is read-protected stays visible.
+	// ── Protected READ paths — always non-overridable deny, and still evaluated
+	// even when write-floor produced an ask under -protect-escalate.
 	readProtectList := append(splitCSVPaths(*protectReadPaths), protectReadPath...)
-	if len(readProtectList) > 0 {
+	if len(readProtectList) > 0 && floorDec != "deny" {
 		for e := range envs.protectViews() {
-			if violated, reason := engine.ViolatesProtectedReadPaths(withHarnessCwd(e, in.Cwd), readProtectList); violated {
-				emitAudited("deny", reason, nil)
-				return 0
+			view := withHarnessCwd(e, in.Cwd)
+			rep := engine.EvaluateProtectedReadPaths(view, readProtectList)
+			if rep.Violated() {
+				f := rep.Strictest()
+				floorDec = "deny"
+				floorReason = f.Reason
+				floorRules = append(floorRules, domain.RuleResult{
+					RuleID:   "core/protect-read-paths",
+					RuleName: "Protected read path floor",
+					PolicyID: "core/operator-floor",
+					Matched:  true,
+					Effect:   domain.EffectDeny,
+					Severity: "high",
+					Details:  "class=" + f.Class.String(),
+				})
+				break
 			}
 		}
+	}
+	if floorDec == "deny" {
+		emitAudited("deny", floorReason, makeFloorResult("deny", floorReason, floorRules))
+		return 0
 	}
 
 	// A policy source is required to evaluate. Missing one is an operator
@@ -591,6 +665,16 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 	// fail-open/closed policy applies. (Protected paths above still ran.)
 	if *policyDir == "" && *policyFile == "" {
 		d, reason := failDecide(tool, "the hook has no -policy or -policy-dir")
+		if d == "allow" && floorDec == "ask" {
+			d, reason = floorDec, floorReason
+			d, reason = applyEscalateAs(*escalateAs, d, reason)
+			emitAudited(d, reason, makeFloorResult(d, reason, floorRules))
+			return 0
+		}
+		if len(floorRules) > 0 {
+			emitAudited(d, reason, makeFloorResult(d, reason, floorRules))
+			return 0
+		}
 		emitAudited(d, reason, nil)
 		return 0
 	}
@@ -645,6 +729,35 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 			review = runEscalationReviewer(*reviewer, hookReviewerTimeout(*reviewerTimeout, g), *reviewerMax, env, result, reason)
 		}
 		dec, reason, result = applyReview(review, dec, reason, result)
+	}
+	// Strictest-wins join across protected-path floor and policy/dispatch
+	// stages (deny > ask > allow), preserving synthetic floor RuleResults.
+	if len(floorRules) > 0 {
+		if result == nil {
+			result = makeFloorResult(dec, reason, floorRules)
+		} else {
+			r := *result
+			r.RuleResults = append(append([]domain.RuleResult(nil), floorRules...), r.RuleResults...)
+			r.AppliedRuleResults = append(append([]domain.RuleResult(nil), floorRules...), r.AppliedRuleResults...)
+			r.RulesEvaluated += len(floorRules)
+			r.RulesTriggered += len(floorRules)
+			result = &r
+		}
+		if floorDec == "ask" && dec != "deny" {
+			if dec != "ask" {
+				dec = "ask"
+				reason = floorReason
+			}
+			r := *result
+			if r.Decision != domain.DecisionDenied {
+				r.Decision = domain.DecisionEscalated
+			}
+			if r.ActionTaken != domain.ActionDenied {
+				r.ActionTaken = domain.ActionEscalated
+			}
+			r.DecisionReason = reason
+			result = &r
+		}
 	}
 	if *escalateAs != "ask" && *escalateAs != "deny" {
 		fmt.Fprintf(os.Stderr, "tg hook: -escalate-as %q is not ask or deny; treating it as deny\n", *escalateAs)
@@ -1688,6 +1801,7 @@ Usage:
           [-fail-closed-groups shell,filesystem_writes,network_egress]
           [-protect-path PATH ...] [-protect-paths P1,P2]
           [-protect-self] [-protect-path PATH ...] [-protect-paths P1,P2]
+          [-protect-escalate]
           [-protect-read-path PATH ...] [-protect-read-paths P1,P2]
           [-unknown-tools-deny]
           [-audit-log FILE [-audit-required] [-audit-rotate-bytes N]]

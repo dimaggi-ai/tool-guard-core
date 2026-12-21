@@ -6,6 +6,19 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Planned for 0.9.1
+
+- **Engine: structured protected-path findings and literal pre-scan (`pkg/engine/protect_report.go`, `pkg/engine/protect_explain.go`)**
+  - Reasoning: collapsing protected-path outcomes into `(bool, string)` on the first hit let earlier ancestor hits, loop iterations, or scanner-cap padding mask a literal protected-path write, and caused unrelated `/` or `//` tokens to hijack explanations.
+  - Added typed `ProtectClass` / `ProtectFinding` / `ProtectReport` (`EvaluateProtectedPaths`, `EvaluateProtectedReadPaths`) with a linear literal pre-scan before scanner caps and full aggregation across assignment/loop readings and alias views. Direct, self-modification, ancestor, pattern, symlink, cap, and check-failure findings are strictly `NonOverridable()`.
+  - `shellHitFinding` now attributes literal direct hits across all command words first, then the detector-reported trigger word, preventing unrelated slash tokens from hijacking unresolved-word or pattern reasons.
+- **`tg hook`: strictest-wins stage join, synthetic floor audit rules, and safe `-protect-escalate` (`cmd/tg/hook.go`)**
+  - Reasoning: an early return on `ask` could skip `-protect-read-paths`, `-unknown-tools-deny`, or policy `deny` rules and drop protected-path provenance from audit records.
+  - `-protect-escalate` (opt-in, default `false`) now downgrades only pure unresolved-word uncertainty (`ProtectClassUnknown`) to `ask` (honoring `-escalate-as`) with a leading `Severity: high.` note, never returns early, and joins all stages with `deny > ask > allow`. Direct, ancestor, pattern, symlink, self-modification, cap, check-failure, `apply_patch` denial, and read-floor hits remain non-overridable `deny`.
+  - Protected-path floor hits are recorded as synthetic `RuleResult` entries (`core/protect-paths`, `core/protect-read-paths`, policy `core/operator-floor`) hashed into canonical v3 audit records.
+- **Example wrapper hardening (`examples/coding-agent-guard/hooks/guard-hook.sh`)**
+  - Switched shebang to `#!/bin/bash`, stripped user-writable directories from `PATH`, invoked `python3 -I` (isolated mode) strictly from system `PATH`, and defaulted `antigravity` escalations to `deny` (matching measured `--dangerously-skip-permissions` behavior in `docs/support-matrix.md`).
+
 ## [0.9.0] — 2026-12-19
 
 ### Review corrections

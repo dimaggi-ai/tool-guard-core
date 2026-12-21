@@ -316,6 +316,23 @@ unresolved word, a command larger than the check reads), the reason says that
 the check cannot rule one out, quotes what it could not read and lists the
 protected paths.
 
+In `tg hook`, `-protect-escalate` (opt-in, default `false`) returns pure
+unresolved-word static uncertainty (`ProtectClassUnknown`) as an `ask`
+escalation (honoring `-escalate-as`) with a leading `Severity: high.` note
+while still evaluating `-protect-read-paths`, `-unknown-tools-deny`, and all
+loaded policies and emitting the strictest verdict (`deny > ask > allow`).
+Direct protected-path targets, ancestor mutations, matching globs, symlink
+hits, `tg` self-modification commands, scanner caps, read-floor hits, and
+check timeouts or failures remain non-overridable `deny`. Floor hits are
+recorded as synthetic `RuleResult` entries (`core/protect-paths`,
+`core/protect-read-paths`) in the hash-chained audit log.
+
+Warning: `ask` and `force_ask` are not blocks in harnesses measured to execute
+calls after an escalation reply (for example Codex CLI, or Antigravity CLI
+started with `--dangerously-skip-permissions`; see `docs/support-matrix.md`).
+Always pass `-escalate-as deny` for such harnesses when using
+`-protect-escalate`.
+
 When the guard fires, the proxy returns **HTTP 403** and records a
 boundary-deny trace in the audit chain so `tg verify` remains intact.
 

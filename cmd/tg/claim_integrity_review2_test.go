@@ -266,12 +266,13 @@ func TestExampleReadmeProtectedPathsAndDefaultsMatchWrapper(t *testing.T) {
 			t.Errorf("example README lists %s as protected and guard-hook.sh does not protect it", tok)
 		}
 	}
-	if strings.Count(wrapper, "${TG_ESCALATE_AS:-ask}") != 2 || strings.Count(wrapper, "${TG_ESCALATE_AS:-deny}") != 1 ||
-		!regexp.MustCompile(`(?s)codex\)\s+dialect=claude\s+escalate="\$\{TG_ESCALATE_AS:-deny\}"`).MatchString(wrapper) {
-		t.Error("guard-hook.sh no longer defaults TG_ESCALATE_AS to deny for codex and ask for the other two")
+	if strings.Count(wrapper, "${TG_ESCALATE_AS:-ask}") != 1 || strings.Count(wrapper, "${TG_ESCALATE_AS:-deny}") != 2 ||
+		!regexp.MustCompile(`(?s)codex\)\s+dialect=claude\s+escalate="\$\{TG_ESCALATE_AS:-deny\}"`).MatchString(wrapper) ||
+		!regexp.MustCompile(`(?s)antigravity\)\s+dialect=antigravity\s+escalate="\$\{TG_ESCALATE_AS:-deny\}"`).MatchString(wrapper) {
+		t.Error("guard-hook.sh no longer defaults TG_ESCALATE_AS to ask for claude and deny for codex and antigravity")
 	}
-	if !strings.Contains(readme, "| `TG_ESCALATE_AS` | `ask` or `deny` | `deny` for Codex, `ask` for the other two |") {
-		t.Error("example README no longer states the TG_ESCALATE_AS defaults: deny for Codex, ask for the other two")
+	if !strings.Contains(readme, "| `TG_ESCALATE_AS` | `ask` or `deny` | `ask` for Claude Code, `deny` for Codex and Antigravity CLI |") {
+		t.Error("example README no longer states the TG_ESCALATE_AS defaults: ask for Claude Code, deny for Codex and Antigravity CLI")
 	}
 }
 

@@ -122,8 +122,8 @@ escalation to the agent in one of two ways:
 - as a request for approval (`ask`, or `force_ask` for Antigravity CLI), or
 - as a denial.
 
-The Claude Code and Antigravity CLI wrappers return a request for approval.
-The Codex wrapper returns a denial. To change this for one agent, set
+The Claude Code wrapper returns a request for approval.
+The Codex and Antigravity CLI wrappers return a denial. To change this for one agent, set
 `TG_ESCALATE_AS=deny` or `TG_ESCALATE_AS=ask` in the environment the agent
 starts in.
 
@@ -390,7 +390,7 @@ Set these in the environment the agent starts in. All are optional.
 | `TG_PROTECT_FILE` | File of protected paths, one absolute path per line | `<state dir>/protect-paths` |
 | `TG_PROTECT_READ_FILE` | File of protected READ paths, one absolute path per line. The file has a default location, its contents do not | `<state dir>/protect-read-paths` |
 | `TG_PROTECT_BASELINE` | `0` turns off the built-in protected paths for the write floor (the read floor has no built-in entries) | `1` |
-| `TG_ESCALATE_AS` | `ask` or `deny` | `deny` for Codex, `ask` for the other two |
+| `TG_ESCALATE_AS` | `ask` or `deny` | `ask` for Claude Code, `deny` for Codex and Antigravity CLI |
 | `TG_AGY_ESCALATION` | `force_ask` or `ask`: the word a request for approval takes for Antigravity CLI | `force_ask` |
 | `TG_UNKNOWN_TOOLS_DENY` | `1` denies a tool that no loaded policy names | `0` |
 | `TG_AUDIT_REQUIRED` | `1` denies an allowed or asked call whose audit record cannot be written | `0` |

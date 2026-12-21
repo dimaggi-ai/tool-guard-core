@@ -151,7 +151,7 @@ func TestShippedExampleConfigsWireTheVerifiedPath(t *testing.T) {
 				t.Fatalf("read hooks/guard-hook.sh: %v", err)
 			}
 			guardCode := codeOnly(string(guard))
-			for _, need := range []string{"args=(hook)", `out="$("$TG_BIN" "${args[@]}" | python3 -c '`} {
+			for _, need := range []string{"args=(hook)", `out="$("$TG_BIN" "${args[@]}" | "$py_bin" -I -c '`} {
 				if !strings.Contains(guardCode, need) {
 					t.Errorf("hooks/guard-hook.sh no longer contains %q, so it does not run `tg hook`", need)
 				}
