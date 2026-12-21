@@ -106,8 +106,8 @@ See [docs/protect.md](docs/protect.md).
   from 2026-11-12 onward failed at record 1 with `canonical v2 trace requires
   schema_version "v2"`. We could not verify which binary produced that
   result. The verifier will not re-read it as v1, because that would let
-  someone strip provenance from a real v2 record and still pass. Treat such
-  an archive as a documented waiver over a known date range. A controlled
+  someone strip provenance from a real v2 record and still pass. The waiver
+  covers only the affected records in this historical archive. A controlled
   replay used a copy of the first record in
   `examples/decisions_chain.jsonl`. The original record already contains
   `schema_version`, `engine_version` and `policy_set_hash`. We removed all
