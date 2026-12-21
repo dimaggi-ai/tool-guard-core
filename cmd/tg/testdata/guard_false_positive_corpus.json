@@ -391,8 +391,7 @@
   "command": "echo x > ~/.claude/settin[a]gs.json",
   "want": "deny",
   "cites": [
-   "protected path",
-   "settin[a]gs.json"
+   "word \"{HOME}/.claude/settin[a]gs.json\" is a pattern that matches protected path {HOME}/.claude"
   ]
  },
  {

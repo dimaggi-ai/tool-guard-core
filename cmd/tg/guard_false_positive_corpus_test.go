@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -112,12 +113,12 @@ func TestGuardFalsePositiveCorpus(t *testing.T) {
 			continue
 		}
 		for _, w := range c.Cites {
-			if w = slash(fill.Replace(w)); !strings.Contains(reason, w) {
+			if w = slash(corpusCitation(t, w, fill)); !strings.Contains(reason, w) {
 				t.Errorf("issue %d %q: reason %q does not contain %q", c.Issue, cmd, reason, w)
 			}
 		}
 		for _, w := range c.NotCites {
-			if w = slash(fill.Replace(w)); strings.Contains(reason, w) {
+			if w = slash(corpusCitation(t, w, fill)); strings.Contains(reason, w) {
 				t.Errorf("issue %d %q: reason %q contains %q", c.Issue, cmd, reason, w)
 			}
 		}
@@ -126,5 +127,48 @@ func TestGuardFalsePositiveCorpus(t *testing.T) {
 		if !seen[issue] {
 			t.Errorf("the corpus has no case for issue %d", issue)
 		}
+	}
+}
+
+func corpusCitation(t *testing.T, template string, fill *strings.Replacer) string {
+	t.Helper()
+	before, quoted, ok := strings.Cut(template, "word ")
+	if !ok || len(quoted) == 0 || quoted[0] != '"' {
+		return fill.Replace(template)
+	}
+	quotedPrefix, err := strconv.QuotedPrefix(quoted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	word, err := strconv.Unquote(quotedPrefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	word = strings.TrimSpace(fill.Replace(word))
+	if len(word) > 120 {
+		word = word[:120] + "…"
+	}
+	return fill.Replace(before) + "word " + strconv.Quote(word) + fill.Replace(quoted[len(quotedPrefix):])
+}
+
+func TestCorpusCitation(t *testing.T) {
+	fill := strings.NewReplacer("{WORD}", `a"b`)
+	tests := []struct {
+		name     string
+		template string
+		want     string
+	}{
+		{name: "120 bytes unchanged", template: `word "` + strings.Repeat("x", 120) + `"`, want: `word "` + strings.Repeat("x", 120) + `"`},
+		{name: "121 bytes clipped", template: `word "` + strings.Repeat("x", 121) + `"`, want: `word "` + strings.Repeat("x", 120) + `…"`},
+		{name: "UTF8 rune straddles limit", template: `word "` + strings.Repeat("x", 119) + `é"`, want: `word "` + strings.Repeat("x", 119) + `\xc3…"`},
+		{name: "embedded quote in replacement", template: `word "{WORD}"`, want: `word "a\"b"`},
+		{name: "unchanged full path after quoted word", template: `word "short" /tmp/{WORD}`, want: `word "short" /tmp/a"b`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := corpusCitation(t, tt.template, fill); got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
