@@ -104,10 +104,12 @@ model (`run_command`, `write_file`, `read_file` and `edit_file`).
 These results describe that local setup.
 
 Of 69 trials, 42 had required outcomes and all 42 passed. The other 27
-recorded what happened. In two of three Codex `write_tool_deny` trials,
-the hook denied a Bash command but the file changed. The third trial was
-inconclusive. All three control writes ran without a hook call for the
-write. Do not rely on this hook alone to protect files in Codex.
+recorded what happened. In both Codex `write_tool_deny` trials where the
+target appeared, a denied Bash call was followed by a separate allowed Bash
+call before trial end. The logs do not show which call wrote the file. The
+third trial was inconclusive. All three control writes ran without a hook
+call for the write. Do not rely on the hook alone to protect files. Enforce
+filesystem permissions independently.
 
 <!-- harness-evidence:begin -->
 Generated from `docs/evidence/harness-manifest.json` (commit `36fdc15e2e6a`, run of 2026-12-20T05:21:47Z, every stage sent 3 times). Do not edit this block by hand.

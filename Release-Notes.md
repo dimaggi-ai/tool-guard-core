@@ -102,11 +102,18 @@ See [docs/protect.md](docs/protect.md).
   (measured in `pkg/audit/chain_versions_test.go`). One exception is measured
   and not papered over: a rotated archive written before provenance stamping
   can stamp `"_canonical_v": "v2"` on records that carry no `schema_version`,
-  `engine_version` or `policy_set_hash`. That chain fails verification under
-  0.8.1 and under this build alike (`canonical v2 trace requires
-  schema_version "v2"`), and the verifier will not re-read it as v1, because
-  that would let someone strip provenance from a real v2 record and still
-  pass. Treat such an archive as a documented waiver over a known date range.
+  `engine_version` or `policy_set_hash`. The historical 46,693-record archive
+  from 2026-11-12 onward failed at record 1 with `canonical v2 trace requires
+  schema_version "v2"`. We could not verify which binary produced that
+  result. The verifier will not re-read it as v1, because that would let
+  someone strip provenance from a real v2 record and still pass. Treat such
+  an archive as a documented waiver over a known date range. A controlled
+  replay used a copy of the first record in
+  `examples/decisions_chain.jsonl`. The original record already contains
+  `schema_version`, `engine_version` and `policy_set_hash`. We removed all
+  three from the copy, retaining `_canonical_v` v2. All five builds rejected
+  the copy for missing provenance. We tested v0.8.0, v0.8.1,
+  `629b024`, `e9bb685` and `01ca69c`.
 - **The shipped irreversibility floor now escalates a write that lands
   outside the working directory.** `rule-outside-workspace-write-escalate`
   catches `cp x /usr/local/bin/x`, `cp x ../../../etc/cron.d/x`,
@@ -202,9 +209,11 @@ The verifier ran 23 stages three times each on commit `36fdc15` on
 2026-12-20 UTC. Claude Code 2.1.353, Codex CLI 0.179.0 and Antigravity
 CLI 1.6.1 used local Glimmer. The verifier checked file effects and hook
 records. All 42 required trials passed. The other 27 trials recorded
-behavior, including two Codex writes that took effect despite a denial
-in the hook log. See the [support matrix](docs/support-matrix.md) for the
-local adapter settings and outcomes.
+behavior. In both Codex `write_tool_deny` trials where the target appeared,
+a denied Bash call was followed by a separate allowed Bash call before trial
+end. The logs do not show which call wrote the file. The third trial was
+inconclusive. See the [support matrix](docs/support-matrix.md) for the local
+adapter settings and outcomes.
 
 The stage table comes from `docs/evidence/harness-manifest.json`.
 `make release-binding` checks the measured binary and permits only
@@ -220,6 +229,8 @@ Three limits matter for an operator:
   must not be changed or removed.
 - Codex CLI 0.179.0 did not call a hook it had not been made to trust, and
   the command ran. Start `codex` and accept the hook before you rely on it.
+  Do not rely on the hook alone to protect files. Enforce filesystem
+  permissions independently.
 - With `--dangerously-skip-permissions`, Antigravity CLI 1.6.1 ran a call
   after the hook answered with an escalation, in 3 of 3 runs of the release
   run. 1.5.4 did the same; on 1.5.9 no escalated call ran. Set

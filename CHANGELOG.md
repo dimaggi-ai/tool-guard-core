@@ -195,8 +195,10 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `36fdc15e2e6a866353c95fade31df5b91093970f`. Claude Code 2.1.353,
   Codex CLI 0.179.0 and Antigravity CLI 1.6.1 used local Glimmer.
   The support matrix reports the other
-  27 observations, including two Codex writes that took effect despite
-  recorded denials. `make release-binding` checks
+  27 observations. In both Codex `write_tool_deny` trials where the target
+  appeared, a denied Bash call was followed by a separate allowed Bash call
+  before trial end. The logs do not show which call wrote the file. The
+  third trial was inconclusive. `make release-binding` checks
   the measured binary hash and Go VCS metadata, verifier hash, and source
   changes since the measured commit.
 - The harness verifier copies sign-in files with mode 0600 by default. It
@@ -2209,8 +2211,10 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `codex_apply_patch_private_key_denied` pin this.
   No harness run has measured the new reading:
   at `36fdc15`, none of the control writes went through an `apply_patch`
-  hook. The hook recorded `Bash` denials. Two of three protected writes
-  took effect and the third was inconclusive.
+  hook. The hook recorded `Bash` denials. In both trials where the target
+  appeared, a denied Bash call was followed by a separate allowed Bash call
+  before trial end. The logs do not show which call wrote the file. The
+  third trial was inconclusive.
   The support matrix at `e9bb685` records the earlier
   run on `0d933c3`. Of three trials each, `apply_patch` allowed two control
   writes and blocked two protected writes.
@@ -2355,13 +2359,20 @@ They reported the same set independently. Each fix carries a test.
 - A rotated audit archive written by a build before provenance stamping can
   carry `"_canonical_v": "v2"` on records that hold no `schema_version`,
   `engine_version` or `policy_set_hash`. Such a chain does not verify: the v2
-  encoder requires provenance the writer never stamped. Measured on a live
-  46,693-record archive (2026-11-12 onward) with the 0.8.1 binary and with
-  this build, identically: `first_failure_at: 1, canonical v2 trace requires
-  schema_version "v2"`. The verifier does not re-read those records as v1,
-  because doing so would let someone strip provenance from a genuine v2
-  record and still verify. That range of history stands as a documented
-  waiver, not as a passing chain.
+  encoder requires provenance the writer never stamped. The historical
+  46,693-record archive from 2026-11-12 onward failed at record 1 with
+  `canonical v2 trace requires schema_version "v2"`. We could not verify
+  which binary produced that result. The verifier does not re-read those
+  records as v1, because doing so would let someone strip provenance from a
+  genuine v2 record and still verify. That range of history stands as a
+  documented waiver, not as a passing chain. A controlled replay used a copy
+  of the first record of `examples/decisions_chain.jsonl`. The original
+  record already contains `schema_version`, `engine_version` and
+  `policy_set_hash`. We removed all three from the copy, retaining
+  `_canonical_v` v2. Builds from v0.8.0, v0.8.1, `629b024`, `e9bb685` and
+  `01ca69c` each verified the unmodified 3-record example, rejected the
+  missing provenance at record 1 with exit 5 (`canonical v2 trace requires
+  schema_version "v2"`), and rejected an altered amount.
 - Upgrading across canonical `v3` is verifier-first: upgrade the verifier, or
   rotate the audit log at the upgrade. A 0.8 verifier refuses a v3 record
   (`unsupported canonical trace version "v3"`); this build verifies v1, v2
