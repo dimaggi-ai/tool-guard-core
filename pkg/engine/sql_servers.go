@@ -19,11 +19,6 @@ func sqlServerReversibility(sql string) ReversibilityClass {
 	for _, opts := range []lexer.Options{lexer.PostgresOptions, lexer.MSSQLOptions, lexer.SQLiteOptions} {
 		class = worst(class, sqlReadingReversibility(sql, opts))
 	}
-	if strings.Contains(sql, `\\`) {
-		opts := lexer.PostgresOptions
-		opts.WholeLineCommands = true
-		class = worst(class, sqlReadingReversibility(sql, opts))
-	}
 
 	// A version comment is SQL for one MySQL server and a comment for another.
 	servers, err := lexer.MySQLServers(sql)
@@ -53,21 +48,60 @@ func sqlServerReversibility(sql string) ReversibilityClass {
 // server with these lexical rules finds in sql and can run, whether an
 // application or the command-line client of the server sends it.
 func sqlReadingReversibility(sql string, opts lexer.Options) ReversibilityClass {
-	opts.RoutineBodies = !opts.DollarQuotes
-	opts.ClientCommands = opts.DollarQuotes || opts.HashLineComments
-	stmts := lexer.SplitStatements(lexer.LexOpen(sql, opts), opts.SplitGO)
-	if opts.SQLiteVariables {
-		var parts [][]lexer.Token
-		for _, stmt := range stmts {
-			parts = append(parts, lexer.SplitSQLiteLines(stmt)...)
-		}
-		stmts = parts
-	}
 	class := Reversible
-	for _, stmt := range stmts {
-		if !sqlNeverRuns(stmt, opts) {
-			class = worst(class, sqlTokensReversibility(stmt, opts))
+	var stmts [][]lexer.Token
+	if opts.DollarQuotes { // PostgreSQL
+		var ok bool
+		if stmts, ok = lexer.PsqlStatements(sql); !ok {
+			class = Unknown
 		}
+	} else {
+		opts.RoutineBodies = true
+		opts.ClientCommands = opts.HashLineComments
+		stmts = lexer.SplitStatements(lexer.LexOpen(sql, opts), opts.SplitGO)
+	}
+	for _, stmt := range stmts {
+		class = worst(class, sqlSentReversibility(stmt, opts))
+		if !opts.SQLiteVariables {
+			continue
+		}
+		// An older sqlite3 shell sends the parts, everything else the whole. A
+		// part such as COUNT(*) FROM t in a division is not a statement.
+		for _, part := range lexer.SplitSQLiteLines(stmt) {
+			if c := sqlSentReversibility(part, opts); c != Unknown || sqliteStatements[part[0].Upper] {
+				class = worst(class, c)
+			}
+		}
+	}
+	return class
+}
+
+// sqliteStatements holds the words that start a statement of SQLite.
+var sqliteStatements = map[string]bool{
+	"ALTER": true, "ANALYZE": true, "ATTACH": true, "BEGIN": true, "COMMIT": true, "CREATE": true,
+	"DELETE": true, "DETACH": true, "DROP": true, "END": true, "EXPLAIN": true, "INSERT": true,
+	"PRAGMA": true, "REINDEX": true, "RELEASE": true, "REPLACE": true, "ROLLBACK": true,
+	"SAVEPOINT": true, "SELECT": true, "UPDATE": true, "VACUUM": true, "VALUES": true, "WITH": true,
+}
+
+// sqlSentReversibility returns the class of one statement that a client sends,
+// or Reversible when the server rejects it.
+//
+// An UPDATE or a DELETE without a WHERE counts as Recoverable when a client
+// command follows an escaped quote. The usual reason is a string of MySQL:
+// UPDATE t SET a = 'don\'t\n' WHERE id = 1.
+func sqlSentReversibility(stmt []lexer.Token, opts lexer.Options) ReversibilityClass {
+	isCommand := func(tok lexer.Token) bool { return tok.Kind == lexer.TokCommand }
+	cut := slices.ContainsFunc(stmt, isCommand)
+	if cut {
+		stmt = slices.DeleteFunc(slices.Clone(stmt), isCommand)
+	}
+	if sqlNeverRuns(stmt, opts) {
+		return Reversible
+	}
+	class := sqlTokensReversibility(stmt, opts)
+	if cut && class == Irreversible && (stmt[0].IsKeyword("UPDATE") || stmt[0].IsKeyword("DELETE")) {
+		return Recoverable
 	}
 	return class
 }
@@ -141,7 +175,7 @@ func sqlNeverRuns(stmt []lexer.Token, opts lexer.Options) bool {
 				}
 				// PostgreSQL has a bracket after a value or inside another one,
 				// so WITH [a] AS (...), [b] AS (...) is a name of another server.
-				if brackets == 0 && i > 0 && (stmt[i-1].IsKeyword("WITH") || stmt[i-1].Kind == lexer.TokComma) {
+				if brackets == 0 && i > 0 && (stmt[i-1].IsKeyword("WITH") || stmt[i-1].IsKeyword("FROM") || stmt[i-1].Kind == lexer.TokComma) {
 					return true
 				}
 				brackets++
@@ -150,14 +184,49 @@ func sqlNeverRuns(stmt []lexer.Token, opts lexer.Options) bool {
 			}
 		}
 	}
-	// No statement ends with =. In psql, UPDATE t SET a = \N WHERE id = 1 ends
-	// there, because an unknown command takes the rest of its line.
-	if last := stmt[len(stmt)-1]; last.Kind == lexer.TokOther && last.Val == "=" {
+	if opts.DollarQuotes && postgresRejects(stmt[first:]) {
 		return true
 	}
 	// In PostgreSQL a semicolon can stand in parentheses: CREATE RULE ... DO
 	// (INSERT ...; DELETE ...).
 	return depth != 0 && !opts.DollarQuotes
+}
+
+// postgresRejects reports whether a statement lacks a part that PostgreSQL
+// requires. A string of MySQL often reads like that after an escaped quote:
+// 'Don\'t &nbsp;update the page\n' has the statement "update the page".
+func postgresRejects(stmt []lexer.Token) bool {
+	// UPDATE t SET a = \N WHERE id = 1 ends at the = in psql, because an unknown
+	// client command takes the rest of its line.
+	if last := stmt[len(stmt)-1]; last.Kind == lexer.TokOther && last.Val == "=" {
+		return true
+	}
+	has := func(kind lexer.TokenKind, word string) bool {
+		return slices.ContainsFunc(stmt, func(tok lexer.Token) bool { return tok.Kind == kind && tok.Upper == word })
+	}
+	switch stmt[0].Upper {
+	case "UPDATE":
+		return !has(lexer.TokIdent, "SET")
+	case "DELETE":
+		return len(stmt) < 2 || !stmt[1].IsKeyword("FROM")
+	case "CALL":
+		return !has(lexer.TokLParen, "")
+	case "DROP":
+		return len(stmt) < 3 || !postgresObjects[stmt[1].Upper]
+	}
+	return false
+}
+
+// postgresObjects holds the words that can follow DROP in PostgreSQL.
+var postgresObjects = map[string]bool{
+	"ACCESS": true, "AGGREGATE": true, "CAST": true, "COLLATION": true, "CONVERSION": true,
+	"DATABASE": true, "DOMAIN": true, "EVENT": true, "EXTENSION": true, "FOREIGN": true,
+	"FUNCTION": true, "GROUP": true, "INDEX": true, "LANGUAGE": true, "MATERIALIZED": true,
+	"OPERATOR": true, "OWNED": true, "POLICY": true, "PROCEDURAL": true, "PROCEDURE": true,
+	"PUBLICATION": true, "ROLE": true, "ROUTINE": true, "RULE": true, "SCHEMA": true,
+	"SEQUENCE": true, "SERVER": true, "STATISTICS": true, "SUBSCRIPTION": true, "TABLE": true,
+	"TABLESPACE": true, "TEXT": true, "TRANSFORM": true, "TRIGGER": true, "TYPE": true,
+	"USER": true, "VIEW": true,
 }
 
 // declaresXMLNamespaces reports whether a WITH starts with the T-SQL clause
@@ -205,7 +274,7 @@ func sqlTokensReversibility(stmt []lexer.Token, opts lexer.Options) Reversibilit
 			return Recoverable
 		}
 		return Reversible
-	case "INSERT":
+	case "INSERT", "REPLACE":
 		return Recoverable
 	case "DELETE", "UPDATE":
 		code := sqlCode(stmt)

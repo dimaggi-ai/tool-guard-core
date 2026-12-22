@@ -220,6 +220,18 @@ func TestSQLReversibilityOfSentStatements(t *testing.T) {
 			{"SELECT 'a\\' \\r\n", " \\g\n", "SELECT 'a"},
 			{"SELECT 1 AS $$; ", ` \! `, "'a"},
 			{"SELECT 1 AS $$ \\c ", ` \g`, "SELECT 'a $$"},
+			// The arguments of a psql command end at the next command.
+			{`SELECT 'a\'; `, " \\x \\g\n", "SELECT 'a"},
+			{`SELECT 'a\'; `, " \\bind \\g\n", "SELECT 'a"},
+			{`SELECT 'a\'; `, " \\pset x \\x \\g\n", "SELECT 'a"},
+			{`SELECT 'a\'; `, " \\q\n", "SELECT 'a"},
+			{`SELECT 'a\'; SELECT 1 \x \; `, " \\g\n", "SELECT 'a"},
+			{`SELECT 'a\'; \x \\ `, ` \zzz \\ `, "'a"},
+			{`SELECT 'a\'; `, "\n\\if false\n`\n\\endif\n; ", "SELECT 'a"},
+			{"SELECT 'a\\' \\zzz ;\n\\g\n", " \\g\n", "SELECT 'a"},
+			// mysql has names of one letter, and sends the rest when it quits.
+			{"SELECT 1 /* /* */; ", " \\gx\n", "SELECT '*/"},
+			{"SELECT 1 /* /* */; ", " \\q\n", "SELECT '*/"},
 		} {
 			for statement, want := range map[string]ReversibilityClass{
 				"DROP TABLE t":               Irreversible,
@@ -231,6 +243,9 @@ func TestSQLReversibilityOfSentStatements(t *testing.T) {
 				"SELECT 1":                   Reversible,
 				"WITH d AS (DELETE FROM t WHERE id = 1 RETURNING *) SELECT * FROM d": Irreversible,
 			} {
+				if statement == "CALL p()" && (strings.HasPrefix(tc.send, "\n/") || strings.HasPrefix(tc.send, "\nGO")) {
+					continue // only SQLite reads these lines so, and it has no CALL
+				}
 				sql := tc.before + statement + tc.send + tc.after
 				if got := sqlReversibility(sql); got != want {
 					t.Errorf("sqlReversibility(%q) = %q, want %q", sql, got, want)
@@ -248,6 +263,34 @@ func TestSQLReversibilityOfSentStatements(t *testing.T) {
 			`UPDATE t SET a = "say \"hi\" now\n" WHERE id = 1`:     Recoverable,
 			`UPDATE t SET a = \N WHERE id = 1`:                     Recoverable,
 			"SELECT a FROM t WHERE b = 'x' -- \\g DELETE FROM t\n": Reversible,
+
+			// What follows an escaped quote still counts.
+			`WITH s AS (SELECT 'a\'), d AS (DELETE FROM t RETURNING *) SELECT * FROM d \zzz ') SELECT * FROM s`: Irreversible,
+			`SELECT 'a\' AS b INTO nt \zzz '`:                 Recoverable,
+			"SELECT 1--1; DROP USER 'it\\'s' \\p\n;":          Irreversible,
+			`SELECT 'a\'b' INTO OUTFILE '/tmp/x' \p;`:         Recoverable,
+			`UPDATE t SET a = 'x\' \zzz ' WHERE id = 1`:       Recoverable, // Irreversible in psql
+			`UPDATE t SET a = 'it\'s x\r y' WHERE id = 1`:     Recoverable,
+			`UPDATE t SET a = 'it\'s x\watch y' WHERE id = 1`: Recoverable,
+
+			// Everything except an older sqlite3 shell reads a line with / as a
+			// division.
+			"SELECT 1 /* /* */, 'a\\'; WITH a AS (SELECT 1\n/\n2) DELETE FROM t; -- '*/": Irreversible,
+			"SELECT 1 /* /* */, 'a\\'; DELETE FROM t WHERE (1\n/\n1); -- '*/":            Irreversible,
+			"SELECT 1 /* /* */, 'a\\'; CREATE TABLE nt AS SELECT (4\n/\n2); -- '*/":      Recoverable,
+			"SELECT SUM(a)\n/\nCOUNT(*) FROM t":                                          Reversible,
+			"SELECT 1--1; REPLACE INTO t SELECT 4, 5":                                    Recoverable,
+
+			// Strings of MySQL, with words that start a statement.
+			`INSERT INTO posts VALUES ('<p>Don\'t &nbsp;update the page, it\'s new</p>')`: Recoverable,
+			"INSERT INTO posts VALUES ('It\\'s new.\\r\ndrop the old one, it\\'s gone')":  Recoverable,
+			`INSERT INTO posts VALUES (1, '\'\r\n truncate \\ drop table t \0')`:          Recoverable,
+			`INSERT INTO posts VALUES ('He\'s in; call me\nor \"truncate\" it', 1)`:       Recoverable,
+			`SELECT a FROM t WHERE b = 'it\'s; update the page\n'`:                        Reversible,
+			"SELECT 1 \\gset p_":                            Reversible,
+			"SELECT 1 \\g out.txt\n":                        Reversible,
+			`UPDATE t SET a = COALESCE(b, \N) WHERE id = 1`: Recoverable,
+			`DELETE FROM [srv\inst].db.dbo.t WHERE id = 1`:  Recoverable,
 		} {
 			if got := sqlReversibility(sql); got != want {
 				t.Errorf("sqlReversibility(%q) = %q, want %q", sql, got, want)

@@ -918,12 +918,24 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 - The reversibility classifier also ends a statement where a command-line
   client ends it: at a backslash command that sends, such as `\g` in `psql` and
   `mysql`, at a line with only `/` or `go` in `sqlite3` before 3.55, and at a
-  `GO` line in T-SQL. Any other `psql` command hides the rest of its line from
-  the server. `SELECT 'a\'; DROP TABLE t \zzz 'a` is therefore
-  `irreversible`: `psql` drops the table. The SQL that `\gexec`, `\copy` or
-  `\i` would run is not read. A setting before a `GO` line is now judged alone,
-  so `SET NOCOUNT ON`, a `GO` line and `SELECT 1` are `unknown`, and the
-  shipped floor escalates them. 0.8.1 reported `recoverable`.
+  `GO` line in T-SQL. In `psql` the other backslash commands are not a part of
+  the SQL. `SELECT 'a\'; DROP TABLE t \zzz 'a` is therefore `irreversible`:
+  `psql` drops the table. Where the version or the settings of `psql` decide how
+  the text goes on, the worst reading counts. A text that turns on the
+  single-line or the single-step mode of `psql` is `unknown`.
+- A setting before a `GO` line is judged alone, so `SET NOCOUNT ON`, a `GO` line
+  and `SELECT 1` are `unknown`, and the shipped floor escalates them. 0.8.1
+  reported `recoverable`.
+- The reversibility classifier still has these limits from 0.8.1:
+  - It does not read what a client command itself runs or loads, as with
+    `\gexec`, `\copy`, `\i` and `\!`, or the value of a `psql` variable.
+  - It does not know the commands that `sqlite3`, `sqlcmd` and `mysql` accept
+    without a backslash at the start of a line, such as `.read`, `:r` and
+    `source`.
+  - An `UPDATE` or a `DELETE` without a `WHERE` counts as `recoverable` when a
+    `psql` command follows a string that ends with an escaped quote. The usual
+    reason is a MySQL string such as `SET a = 'don\'t\n' WHERE id = 1`. `psql`
+    would change all rows of `UPDATE t SET a = 'x\' \zzz ' WHERE id = 1`.
 - The reversibility classifier reports `SELECT ... INTO`, which creates a table
   or a file, as `recoverable`. 0.8.1 reported `reversible`. In T-SQL, an
   `INSERT` can take its rows from a `DELETE`, `UPDATE` or `MERGE` in

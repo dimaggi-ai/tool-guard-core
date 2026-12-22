@@ -75,13 +75,13 @@ type Options struct {
 	// WordStart and WordInner hold the characters that can start and continue
 	// a word, besides letters, digits, "_" and everything outside ASCII.
 	WordStart, WordInner string
-	// ClientCommands reads \g and the other backslash commands of psql, or of
-	// mysql with HashLineComments. The server never sees them. A command that
-	// sends or drops the text before it ends the statement like a semicolon.
+	// ClientCommands reads \g and the other backslash commands of the mysql
+	// client. The server never sees them. A command that sends or drops the text
+	// before it ends the statement like a semicolon. PsqlStatements reads the
+	// commands of psql.
 	ClientCommands bool
-	// WholeLineCommands makes the arguments of a psql command take the rest of
-	// the line. Most commands end at a double backslash instead.
-	WholeLineCommands bool
+	// stopAtCommand ends the text at the first client command of psql.
+	stopAtCommand bool
 	// Numbers selects where a numeric literal ends.
 	Numbers NumberRule
 }
@@ -173,6 +173,7 @@ func (e UnclosedError) Error() string {
 const (
 	errUnclosedComment     = UnclosedError("block comment")
 	errUnclosedExecComment = UnclosedError("executable comment")
+	errClientCommand       = UnclosedError("statement") // with stopAtCommand
 )
 
 // TokenKind classifies a lexed SQL token.
@@ -190,7 +191,8 @@ const (
 	TokSemicolon                     // ;
 	TokDot                           // .
 	TokOther                         // other operator or symbol
-	TokUnclosed                      // a quote without its end, from LexOpen or with ClientCommands
+	TokUnclosed                      // a quote without its end, from LexOpen
+	TokCommand                       // a client command after a string that ends elsewhere on another server
 )
 
 // Token represents a single lexed SQL token.
@@ -202,6 +204,7 @@ type Token struct {
 
 	pos     int  // offset of the first byte
 	unicode bool // U&"..." whose Unicode escapes are not decoded yet
+	escaped bool // a string that ends elsewhere on a server with other rules for the backslash
 }
 
 // IsKeyword reports whether t is an unquoted identifier matching upper-case kw.
@@ -266,15 +269,21 @@ func CloseText(s string, opts Options) string {
 // lex returns the tokens before an unclosed construct along with the offset of
 // the construct and the error.
 func lex(s string, opts Options) ([]Token, int, error) {
-	tokens := make([]Token, 0, min(len(s)/4+8, 1024))
+	return lexFrom(s, 0, opts)
+}
+
+func lexFrom(s string, i int, opts Options) ([]Token, int, error) {
+	var tokens []Token
+	if !opts.stopAtCommand {
+		tokens = make([]Token, 0, min(len(s)/4+8, 1024))
+	}
 	unicodeNames := false
 	line := 0
-	stmt := 0     // index of the first token of the statement
-	asked := -1   // the statement whose first AS $ was checked, so that a second one is not
-	escaped := -1 // index of the last string in which a server with other rules sees an escaped quote
+	stmt := 0        // index of the first token of the statement
+	asked := -1      // the statement whose first AS $ was checked, so that a second one is not
+	escaped := false // a string of the statement has an escaped quote
 	sc := scanner{s: s, opts: &opts}
 	var unclosed error
-	i := 0
 	for i < len(s) {
 		if opts.RoutineBodies && s[i] == '$' && len(tokens) > stmt && asked != stmt {
 			if tokens[len(tokens)-1].IsKeyword("AS") {
@@ -291,14 +300,22 @@ func lex(s string, opts Options) ([]Token, int, error) {
 				}
 			}
 		}
+		if opts.stopAtCommand && s[i] == '\\' {
+			if i+1 < len(s) && (s[i+1] == ';' || s[i+1] == ':') { // psql removes only the backslash
+				i++
+				continue
+			}
+			unclosed = errClientCommand
+			break
+		}
 		if opts.ClientCommands && s[i] == '\\' {
-			if end, ends := clientCommand(s, i, &opts); end > i {
-				switch {
-				case ends:
+			if end, ends := mysqlCommand(s, i); end > i {
+				if escaped && s[i+1]|0x20 != 'g' {
+					tokens = append(tokens, Token{Kind: TokCommand, Line: line, pos: i})
+				}
+				if ends {
 					tokens = append(tokens, Token{Kind: TokSemicolon, Val: ";", Line: line, pos: i})
-					stmt = len(tokens)
-				case escaped >= stmt: // more likely an escape such as \n in a string of another server
-					tokens = append(tokens, Token{Kind: TokUnclosed, Line: line, pos: i})
+					stmt, escaped = len(tokens), false
 				}
 				i = end
 				continue
@@ -339,12 +356,11 @@ func lex(s string, opts Options) ([]Token, int, error) {
 		case elemSymbol:
 			tok.Kind, tok.Val = symbolKind(text), text
 		}
-		if opts.ClientCommands && (el.kind == elemString || el.kind == elemQuoted) && hasEscapedQuote(text, &opts) {
-			escaped = len(tokens)
-		}
+		tok.escaped = (el.kind == elemString || el.kind == elemQuoted) && hasEscapedQuote(text, &opts)
 		tokens = append(tokens, tok)
+		escaped = escaped || tok.escaped
 		if tok.Kind == TokSemicolon {
-			stmt = len(tokens)
+			stmt, escaped = len(tokens), false
 		}
 		line += strings.Count(text, "\n")
 		i = el.end
@@ -367,29 +383,21 @@ func hasEscapedQuote(text string, opts *Options) bool {
 	return text[0]|0x20 != 'e' && (strings.HasSuffix(text, `\'`) || strings.HasSuffix(text, `\"`))
 }
 
-// clientCommand returns the end of the client command at the backslash at i, or
-// 0 when the client leaves the backslash in the SQL. ends reports that the text
-// before the command is a statement of its own.
-func clientCommand(s string, i int, opts *Options) (end int, ends bool) {
-	if opts.HashLineComments {
-		return mysqlCommand(s, i)
-	}
-	return psqlCommand(s, i, opts.WholeLineCommands)
-}
-
-// mysqlCommand reads one character after the backslash. \N is NULL.
+// mysqlCommand returns the end of the command of the mysql client at the
+// backslash at i, or 0 when the client leaves the backslash in the SQL. The name
+// is one character. ends reports that the client has sent or dropped the text
+// before the command. \N is NULL.
 func mysqlCommand(s string, i int) (end int, ends bool) {
 	end = i + 2
 	if end > len(s) {
 		return 0, false
 	}
 	switch s[i+1] {
-	case 'g', 'G', 'c': // \c drops the text before it
-		if word := s[i+1 : wordEnd(s, i+1)]; len(word) > 1 && psqlEnds[word] {
-			return 0, false // \gx and \gset are for psql
-		}
+	case 'g', 'G':
+		return skipPsqlArgument(s, i+1), true
+	case 'c', 'q':
 		return end, true
-	case '#', '?', 'e', 'h', 'n', 'p', 'q', 's', 't', 'W', 'w', 'x':
+	case '#', '?', 'e', 'h', 'n', 'p', 's', 't', 'W', 'w', 'x':
 		return end, false
 	case '!', '.', 'C', 'd', 'P', 'R', 'r', 'T', 'u': // with arguments
 		for end < len(s) && s[end] != ';' && s[end] != '\n' {
@@ -400,55 +408,22 @@ func mysqlCommand(s string, i int) (end int, ends bool) {
 	return 0, false
 }
 
-// psqlEnds lists the commands with which psql sends or drops the text before
-// them. After any other command, also an unknown one, the statement goes on in
-// the next line.
-var psqlEnds = map[string]bool{
-	"g": true, "gx": true, "gset": true, "gexec": true, "gdesc": true,
-	"watch": true, "crosstabview": true, "sendpipeline": true,
-	"r": true, "reset": true,
-}
-
-func wordEnd(s string, i int) int {
-	for i < len(s) && (s[i]|0x20 >= 'a' && s[i]|0x20 <= 'z') {
-		i++
-	}
-	return i
-}
-
-func psqlCommand(s string, i int, wholeLine bool) (end int, ends bool) {
-	end = i + 1
-	if end < len(s) {
-		switch s[end] {
-		case ';': // a semicolon that does not send yet
-			return end, false
-		case ':':
-			return 0, false
+// skipPsqlArgument returns the end of the command \g whose name starts at i. A
+// script for psql can have one of the longer commands, or a file name after it:
+// \gset p_ or \g out.txt. No MySQL statement starts with these words.
+func skipPsqlArgument(s string, i int) int {
+	end := i + 1
+	for _, name := range []string{"gx", "gset", "gexec", "gdesc"} {
+		if strings.HasPrefix(s[i:], name) {
+			end = i + len(name)
 		}
 	}
-	for end < len(s) && s[end] != '\\' && !isSpace(s[end]) {
-		end++
+	line, _, _ := strings.Cut(s[end:], "\n")
+	arg := strings.TrimSpace(line)
+	if end == i+1 && !strings.ContainsAny(arg, "./|(") || strings.ContainsAny(arg, " \t;\\'\"`") {
+		return end
 	}
-	name := s[i+1 : end]
-	ends = psqlEnds[name] && !(name == "r" && strings.HasPrefix(s[end:], `\n`)) // 'a\'b\r\n' in MySQL
-	for ; end < len(s) && s[end] != '\n'; end++ {
-		c := s[end]
-		switch {
-		case wholeLine:
-		case c == '\\' && strings.HasPrefix(s[end+1:], `\`):
-			return end + 2, ends
-		case c == '\'' || c == '"' || c == '`':
-			for end++; end < len(s) && s[end] != c; end++ {
-				if s[end] == '\n' {
-					return end, ends
-				}
-				if c == '\'' && s[end] == '\\' && end+1 < len(s) && s[end+1] != '\n' {
-					end++
-				}
-			}
-		}
-	}
-	return min(end, len(s)), ends
+	return end + len(line)
 }
 
 func symbolKind(text string) TokenKind {
@@ -550,7 +525,8 @@ func SplitBatches(s string) []string {
 }
 
 // SplitSQLiteLines splits a statement at the lines that hold only / or go. The
-// sqlite3 shell before 3.55 ends a statement there.
+// sqlite3 shell before 3.55 ends a statement there. It returns nil when the
+// statement has no such line.
 func SplitSQLiteLines(stmt []Token) [][]Token {
 	var out [][]Token
 	start := 0
@@ -563,7 +539,7 @@ func SplitSQLiteLines(stmt []Token) [][]Token {
 		}
 		start = i + 1
 	}
-	if start < len(stmt) {
+	if start > 0 && start < len(stmt) {
 		out = append(out, stmt[start:])
 	}
 	return out
