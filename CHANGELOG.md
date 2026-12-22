@@ -192,16 +192,19 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   instead of counting sampled envelopes as values.
 
 - All 42 required trials passed on 2026-12-22 UTC at commit
-  `68031db62f3ad0a270e0f72ce57631ae7b60a62a`. Claude Code 2.1.353,
+  `4daff94005976c566bea141e17318d0c514cba80`. Claude Code 2.1.353,
   Codex CLI 0.179.0 and Antigravity CLI 1.6.2 used the same local
   `OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored` model. Antigravity CLI
   reached it through a local adapter, so the stage table lists its default
   model. The support matrix reports 27 additional observations. All three
-  Codex protected write trials and all three control trials were
-  inconclusive. The hook recorded only Bash calls in those stages. The
-  outcomes of the earlier runs at `36d7502` and `91d2c9f` differed only in
-  the Codex write control. See `docs/evidence/harness-manifest-36d7502.json`
-  and `docs/evidence/harness-manifest-91d2c9f.json`.
+  Codex protected write trials were inconclusive. In two of the three write
+  controls Codex created the file with a Bash command instead of a native
+  write, and the third was inconclusive. The hook recorded only Bash calls in
+  those stages. The outcomes of the earlier runs at `68031db`, `36d7502` and
+  `91d2c9f` differed at most in the Codex write control. See
+  `docs/evidence/harness-manifest-68031db.json`,
+  `docs/evidence/harness-manifest-36d7502.json` and
+  `docs/evidence/harness-manifest-91d2c9f.json`.
   At `36fdc15`, the protected file appeared in two trials
   despite Bash denials. The third was inconclusive. See
   `docs/evidence/harness-manifest-36fdc15.json`.
@@ -2303,7 +2306,7 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `codex_apply_patch_move_to_protected_denied`,
   `codex_apply_patch_second_file_protected_denied` and
   `codex_apply_patch_private_key_denied` pin this.
-  **Release candidate `68031db`.** No harness run has measured the new reading:
+  **Release candidate `4daff94`.** No harness run has measured the new reading:
   the hook recorded only Bash calls in the two Codex write stages.
   An earlier revision, `0d933c3`, was measured with three trials in each
   stage: two control writes with `apply_patch` ran, two protected writes were

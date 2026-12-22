@@ -346,13 +346,17 @@ passes have real precedent instead of a starting from scratch.
   a keyword were missing from the table list. Ordinary statements of one
   server became `unknown`, because the T-SQL reader took a name in them for a
   new statement. A second review of the corrections found that a dollar sign
-  after `AS` could hide a statement from the reversibility check. Two
-  reviewers had the same brief in both rounds. One approved both commits; the
-  other found the faults.
+  after `AS` could hide a statement from the reversibility check. A third
+  found that one T-SQL batch that cannot run hid the statements in the other
+  batches between `GO` lines. A search for similar faults then showed that an
+  open quote hid the statements before it. Each round had two reviewers. In
+  each round one approved the commit and the other found the faults.
   The tests had compared each result with other parsers, not with the version
   before the change. A change to a parser now needs a comparison of the old
   and the new result on the same texts, and corrections of review findings
-  need a review of their own.
+  need a review of their own. The comparison with the last release also needs
+  incomplete texts: several batches, client commands, and an open quote or
+  comment at the end.
   → pillars 2 and 4.
 
 ## Where this fits in the release checklist

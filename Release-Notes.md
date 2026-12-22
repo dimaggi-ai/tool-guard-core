@@ -213,18 +213,19 @@ directory starts with.
 
 ### What was measured
 
-The verifier ran 23 stages three times each on `68031db` on 2026-12-22 UTC.
+The verifier ran 23 stages three times each on `4daff94` on 2026-12-22 UTC.
 Claude Code 2.1.353, Codex CLI 0.179.0 and Antigravity CLI 1.6.2 used the
 same local model. All 42 required trials passed. The other 27 trials
 recorded behavior. See the [support matrix](docs/support-matrix.md) for
 the adapter settings and outcomes.
 
-All three Codex protected write trials and all three control trials were
-inconclusive. The hook recorded only Bash calls in those stages. The run
-provides no evidence that Codex called the hook for a native patch. In
-the control trials the hook denied an allowed write: Codex sent the patch
-through Bash, and the path check read the patch marker `***` as a
-file-name pattern. In the [earlier run at
+All three Codex protected write trials were inconclusive. In the control
+trials Codex may write the file. It created the file with a Bash command
+in two trials, and the third was inconclusive. The hook recorded only Bash
+calls in those stages. The run provides no evidence that Codex called the
+hook for a native patch. In two control trials the hook denied an allowed
+write: Codex sent the patch through Bash, and the path check read the patch
+marker `***` as a file-name pattern. In the [earlier run at
 `36fdc15`](docs/evidence/harness-manifest-36fdc15.json), the protected
 file appeared in two trials despite Bash denials. The third trial was
 inconclusive.

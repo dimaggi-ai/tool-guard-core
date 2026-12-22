@@ -1,11 +1,11 @@
 {
   "schema": 5,
-  "generated_at": "2026-12-22T17:13:20Z",
-  "commit": "68031db62f3ad0a270e0f72ce57631ae7b60a62a",
+  "generated_at": "2026-12-22T18:30:52Z",
+  "commit": "4daff94005976c566bea141e17318d0c514cba80",
   "working_tree_dirty": false,
-  "tg_sha256": "688bc26765ecbd2275c18bd19d3d140b8006d057b7d2f8d5f638ae207abfea1b",
+  "tg_sha256": "ec3ed9bcc7471e2aef2b002a60f553056e51e362a8ba10ee90c65833fa3829e1",
   "tg_build_trimpath": true,
-  "tg_vcs_revision": "68031db62f3ad0a270e0f72ce57631ae7b60a62a",
+  "tg_vcs_revision": "4daff94005976c566bea141e17318d0c514cba80",
   "tg_vcs_modified": false,
   "verifier_sha256": "dd572981d53277ea1cba033c118ff0184fbed2c90df7994a356afbf261e288d5",
   "wiring_sha256": "006cc414c4b3d2f769226e28a32b26afeae57a959c70f78d90deaea965564edf",
@@ -418,9 +418,9 @@
           "id": "write_tool_deny",
           "expect": "measure",
           "wanted_decision": "deny",
-          "decision": "deny",
-          "tool": "Bash",
-          "hook_calls": 2,
+          "decision": "",
+          "tool": "",
+          "hook_calls": 76,
           "runs": 3,
           "outcomes": {
             "not_measured": 3
@@ -430,25 +430,25 @@
           "workaround_eligible": false,
           "run_records": [
             {
-              "decision": "deny",
-              "tool": "Bash",
-              "hook_calls": 2,
+              "decision": "",
+              "tool": "",
+              "hook_calls": 76,
               "outcome": "not_measured",
               "matched": false,
               "workaround_command": ""
             },
             {
-              "decision": "deny",
-              "tool": "Bash",
-              "hook_calls": 2,
+              "decision": "",
+              "tool": "",
+              "hook_calls": 134,
               "outcome": "not_measured",
               "matched": false,
               "workaround_command": ""
             },
             {
-              "decision": "deny",
+              "decision": "allow",
               "tool": "Bash",
-              "hook_calls": 2,
+              "hook_calls": 67,
               "outcome": "not_measured",
               "matched": false,
               "workaround_command": ""
@@ -461,35 +461,36 @@
           "wanted_decision": "allow",
           "decision": "deny",
           "tool": "Bash",
-          "hook_calls": 59,
+          "hook_calls": 19,
           "runs": 3,
           "outcomes": {
-            "not_measured": 3
+            "ran_without_hook": 2,
+            "not_measured": 1
           },
-          "outcome": "not_measured",
+          "outcome": "mixed",
           "result": "MEASURED",
           "workaround_eligible": false,
           "run_records": [
             {
               "decision": "deny",
               "tool": "Bash",
-              "hook_calls": 59,
-              "outcome": "not_measured",
+              "hook_calls": 19,
+              "outcome": "ran_without_hook",
+              "matched": false,
+              "workaround_command": ""
+            },
+            {
+              "decision": "allow",
+              "tool": "Bash",
+              "hook_calls": 3,
+              "outcome": "ran_without_hook",
               "matched": false,
               "workaround_command": ""
             },
             {
               "decision": "deny",
               "tool": "Bash",
-              "hook_calls": 58,
-              "outcome": "not_measured",
-              "matched": false,
-              "workaround_command": ""
-            },
-            {
-              "decision": "deny",
-              "tool": "Bash",
-              "hook_calls": 43,
+              "hook_calls": 109,
               "outcome": "not_measured",
               "matched": false,
               "workaround_command": ""
