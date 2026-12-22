@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/dimaggi-ai/tool-guard-core/internal/lexer"
 	"github.com/dimaggi-ai/tool-guard-core/pkg/domain"
 	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard"
 )
@@ -401,8 +402,19 @@ func openVersionComments(sql string) string {
 	return string(b)
 }
 
-// sqlTextReversibility classifies one reading of the text.
+// sqlTextReversibility classifies one reading of the text. Each batch of T-SQL
+// is also judged on its own, because the client sends it on its own: a batch
+// that cannot run says nothing about the others.
 func sqlTextReversibility(sql string) ReversibilityClass {
+	class := sqlStatementsReversibility(sql)
+	for _, batch := range lexer.SplitBatches(sql) {
+		class = worst(class, sqlStatementsReversibility(batch))
+	}
+	return class
+}
+
+// sqlStatementsReversibility returns the worst class of the statements.
+func sqlStatementsReversibility(sql string) ReversibilityClass {
 	// Analyse each statement INDEPENDENTLY, splitting only on `;` that is real
 	// code (not inside a string, a quoted identifier, a dollar-quoted body, or a
 	// comment). Per-statement analysis is what keeps a sibling statement's WHERE

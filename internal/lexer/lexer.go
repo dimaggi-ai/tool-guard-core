@@ -193,6 +193,7 @@ type Token struct {
 	Upper string // uppercase Val for unquoted TokIdent ONLY; empty for quoted/other
 	Line  int    // 0-based line number
 
+	pos     int  // offset of the first byte
 	unicode bool // U&"..." whose Unicode escapes are not decoded yet
 }
 
@@ -258,7 +259,7 @@ func lex(s string, opts Options) ([]Token, error) {
 			if tag, body, ok := scanDollarTag(s, i); ok && beforeRoutineBody(tokens[stmt:]) {
 				n := strings.Index(s[body:], tag)
 				if n >= 0 && !(opts.SplitGO && goLine.MatchString(s[body:body+n])) {
-					tokens = append(tokens, Token{Kind: TokString, Val: s[body : body+n], Line: line})
+					tokens = append(tokens, Token{Kind: TokString, Val: s[body : body+n], Line: line, pos: i})
 					end := body + n + len(tag)
 					line += strings.Count(s[i:end], "\n")
 					i = end
@@ -272,7 +273,7 @@ func lex(s string, opts Options) ([]Token, error) {
 			break
 		}
 		text := s[i:el.end]
-		tok := Token{Line: line}
+		tok := Token{Line: line, pos: i}
 		switch el.kind {
 		case elemSpace, elemComment, elemMarker:
 			line += strings.Count(text, "\n")
@@ -376,24 +377,60 @@ func SplitStatements(tokens []Token, splitGO bool) [][]Token {
 			start = i + 1
 			continue
 		}
-		if splitGO && tokens[i].IsKeyword("GO") {
-			onLine := func(j int) bool { return j >= 0 && j < len(tokens) && tokens[j].Line == tokens[i].Line }
-			next := i + 1
-			if onLine(next) && tokens[next].Kind == TokNumber { // GO 5 runs the batch five times
-				next++
+		if next := i + goTokens(tokens, i); splitGO && next > i {
+			if i > start {
+				out = append(out, tokens[start:i])
 			}
-			if !onLine(i-1) && !onLine(next) {
-				if i > start {
-					out = append(out, tokens[start:i])
-				}
-				start, i = next, next-1
-			}
+			start, i = next, next-1
 		}
 	}
 	if start < len(tokens) {
 		out = append(out, tokens[start:])
 	}
 	return out
+}
+
+// SplitBatches returns the non-empty batches of a T-SQL text with a GO line, or
+// nil when it has none. The client sends each batch on its own, so one that the
+// server rejects does not stop the next one.
+func SplitBatches(s string) []string {
+	tokens := LexOpen(s, MSSQLOptions)
+	var out []string
+	found := false
+	start, from := 0, 0 // the first token and the first byte of the batch
+	for i := 0; i < len(tokens); i++ {
+		n := goTokens(tokens, i)
+		if n == 0 {
+			continue
+		}
+		found = true
+		if i > start {
+			out = append(out, s[from:tokens[i].pos])
+		}
+		i += n - 1
+		start, from = i+1, tokens[i].pos+len(tokens[i].Val)
+	}
+	if found && start < len(tokens) {
+		out = append(out, s[from:])
+	}
+	return out
+}
+
+// goTokens returns the number of tokens in the line at index i that separates
+// two batches of T-SQL, GO or GO 5, or 0 when no such line starts there.
+func goTokens(tokens []Token, i int) int {
+	if !tokens[i].IsKeyword("GO") {
+		return 0
+	}
+	onLine := func(j int) bool { return j >= 0 && j < len(tokens) && tokens[j].Line == tokens[i].Line }
+	n := 1
+	if onLine(i+1) && tokens[i+1].Kind == TokNumber { // GO 5 runs the batch five times
+		n++
+	}
+	if onLine(i-1) || onLine(i+n) {
+		return 0
+	}
+	return n
 }
 
 // betweenStrings reports whether the semicolon at i separates arguments, as in

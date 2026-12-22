@@ -197,6 +197,14 @@ func TestStatementWordsInClausesOfOtherServers(t *testing.T) {
 		{"CREATE TEMP TABLE t (a int) ON COMMIT DROP", "create"},
 		{"CREATE TEMPORARY TABLE t (a int) ON COMMIT DELETE ROWS", "create"},
 		{"CREATE GLOBAL TEMPORARY TABLE t (a int) ON COMMIT PRESERVE ROWS", "create"},
+		{"SELECT a DIV IF(b = 0, 1, b), a MOD IF(b, 1, 2), a XOR IF(b, 1, 2), !IF(a, 1, 0) FROM t", "select"},
+		{"SELECT a REGEXP IF(f(b, 1), 'x', 'y'), BINARY IF((SELECT a FROM b, c) > 0, 1, 2) FROM t", "select"},
+		{"CREATE OR REPLACE TRIGGER g BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION f()", "create"},
+		{"CREATE CONSTRAINT TRIGGER g AFTER INSERT ON t FOR EACH ROW EXECUTE FUNCTION f()", "create"},
+		{"CREATE OR REPLACE CONSTRAINT TRIGGER g AFTER INSERT ON t FOR EACH ROW EXECUTE FUNCTION f()", "create"},
+		{"CREATE EVENT TRIGGER g ON ddl_command_start EXECUTE FUNCTION f()", "create"},
+		{"CREATE OR REPLACE FUNCTION f() RETURNS int LANGUAGE sql RETURN 1", "create"},
+		{"CREATE DEFINER = u@h FUNCTION f() RETURNS int DETERMINISTIC RETURN 1", "create"},
 
 		// A statement after such a clause is still seen.
 		{"CREATE TABLE IF NOT EXISTS t (a int) DROP TABLE users", "create drop"},
@@ -210,6 +218,10 @@ func TestStatementWordsInClausesOfOtherServers(t *testing.T) {
 		{"UPDATE backup SET a = 1 DROP TABLE users", "update drop"},
 
 		// The same words as statements of T-SQL.
+		{"SELECT 1 IF (SELECT COUNT(*) FROM a, b) > 0 SELECT 2", "select other select"},
+		{"SELECT 1 IF (1 IN (1, 2)) SELECT 2", "select other select"},
+		{"SELECT 1 IF (1 = 1) SELECT f(1, 2), 3", "select other select"},
+		{"CREATE EVENT SESSION s ON SERVER EXEC p", "create execute"},
 		{"SELECT * OPEN c", "select other"},
 		{"SELECT a, * OPEN c", "select other"},
 		{"SELECT t.* OPEN c", "select other"},

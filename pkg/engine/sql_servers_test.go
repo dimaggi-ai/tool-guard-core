@@ -150,8 +150,47 @@ func TestSQLReversibilityFindsStatementsWithoutSemicolon(t *testing.T) {
 	}
 }
 
-// Text written for one server must not count as a write because another server,
-// which cannot run it, finds a destructive word in it.
+// The client sends the batches between GO lines one after another. One that
+// cannot run, or that holds a command for the client, must not hide the others.
+func TestSQLReversibilityOfBatches(t *testing.T) {
+	for sql, want := range map[string]ReversibilityClass{
+		"SELECT COUNT(*) FROM users\nEXEC purge_users @days = 30\nGO\n:r next.sql": Unknown,
+		"SELECT @@SERVERNAME\nGO\n:connect prod\nEXEC purge_users\nGO":             Unknown,
+		"SELECT 1\nBACKUP LOG d TO DISK = 'NUL'\nGO\n:exit":                        Unknown,
+		"SELECT 1 SHUTDOWN\nGO\n1":                                                 Unknown,
+		"SELECT 1\nEXEC p\nGO\n(SELECT 1":                                          Unknown,
+		"SELECT 1 KILL 5\nGO 2\n)":                                                 Unknown,
+		"SELECT 1\nEXEC p\nGO\nSELECT 'it\\'s'":                                    Unknown,
+		"SELECT 1\nEXEC p\r\nGO -- next\r\nSELECT 1":                               Unknown,
+		"SELECT 1\nGO\nSELECT 2\nGO":                                               Reversible,
+		"GO\n-- a note\nGO\nSELECT 2\nGO\n/* the end */":                           Reversible,
+		"SELECT '\nGO\nEXEC p\nGO\n'":                                              Reversible,
+	} {
+		if got := sqlReversibility(sql); got != want {
+			t.Errorf("sqlReversibility(%q) = %q, want %q", sql, got, want)
+		}
+	}
+
+	batches := []string{
+		"SELECT 1", "SELECT 1\nEXEC p", "SELECT 1 SHUTDOWN", "INSERT INTO t VALUES (1)", "UPDATE t SET a = 1 WHERE id = 1",
+		"DELETE FROM t", "SELECT 1\nOPEN c", ":r next.sql", ":connect prod\nEXEC p", "1", "(SELECT 1", ")", "SELECT 1 )", "= 1",
+		"SELECT a FROM t; EXEC p", "SELECT `a`", "SELECT $$a$$",
+	}
+	eachParserSet(t, func(t *testing.T) {
+		for _, a := range batches {
+			for _, b := range batches {
+				for _, c := range batches {
+					sql := a + "\nGO\n" + b + "\ngo 2\n" + c
+					want := worst(worst(sqlReversibility(a), sqlReversibility(b)), sqlReversibility(c))
+					if got := sqlReversibility(sql); reversibilityRank(got) < reversibilityRank(want) {
+						t.Errorf("sqlReversibility(%q) = %q, but one of its batches is %q", sql, got, want)
+					}
+				}
+			}
+		}
+	})
+}
+
 func TestSQLReversibilityOfNestedWrites(t *testing.T) {
 	eachParserSet(t, func(t *testing.T) {
 		for sql, want := range map[string]ReversibilityClass{
@@ -170,6 +209,8 @@ func TestSQLReversibilityOfNestedWrites(t *testing.T) {
 	})
 }
 
+// Text written for one server must not count as a write because another server,
+// which cannot run it, finds a destructive word in it.
 func TestSQLReversibilityOfTextForOneServer(t *testing.T) {
 	eachParserSet(t, testSQLReversibilityOfTextForOneServer)
 }
@@ -230,6 +271,14 @@ func testSQLReversibilityOfTextForOneServer(t *testing.T) {
 		{"PostgreSQL function that returns a table", "CREATE FUNCTION f() RETURNS TABLE (a int, b numeric(1, 2)) AS $$ BEGIN DELETE FROM t; END $$", Recoverable},
 		{"PostgreSQL function that returns a time", "CREATE FUNCTION f() RETURNS timestamp(3) with time zone AS $$ BEGIN DELETE FROM t; END $$", Recoverable},
 		{"PostgreSQL function that returns the type of a column", "CREATE FUNCTION f() RETURNS t.a%TYPE AS $$ BEGIN DELETE FROM t; END $$", Recoverable},
+		{"PostgreSQL function with settings", "CREATE FUNCTION f() RETURNS int SET TIME ZONE 'UTC' SET a = -1, 2 SET ROLE b RESET c COST +1 AS $$ BEGIN DELETE FROM t; END $$", Recoverable},
+		{"PostgreSQL function with a support function", "CREATE FUNCTION f(a jsonb) RETURNS int SUPPORT s.g TRANSFORM FOR TYPE hstore, FOR TYPE s.t AS $$ BEGIN DELETE FROM t; END $$", Recoverable},
+		{"PostgreSQL function that returns an array", "CREATE FUNCTION f() RETURNS int ARRAY[4] AS $$ BEGIN DELETE FROM t; END $$", Recoverable},
+		{"PostgreSQL function that returns an interval", "CREATE FUNCTION f() RETURNS interval day to second(3) AS $$ BEGIN DELETE FROM t; END $$", Recoverable},
+		{"PostgreSQL function that returns a national string", "CREATE FUNCTION f() RETURNS national character varying(5) AS $$ BEGIN DELETE FROM t; END $$", Recoverable},
+		{"MySQL function in JavaScript", "CREATE FUNCTION f(a INT) RETURNS INT DETERMINISTIC NO SQL SQL SECURITY INVOKER COMMENT 'x' LANGUAGE JAVASCRIPT AS $$ x = 1; delete from t; $$", Recoverable},
+		{"PostgreSQL trigger", "CREATE OR REPLACE TRIGGER g BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION f()", Recoverable},
+		{"the function if after DIV", "SELECT a DIV IF(b = 0, 1, b) FROM t", Reversible},
 		{"PostgreSQL procedure", "CREATE OR REPLACE PROCEDURE p(a int) LANGUAGE plpgsql AS $$ BEGIN DELETE FROM t; COMMIT; END $$", Recoverable},
 		{"PostgreSQL block", "DO $$ BEGIN DROP TABLE x; END $$", Unknown},
 		{"PostgreSQL block with a language", "DO LANGUAGE plpgsql $$ BEGIN DROP TABLE x; END $$", Unknown},

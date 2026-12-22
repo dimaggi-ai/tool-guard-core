@@ -2,6 +2,7 @@ package lexer
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -140,6 +141,30 @@ func TestKeywordPastWith_PG14SearchCycleAndNested(t *testing.T) {
 		kw, ok := KeywordPastWith(stmts[0])
 		if ok != tc.wantOK || kw != tc.wantKW {
 			t.Errorf("%q: got (%q, %v), want (%q, %v)", tc.sql, kw, ok, tc.wantKW, tc.wantOK)
+		}
+	}
+}
+
+func TestSplitBatches(t *testing.T) {
+	for _, tc := range []struct {
+		sql  string
+		want []string
+	}{
+		{"", nil},
+		{"SELECT 1; SELECT go", nil},
+		{"SELECT 1 GO", nil},
+		{"GO", nil},
+		{"SELECT 1\nGO\nSELECT 2", []string{"SELECT 1\n", "\nSELECT 2"}},
+		{"a\ngo 5\nb\nGo", []string{"a\n", "\nb\n"}},
+		{"GO\n:r x\nGO\n-- c\nGO\n", []string{"\n:r x\n"}},
+		{"a /* 1\n2 */ GO /* 3\n4 */ b", []string{"a /* 1\n2 */ ", " /* 3\n4 */ b"}},
+		{"a -- GO\n/*\nGO\n*/ b\nGO;\n'\nGO\n' [\nGO\n]", nil},
+		{"a\nGO\nit's\nGO\nb", []string{"a\n", "\nit's\nGO\nb"}},
+		{"a\nGO\n'b", []string{"a\n", "\n'b"}},
+		{"\u00a0GO\u00a02\nb", []string{"\nb"}},
+	} {
+		if got := SplitBatches(tc.sql); !slices.Equal(got, tc.want) {
+			t.Errorf("SplitBatches(%q) = %q, want %q", tc.sql, got, tc.want)
 		}
 	}
 }

@@ -130,22 +130,31 @@ func (st *statement) skipNames(i int) int {
 }
 
 // module returns the kind of object that the statement defines with a body of
-// its own: PROCEDURE, FUNCTION, TRIGGER or VIEW.
+// its own: PROCEDURE, FUNCTION, TRIGGER or VIEW. Other servers also have CREATE
+// OR REPLACE, CREATE CONSTRAINT TRIGGER, CREATE EVENT TRIGGER and CREATE
+// DEFINER = user@host FUNCTION.
 func (st *statement) module() string {
 	i := st.main
-	switch {
-	case st.word(i) == "CREATE" && st.word(i+1) == "OR" && st.word(i+2) == "ALTER":
-		i += 3
-	case st.word(i) == "CREATE", st.word(i) == "ALTER":
-		i++
-	default:
+	if w := st.word(i); w != "CREATE" && w != "ALTER" {
 		return ""
 	}
-	switch w := st.word(i); w {
-	case "PROC":
-		return "PROCEDURE"
-	case "PROCEDURE", "FUNCTION", "TRIGGER", "VIEW":
-		return w
+	i++
+	if w := st.word(i + 1); st.word(i) == "OR" && (w == "ALTER" || w == "REPLACE") {
+		i += 2
+	}
+	if w := st.word(i); st.word(i+1) == "TRIGGER" && (w == "CONSTRAINT" || w == "EVENT") {
+		i++
+	}
+	for definer := st.word(i) == "DEFINER"; i < len(st.tokens); i++ {
+		switch w := st.word(i); w {
+		case "PROC":
+			return "PROCEDURE"
+		case "PROCEDURE", "FUNCTION", "TRIGGER", "VIEW":
+			return w
+		}
+		if !definer {
+			break
+		}
 	}
 	return ""
 }
@@ -227,7 +236,7 @@ func (st *statement) startsStatement(i int) bool {
 	case "USE":
 		return next != "INDEX" && next != "KEY" // FROM t USE INDEX (i)
 	case "IF":
-		return !st.isExistsClause(i)
+		return !st.isExistsClause(i) && !st.isIfFunction(i)
 	case "ALTER":
 		return main != "ALTER" || !st.isAlterClause(i)
 	case "DROP":
@@ -430,6 +439,32 @@ func (st *statement) isExistsClause(i int) bool {
 		i++
 	}
 	return st.word(i) == "EXISTS" && !st.openParen(i+1)
+}
+
+// isIfFunction reports whether the IF at index i is the function of MySQL, as in
+// a DIV IF(b, 1, 2). A condition in T-SQL has a comma only inside further
+// parentheses or in a subquery: IF (SELECT COUNT(*) FROM a, b) > 0.
+func (st *statement) isIfFunction(i int) bool {
+	if !st.openParen(i+1) || st.word(i+2) == "SELECT" {
+		return false
+	}
+	depth := 0
+	for i++; i < len(st.tokens); i++ {
+		switch st.tokens[i].Kind {
+		case lexer.TokLParen:
+			depth++
+		case lexer.TokRParen:
+			depth--
+		case lexer.TokComma:
+			if depth == 1 {
+				return true
+			}
+		}
+		if depth == 0 {
+			return false
+		}
+	}
+	return false
 }
 
 // hasSetClause reports whether the statement can have a SET of its own.
