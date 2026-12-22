@@ -2211,8 +2211,8 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `codex_apply_patch_move_to_protected_denied`,
   `codex_apply_patch_second_file_protected_denied` and
   `codex_apply_patch_private_key_denied` pin this.
-  The run at `91d2c9f` did not measure this behavior. The hook recorded
-  only Bash calls in the Codex write stages.
+  **Release candidate `91d2c9f`.** No harness run has measured the new reading:
+  the hook recorded only Bash calls in the two Codex write stages.
   The support matrix at `e9bb685` records the earlier
   run on `0d933c3`. Of three trials each, `apply_patch` allowed two control
   writes and blocked two protected writes.
