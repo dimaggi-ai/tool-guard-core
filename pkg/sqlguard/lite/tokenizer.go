@@ -4,7 +4,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard/internal/lexer"
+	"github.com/dimaggi-ai/tool-guard-core/internal/lexer"
 )
 
 // DialectQuirks tells the tokenizer how to recognise dialect-specific

@@ -1,7 +1,7 @@
 // Package mssql provides a token-preserving Classifier for Microsoft
 // SQL Server / Azure SQL T-SQL strings.
 //
-// It lexes T-SQL using pkg/sqlguard/internal/lexer (handling -- and
+// It lexes T-SQL using internal/lexer (handling -- and
 // nested /* */ comments, '...' strings with ” escapes, [...] identifiers
 // with ]] escapes, and ANSI "..." identifiers with "" escapes), splits
 // statements on semicolons, on standalone GO batch separators and where one
@@ -15,8 +15,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/dimaggi-ai/tool-guard-core/internal/lexer"
 	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard"
-	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard/internal/lexer"
 )
 
 const Dialect = "mssql"

@@ -133,49 +133,57 @@ func (v MySQLServer) versionComment(s string) versionComment {
 
 // Read returns s as the server reads it, with the same length and the same
 // lines: spaces replace line comments, version comments the server skips, and
-// the opener and the closer of those it executes. Ordinary block comments,
-// strings and identifiers stay as they are. opts selects the string rules
+// the opener and the closer of those it executes. After two minus signs the
+// first space is a plus sign. The server reads `1 --/*!50000 2*/` as 1 - (-2),
+// and with a space the rest of the line would be a comment. Ordinary block
+// comments, strings and identifiers stay as they are. opts selects the string rules
 // (MySQLOptions or MySQLANSIOptions). Any unclosed construct is an
-// UnclosedError.
+// UnclosedError, and the result keeps the text from there on.
 func (v MySQLServer) Read(s string, opts Options) (string, error) {
 	out := []byte(s)
 	sc := scanner{s: s, opts: &opts}
+	blank := func(from, to int) {
+		blankBytes(out[from:to])
+		if from < to && strings.HasSuffix(string(out[max(from-2, 0):from]), "--") {
+			out[from] = '+'
+		}
+	}
 	executing := false
 	for i := 0; i < len(s); {
 		switch {
 		case strings.HasPrefix(s[i:], "/*"):
 			comment := v.versionComment(s[i:])
 			if comment.execute {
-				blankBytes(out[i : i+comment.marker])
+				blank(i, i+comment.marker)
 				executing = true
 				i += comment.marker
 				continue
 			}
 			end, ok := mysqlCommentEnd(s, i, comment.special)
 			if !ok {
-				return "", UnclosedError("block comment")
+				return string(out), errUnclosedComment
 			}
 			if comment.special || strings.HasPrefix(s[i:], "/*M!") {
-				blankBytes(out[i:end])
+				blank(i, end)
 			}
 			i = end
 		case executing && strings.HasPrefix(s[i:], "*/"):
-			blankBytes(out[i : i+2])
+			blank(i, i+2)
 			executing = false
 			i += 2
 		default:
 			el, err := sc.next(i)
 			if err != nil {
-				return "", err
+				return string(out), err
 			}
 			if el.kind == elemComment {
-				blankBytes(out[i:el.end])
+				blank(i, el.end)
 			}
 			i = el.end
 		}
 	}
 	if executing {
-		return "", UnclosedError("executable comment")
+		return string(out), errUnclosedExecComment
 	}
 	return string(out), nil
 }

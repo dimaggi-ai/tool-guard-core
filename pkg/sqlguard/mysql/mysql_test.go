@@ -295,6 +295,10 @@ func TestVersionCommentReadings(t *testing.T) {
 		{"SELECT 1 /*!99999 ; DELETE FROM users */", []sqlguard.Kind{"SELECT", "DELETE"}, []string{"users"}, false},
 		{"SELECT 1 /*M!100500 ; DELETE FROM users */", []sqlguard.Kind{"SELECT", "DELETE"}, []string{"users"}, false},
 		{"SELECT 1 --\x01 '\n; DELETE FROM users -- '", []sqlguard.Kind{"SELECT", "DELETE"}, []string{"users"}, false},
+		{"SELECT 1 /*!50000 --*/1; DELETE FROM users", []sqlguard.Kind{"SELECT", "DELETE"}, []string{"users"}, false},
+		{"SELECT 1 --/*!50000 1*/; DELETE FROM users", []sqlguard.Kind{"SELECT", "DELETE"}, []string{"users"}, false},
+		{"SELECT 1 --/*!99999 */1; DELETE FROM users", []sqlguard.Kind{"SELECT", "DELETE"}, []string{"users"}, false},
+		{"SELECT 1 /*!50000 --*/ 1 INTO OUTFILE '/tmp/x'", []sqlguard.Kind{"SELECT"}, nil, false},
 		{"SELECT /*!40001 SQL_NO_CACHE */ * FROM users", []sqlguard.Kind{"SELECT"}, []string{"users"}, true},
 		{"/*!80000 SELECT a FROM t */", []sqlguard.Kind{"SELECT"}, []string{"t"}, true},
 	}
@@ -361,6 +365,9 @@ func TestCTEScopes(t *testing.T) {
 		{"INSERT INTO users WITH users AS (SELECT 1 AS i) SELECT * FROM users", "users"},
 		{"(WITH users AS (SELECT 1 AS i) SELECT * FROM users) UNION SELECT * FROM users", "users"},
 		{"WITH users AS (SELECT 1 AS i) (SELECT * FROM users) UNION SELECT * FROM users", ""},
+		{"WITH Users AS (SELECT 1 AS i) SELECT * FROM Users", ""},
+		{"WITH Users AS (SELECT 1 AS i) SELECT * FROM users", "users"},
+		{"WITH users AS (SELECT 1 AS i) SELECT * FROM `USERS`", "users"},
 	} {
 		cl, err := sqlguard.Classify("mysql", tc.sql)
 		if err != nil {

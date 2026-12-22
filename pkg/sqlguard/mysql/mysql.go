@@ -14,8 +14,8 @@ import (
 	"github.com/pingcap/tidb/pkg/parser/ast"
 	_ "github.com/pingcap/tidb/pkg/parser/test_driver" // value driver required by tidb parser
 
+	"github.com/dimaggi-ai/tool-guard-core/internal/lexer"
 	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard"
-	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard/internal/lexer"
 	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard/internal/mysqlread"
 )
 
@@ -208,7 +208,7 @@ type astVisitor struct {
 	usesProgram bool
 
 	withs  []withScope
-	ctes   map[string]int // number of visible CTEs with a name
+	ctes   map[string]int // number of visible CTEs with a name, as written
 	target *ast.TableName // the table of DELETE FROM t, never a CTE
 }
 
@@ -237,7 +237,7 @@ func withClause(n ast.Node) *ast.WithClause {
 }
 
 func (v *astVisitor) showCTE(node *ast.CommonTableExpression) {
-	with, name := &v.withs[len(v.withs)-1], ciStrLower(node.Name)
+	with, name := &v.withs[len(v.withs)-1], node.Name.O
 	with.names = append(with.names, name)
 	v.ctes[name]++
 }
@@ -274,7 +274,7 @@ func (v *astVisitor) Enter(n ast.Node) (ast.Node, bool) {
 		case node.IsAlias || tbl == "":
 		case schema != "":
 			v.tables[schema+"."+tbl] = struct{}{}
-		case v.ctes[tbl] == 0 || node == v.target:
+		case v.ctes[node.Name.O] == 0 || node == v.target:
 			v.tables[tbl] = struct{}{}
 		}
 	case *ast.SelectIntoOption:

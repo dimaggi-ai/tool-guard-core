@@ -1,5 +1,6 @@
 // Package lexer implements a dialect-aware, token-preserving SQL lexer
-// and structural analyzer shared by pkg/sqlguard/lite and pkg/sqlguard/mssql.
+// and structural analyzer shared by the classifiers under pkg/sqlguard and by
+// pkg/engine.
 //
 // Design invariant: quoted identifiers ("ident", `ident`, [ident]) are
 // NEVER erased to spaces. They are unquoted and emitted as identifier
@@ -19,6 +20,10 @@ import (
 type Options struct {
 	// DollarQuotes enables PostgreSQL $tag$...$tag$ string literals.
 	DollarQuotes bool
+	// RoutineBodies reads $tag$...$tag$ as a string only where a routine body
+	// can stand: after AS in a CREATE statement and in a DO statement. It is
+	// for a text whose server is not known, and only pkg/engine sets it.
+	RoutineBodies bool
 	// EscapeStrings enables PostgreSQL E'...' / e'...' escape strings
 	// where \' and \\ are backslash escapes (in addition to '').
 	EscapeStrings bool
@@ -158,6 +163,11 @@ func (e UnclosedError) Error() string {
 	return "unclosed " + string(e) + " before EOF"
 }
 
+const (
+	errUnclosedComment     = UnclosedError("block comment")
+	errUnclosedExecComment = UnclosedError("executable comment")
+)
+
 // TokenKind classifies a lexed SQL token.
 type TokenKind uint8
 
@@ -173,6 +183,7 @@ const (
 	TokSemicolon                     // ;
 	TokDot                           // .
 	TokOther                         // other operator or symbol
+	TokUnclosed                      // a quote without its end, from LexOpen only
 )
 
 // Token represents a single lexed SQL token.
@@ -211,14 +222,49 @@ func (t Token) IdentLower() string {
 // identifiers are unquoted into TokQuotedIdent / TokDoubleQuoted.
 // Any unclosed comment, string, or quoted identifier returns an UnclosedError.
 func Lex(s string, opts Options) ([]Token, error) {
+	tokens, err := lex(s, opts)
+	if err != nil {
+		return nil, err
+	}
+	return tokens, nil
+}
+
+// LexOpen is Lex for a caller that has to judge the statements before an
+// unclosed construct, since a server can run them. An unclosed string or
+// identifier becomes a TokUnclosed at the end, and an unclosed comment is a
+// comment up to the end.
+func LexOpen(s string, opts Options) []Token {
+	tokens, err := lex(s, opts)
+	if err != nil && err != errUnclosedComment && err != errUnclosedExecComment {
+		tokens = append(tokens, Token{Kind: TokUnclosed})
+	}
+	return tokens
+}
+
+// lex returns the tokens before an unclosed construct along with the error.
+func lex(s string, opts Options) ([]Token, error) {
 	tokens := make([]Token, 0, min(len(s)/4+8, 1024))
 	unicodeNames := false
 	line := 0
+	stmt := 0 // index of the first token of the statement
 	sc := scanner{s: s, opts: &opts}
+	var unclosed error
 	for i := 0; i < len(s); {
+		if opts.RoutineBodies && s[i] == '$' && beforeRoutineBody(tokens[stmt:]) {
+			if tag, body, ok := scanDollarTag(s, i); ok {
+				if n := strings.Index(s[body:], tag); n >= 0 {
+					tokens = append(tokens, Token{Kind: TokString, Val: s[body : body+n], Line: line})
+					end := body + n + len(tag)
+					line += strings.Count(s[i:end], "\n")
+					i = end
+					continue
+				}
+			}
+		}
 		el, err := sc.next(i)
 		if err != nil {
-			return nil, err
+			unclosed = err
+			break
 		}
 		text := s[i:el.end]
 		tok := Token{Line: line}
@@ -251,16 +297,34 @@ func Lex(s string, opts Options) ([]Token, error) {
 			tok.Kind, tok.Val = symbolKind(text), text
 		}
 		tokens = append(tokens, tok)
+		if tok.Kind == TokSemicolon {
+			stmt = len(tokens)
+		}
 		line += strings.Count(text, "\n")
 		i = el.end
 	}
-	if sc.execDepth > 0 {
-		return nil, UnclosedError("executable comment")
+	if unclosed == nil && sc.execDepth > 0 {
+		unclosed = errUnclosedExecComment
 	}
 	if unicodeNames {
 		tokens = decodeUnicodeNames(tokens)
 	}
-	return tokens, nil
+	return tokens, unclosed
+}
+
+// beforeRoutineBody reports whether a routine body can follow the tokens of a
+// statement: CREATE FUNCTION f() ... AS, or DO, or DO LANGUAGE plpgsql.
+func beforeRoutineBody(stmt []Token) bool {
+	n := len(stmt)
+	switch {
+	case n == 0:
+		return false
+	case stmt[0].IsKeyword("CREATE"):
+		return stmt[n-1].IsKeyword("AS")
+	case stmt[0].IsKeyword("DO"):
+		return n == 1 || n == 3 && stmt[1].IsKeyword("LANGUAGE")
+	}
+	return false
 }
 
 func symbolKind(text string) TokenKind {
@@ -301,7 +365,7 @@ func StripCommentsAndStrings(s string, opts Options) (string, error) {
 		i = el.end
 	}
 	if sc.execDepth > 0 {
-		return string(out), UnclosedError("executable comment")
+		return string(out), errUnclosedExecComment
 	}
 	return string(out), nil
 }
@@ -617,22 +681,22 @@ func ContainsKeyword(tokens []Token, kw string) bool {
 	return false
 }
 
-// HasTopLevelKeyword reports whether tokens contain an unquoted keyword matching
-// kw (uppercase) at parenthesis depth 0.
-func HasTopLevelKeyword(tokens []Token, kw string) bool {
-	depth := 0
+// HasSelectInto reports whether a SELECT in tokens has an INTO, at any
+// parenthesis depth: SELECT ... INTO t. The INTO of an INSERT or a MERGE comes
+// before any SELECT between the same parentheses.
+func HasSelectInto(tokens []Token) bool {
+	selects := []bool{false} // for each open parenthesis: a SELECT was seen
 	for _, t := range tokens {
-		switch t.Kind {
-		case TokLParen:
-			depth++
-		case TokRParen:
-			if depth > 0 {
-				depth--
-			}
-		default:
-			if depth == 0 && t.IsKeyword(kw) {
-				return true
-			}
+		last := len(selects) - 1
+		switch {
+		case t.Kind == TokLParen:
+			selects = append(selects, false)
+		case t.Kind == TokRParen && last > 0:
+			selects = selects[:last]
+		case t.IsKeyword("SELECT"):
+			selects[last] = true
+		case t.IsKeyword("INTO") && selects[last]:
+			return true
 		}
 	}
 	return false

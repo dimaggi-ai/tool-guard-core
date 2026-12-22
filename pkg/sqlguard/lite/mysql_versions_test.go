@@ -81,6 +81,31 @@ func TestMySQLVersionCommentReadings(t *testing.T) {
 			kinds: []sqlguard.Kind{"SELECT", "DELETE"}, tables: []string{"users"},
 		},
 		{
+			name:  "two dashes before a closer",
+			sql:   "SELECT 1 /*!50000 --*/1; DELETE FROM users",
+			kinds: []sqlguard.Kind{"SELECT", "DELETE"}, tables: []string{"users"},
+		},
+		{
+			name:  "two dashes before an opener",
+			sql:   "SELECT 1 --/*!50000 1*/; DELETE FROM users",
+			kinds: []sqlguard.Kind{"SELECT", "DELETE"}, tables: []string{"users"},
+		},
+		{
+			name:  "two dashes before a skipped comment",
+			sql:   "SELECT 1 --/*!99999 x*/1; DELETE FROM users",
+			kinds: []sqlguard.Kind{"SELECT", "DELETE"}, tables: []string{"users"},
+		},
+		{
+			name:  "two dashes and a version comment before INTO OUTFILE",
+			sql:   "SELECT 1 /*!50000 --*/ 1 INTO OUTFILE '/tmp/x'",
+			kinds: []sqlguard.Kind{"SELECT"},
+		},
+		{
+			name:  "two dashes and a version comment before a table",
+			sql:   "SELECT id FROM users WHERE 1=1--/*!50000 1*/ UNION SELECT user FROM mysql.user",
+			kinds: []sqlguard.Kind{"SELECT"}, tables: []string{"users", "mysql.user"}, readOnly: true,
+		},
+		{
 			name:  "ANSI_QUOTES hides a table",
 			sql:   `SELECT "a\" FROM mysql.user -- "`,
 			kinds: []sqlguard.Kind{"SELECT"}, tables: []string{"mysql.user"}, readOnly: true,

@@ -166,7 +166,7 @@ func topLevelKind(stmt sql.Statement) sqlguard.Kind {
 type astWalker struct {
 	funcs  map[string]struct{}
 	tables map[string]struct{}
-	ctes   map[string]int          // number of visible CTEs with a name
+	ctes   map[string]int          // number of visible CTEs with a name, see foldName
 	target *sql.QualifiedTableName // the table of UPDATE or DELETE, never a CTE
 }
 
@@ -179,6 +179,25 @@ func (w *astWalker) addTable(schema, name *sql.Ident) {
 		tbl = strings.ToLower(schema.Name) + "." + tbl
 	}
 	w.tables[tbl] = struct{}{}
+}
+
+// addRead adds a table that the statement reads, but not a visible CTE.
+func (w *astWalker) addRead(schema, name *sql.Ident) {
+	if schema == nil && name != nil && w.ctes[foldName(name.Name)] > 0 {
+		return
+	}
+	w.addTable(schema, name)
+}
+
+// foldName returns the form of a name that SQLite compares. It ignores the case
+// of ASCII letters only.
+func foldName(name string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, name)
 }
 
 // withClause returns the WITH clause of a statement.
@@ -206,7 +225,7 @@ func (w *astWalker) showCTEs(node sql.Node, change int) {
 	}
 	for _, cte := range with.CTEs {
 		if cte != nil && cte.TableName != nil {
-			w.ctes[strings.ToLower(cte.TableName.Name)] += change
+			w.ctes[foldName(cte.TableName.Name)] += change
 		}
 	}
 }
@@ -230,14 +249,34 @@ func (w *astWalker) Visit(node sql.Node) (sql.Visitor, sql.Node, error) {
 				return nil, nil, err
 			}
 		}
+	case sql.SelectExpr:
+		// Walk does not enter a subquery in an expression, and not the operand
+		// of ISNULL and NOTNULL below.
+		if _, err := sql.Walk(w, n.SelectStatement); err != nil {
+			return nil, nil, err
+		}
+	case *sql.Null:
+		if _, err := sql.Walk(w, n.X); err != nil {
+			return nil, nil, err
+		}
+	case *sql.BinaryExpr:
+		if n.Op == sql.IN || n.Op == sql.NOTIN {
+			switch table := n.Y.(type) { // a IN t, a IN main.t
+			case *sql.Ident:
+				w.addRead(nil, table)
+			case *sql.QualifiedRef:
+				w.addRead(table.Table, table.Column)
+			}
+		}
 	case *sql.UpdateStatement:
 		w.target = n.Table
 	case *sql.DeleteStatement:
 		w.target = n.Table
 	case *sql.QualifiedTableName:
-		isCTE := n.Schema == nil && n.Name != nil && w.ctes[strings.ToLower(n.Name.Name)] > 0
-		if !isCTE || n == w.target {
+		if n == w.target {
 			w.addTable(n.Schema, n.Name)
+		} else {
+			w.addRead(n.Schema, n.Name)
 		}
 	case *sql.InsertStatement:
 		w.addTable(n.Schema, n.Table)

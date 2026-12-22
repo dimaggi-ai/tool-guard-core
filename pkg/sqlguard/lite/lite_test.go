@@ -483,6 +483,29 @@ func TestLite_EscapeStringAndQuoteBypasses(t *testing.T) {
 	})
 }
 
+// SELECT ... INTO creates a table wherever the SELECT stands.
+func TestLite_SelectIntoCreatesATable(t *testing.T) {
+	for sql, want := range map[string]sqlguard.Kind{
+		"SELECT * INTO t FROM a":                                           "CREATE",
+		"WITH a AS (SELECT 1) (SELECT 1 AS x INTO t)":                      "CREATE",
+		"WITH a AS (SELECT 1) ((SELECT 1 AS x INTO t) UNION SELECT 2)":     "CREATE",
+		"WITH a AS (SELECT 1) (SELECT insert INTO t FROM b)":               "CREATE",
+		"WITH a AS (SELECT 1) (SELECT (1) insert INTO t)":                  "CREATE",
+		"WITH a AS (SELECT 1) (SELECT x.as INTO t FROM b AS x)":            "CREATE",
+		"WITH a AS (INSERT INTO t SELECT 1 RETURNING *) SELECT 1":          "SELECT",
+		"WITH a AS (WITH b AS (SELECT 1) INSERT INTO t SELECT 1) SELECT 1": "SELECT",
+	} {
+		cl, err := sqlguard.Classify("postgres", sql)
+		if err != nil {
+			t.Errorf("%q: %v", sql, err)
+			continue
+		}
+		if len(cl.TopLevelKinds) != 1 || cl.TopLevelKinds[0] != want || cl.ReadOnly {
+			t.Errorf("%q: got %+v, want one %s statement that is not read-only", sql, cl, want)
+		}
+	}
+}
+
 func TestLite_WithCTEResolutionAllDialects(t *testing.T) {
 	// Multi-CTE and single-CTE followed by DML across postgres, mysql, sqlite.
 	for _, dialect := range []string{"postgres", "mysql", "sqlite"} {

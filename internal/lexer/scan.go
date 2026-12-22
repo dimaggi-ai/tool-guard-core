@@ -99,7 +99,7 @@ func (sc *scanner) next(i int) (element, error) {
 		}
 		end, ok := blockCommentEnd(s, i, opts.NestedBlockComments)
 		if !ok {
-			return element{}, UnclosedError("block comment")
+			return element{}, errUnclosedComment
 		}
 		return element{kind: elemComment, end: end}, nil
 
@@ -528,6 +528,16 @@ func upperASCII(s string) string {
 		return string(b)
 	}
 	return s
+}
+
+// lowerASCII is the form of a name on a server that ignores its case.
+func lowerASCII(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, s)
 }
 
 func isSpace(b byte) bool {

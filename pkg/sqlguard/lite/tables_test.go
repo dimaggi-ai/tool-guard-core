@@ -118,6 +118,79 @@ func TestTables_CTEScopes(t *testing.T) {
 	})
 }
 
+// Words that mean something before FROM or JOIN can also be names.
+func TestTables_NamesBeforeFrom(t *testing.T) {
+	for _, dialect := range []string{"postgres", "mysql", "sqlite", "mssql"} {
+		checkTables(t, dialect, []tableCase{
+			{"SELECT pw AS system_time FROM secrets", "secrets"},
+			{"SELECT system_time FROM secrets", "secrets"},
+			{"SELECT a, b system_time FROM mysql.user", "mysql.user"},
+			{"SELECT * FROM a WHERE i IN (SELECT i AS system_time FROM secrets)", "a secrets"},
+			{"SELECT x.system_time FROM secrets x", "secrets"},
+		})
+	}
+	checkTables(t, "postgres", []tableCase{
+		{`SELECT x.is distinct FROM secrets AS x("is")`, "secrets"},
+		{`SELECT x.for values FROM secrets AS x("for")`, "secrets"},
+		{`SELECT x.for system_time FROM secrets AS x("for")`, "secrets"},
+		{"SELECT i AS distinct FROM secrets", "secrets"},
+		{"INSERT INTO a SELECT x.for values FROM secrets x", "a secrets"},
+		{"SELECT * FROM a WHERE i IS NOT DISTINCT FROM b.i", "a"},
+		{"ALTER TABLE a ATTACH PARTITION b FOR VALUES FROM (c) TO (d)", "a b"},
+	})
+	checkTables(t, "sqlite", []tableCase{
+		{"SELECT * FROM a AS for JOIN secrets", "a secrets"},
+		{"SELECT for system_time FROM secrets", "secrets"},
+		{"SELECT * FROM a AS for ORDER BY i, j", "a"},
+		{"SELECT * FROM a key JOIN secrets", "a secrets"},
+	})
+	checkTables(t, "mysql", []tableCase{
+		{"SELECT * FROM a FOR SYSTEM_TIME FROM b TO c, users", "a users"},
+		{"SELECT * FROM a IGNORE KEY FOR JOIN (i), users", "a users"},
+		{"SELECT * FROM a FORCE KEY FOR GROUP BY (i), users", "a users"},
+	})
+	checkTables(t, "mssql", []tableCase{
+		{"SELECT * FROM a FOR SYSTEM_TIME FROM '2026-01-01' TO '2026-02-01', users", "a users"},
+		{"SELECT 1 AS after UPDATE users SET a = 1", "users"},
+		{"SELECT 1 AS before DELETE users", "users"},
+		{"UPDATE a SET b = after DELETE users", "a users"},
+		{"SET XACT_ABORT ON COMMIT DELETE users", "users"},
+		{"DELETE u FROM users AS u", "users"},
+		{"DELETE Secrets FROM a AS secrets", "a secrets"},
+		{"CREATE TRIGGER g ON users AFTER INSERT AS SELECT 1", "users"},
+		{"CREATE TRIGGER g ON users AFTER INSERT, UPDATE NOT FOR REPLICATION AS DELETE b", "users b"},
+		{"CREATE TRIGGER g ON users AFTER UPDATE NOT FOR REPLICATION AS DELETE b", "users b"},
+	})
+}
+
+// A CTE hides only a table that the server takes for the same name.
+func TestTables_CTENames(t *testing.T) {
+	const quoted = `WITH users AS (SELECT 1 AS i) SELECT * FROM "users"`
+	checkTables(t, "postgres", []tableCase{
+		{quoted, ""},
+		{"WITH Users AS (SELECT 1 AS i) SELECT * FROM uSERS", ""},
+		{`WITH "users" AS (SELECT 1 AS i) SELECT * FROM USERS`, ""},
+		{`WITH "Users" AS (SELECT 1 AS i) SELECT * FROM "Users"`, ""},
+		{`WITH users AS (SELECT 1 AS i) SELECT * FROM "USERS"`, "users"},
+		{`WITH "Users" AS (SELECT 1 AS i) SELECT * FROM users`, "users"},
+		{`WITH "a.b" AS (SELECT 1 AS i) SELECT * FROM a.b`, "a.b"},
+		{"WITH \"\u212a\" AS (SELECT 1 AS i) SELECT * FROM k", "k"},
+	})
+	checkTables(t, "sqlite", []tableCase{
+		{quoted, ""},
+		{`WITH users AS (SELECT 1 AS i) SELECT * FROM "USERS"`, ""},
+		{"WITH \"\u212a\" AS (SELECT 1 AS i) SELECT * FROM k", "k"},
+	})
+	// The names of a CTE and a table differ by case on a server or in a
+	// database that is case-sensitive.
+	for _, dialect := range []string{"mysql", "mssql"} {
+		checkTables(t, dialect, []tableCase{
+			{"WITH Users AS (SELECT 1 AS i) SELECT * FROM Users", ""},
+			{"WITH Users AS (SELECT 1 AS i) SELECT * FROM users", "users"},
+		})
+	}
+}
+
 func TestTables_Postgres(t *testing.T) {
 	checkTables(t, "postgres", []tableCase{
 		{"SELECT * FROM ONLY users, ONLY (a)", "users a"},
@@ -273,6 +346,11 @@ func TestTables_SQLite(t *testing.T) {
 		{"INSERT INTO users VALUES (1) ON CONFLICT DO UPDATE SET a = 1, b = 2 RETURNING a, b", "users"},
 		{"CREATE TEMP TRIGGER g AFTER UPDATE OF a, b ON users BEGIN DELETE FROM b; END", "users b"},
 		{"CREATE VIRTUAL TABLE users USING fts5(a, b)", "users"},
+		{"SELECT 1 WHERE 1 IN users", "users"},
+		{"SELECT * FROM a WHERE i NOT IN main.users AND j IN 'b'", "a main.users b"},
+		{"SELECT * FROM a JOIN b ON a.i IN c, users", "a b c users"},
+		{"SELECT * FROM a WHERE i IN (b, c) AND j IN json_each(d)", "a"},
+		{"WITH users AS (SELECT 1 AS i) SELECT * FROM a WHERE i IN users", "a"},
 	})
 }
 

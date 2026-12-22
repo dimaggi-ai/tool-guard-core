@@ -52,10 +52,16 @@ func TestStatementsWithoutSemicolon(t *testing.T) {
 		{"BEGIN TRANSACTION", "transaction"},
 		{"COMMIT", "transaction"},
 		{"ROLLBACK", "transaction"},
+		{"FETCH NEXT FROM c", "other"},
+		{"FETCH first", "other"},
+		{"LINENO 5", "other"},
 		{"DECLARE @a int", "set"},
 		{"SET @a = 1", "set"},
 		{"USE master", "set"},
 		{"IF 1 = 1 PRINT 'x'", "other other"},
+		{"IF (1 = 1) PRINT 'x'", "other other"},
+		{"IF EXISTS (SELECT 1) PRINT 'x'", "other other"},
+		{"IF NOT EXISTS (SELECT 1) PRINT 'x'", "other other"},
 		{"WHILE 1 = 1 BREAK", "other other"},
 		{"BACKUP DATABASE d TO DISK = 'x'", "other"},
 		{"RESTORE DATABASE d FROM DISK = 'x'", "other"},
@@ -141,6 +147,45 @@ func TestStatementWordsInsideOneStatement(t *testing.T) {
 		{"REVOKE GRANT OPTION FOR SELECT ON t FROM bob CASCADE", "revoke"},
 		{"EXECUTE AS CALLER WITH NO REVERT", "execute"},
 		{"DECLARE c CURSOR FOR SELECT a FROM t FOR UPDATE", "set"},
+	} {
+		if got := kinds(classify(t, tc.sql)); got != tc.kind {
+			t.Errorf("%q: kinds %q, want %q", tc.sql, got, tc.kind)
+		}
+	}
+}
+
+// The reversibility check of pkg/engine reads the SQL of other servers here too.
+// T-SQL rejects these clauses, and they must not count as a second statement.
+func TestStatementWordsInClausesOfOtherServers(t *testing.T) {
+	for _, tc := range []struct{ sql, kind string }{
+		{"CREATE TABLE IF NOT EXISTS t (a int)", "create"},
+		{"CREATE SCHEMA IF NOT EXISTS s", "create"},
+		{"ALTER TABLE t ADD COLUMN IF NOT EXISTS a int", "alter"},
+		{"SELECT a FROM t FETCH FIRST ROW ONLY", "select"},
+		{"SELECT a FROM t FETCH FIRST 5 ROWS ONLY", "select"},
+		{"SELECT a FROM t FETCH NEXT 5 ROWS WITH TIES", "select"},
+		{"SELECT IF(a > 1, 'x', 'y'), if(b, 1, 2) FROM t WHERE if(a, b, c) ORDER BY if(a, 1, 2)", "select"},
+		{"SELECT a FROM t ORDER BY lineno", "select"},
+		{"SELECT a FROM t USE INDEX (i)", "select"},
+		{"SELECT a FROM t USE KEY (i)", "select"},
+		{"INSERT OR ROLLBACK INTO t VALUES (1)", "insert"},
+		{"CREATE TABLE t AS EXECUTE p", "create"},
+		{"CREATE TEMP TABLE t (a int) ON COMMIT DROP", "create"},
+		{"CREATE TEMPORARY TABLE t (a int) ON COMMIT DELETE ROWS", "create"},
+		{"CREATE GLOBAL TEMPORARY TABLE t (a int) ON COMMIT PRESERVE ROWS", "create"},
+
+		// A statement after such a clause is still seen.
+		{"CREATE TABLE IF NOT EXISTS t (a int) DROP TABLE users", "create drop"},
+		{"SELECT a FROM t FETCH FIRST ROW ONLY DELETE users", "select delete"},
+		{"SELECT IF(a, 1, 2) FROM t DROP TABLE users", "select drop"},
+		{"CREATE TEMP TABLE t (a int) ON COMMIT DROP DROP TABLE users", "create drop"},
+
+		// The same words as statements of T-SQL.
+		{"SET NOCOUNT ON COMMIT", "set transaction"},
+		{"SET NOCOUNT ON COMMIT DELETE users", "set transaction delete"},
+		{"SET NOCOUNT ON COMMIT DROP TABLE users", "set transaction drop"},
+		{"CREATE DATABASE d WITH TRUSTWORTHY ON COMMIT DROP TABLE users", "create transaction drop"},
+		{"SELECT a FROM t FETCH NEXT (SELECT 1)", "select other"},
 	} {
 		if got := kinds(classify(t, tc.sql)); got != tc.kind {
 			t.Errorf("%q: kinds %q, want %q", tc.sql, got, tc.kind)

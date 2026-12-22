@@ -283,6 +283,10 @@ func TestSelectIntoIsMutation(t *testing.T) {
 		"SELECT * INTO newtable FROM users",
 		"SELECT id INTO TEMP TABLE tmp_users FROM users",
 		"SELECT id INTO UNLOGGED TABLE copy_u FROM public.users",
+		"(SELECT 1 AS x INTO t1)",
+		"WITH a AS (SELECT 1) (SELECT 1 AS x INTO t1)",
+		"(SELECT 1 AS x INTO t1) UNION SELECT 2",
+		"SELECT insert INTO t1 FROM a",
 	}
 	for _, sql := range cases {
 		t.Run(short(sql), func(t *testing.T) {
@@ -382,6 +386,12 @@ func TestCTEScopes(t *testing.T) {
 		{"WITH users AS (SELECT 1 AS i) SELECT * INTO users FROM users", "users"},
 		{"WITH d AS (DELETE FROM users RETURNING *) SELECT * FROM d", "users"},
 		{"SELECT * FROM a AS b FOR UPDATE OF b", "a"},
+		{`WITH users AS (SELECT 1 AS i) SELECT * FROM "users"`, ""},
+		{"WITH Users AS (SELECT 1 AS i) SELECT * FROM uSERS", ""},
+		{`WITH users AS (SELECT 1 AS i) SELECT * FROM "USERS"`, "users"},
+		{`WITH "Users" AS (SELECT 1 AS i) SELECT * FROM users`, "users"},
+		{`WITH "a.b" AS (SELECT 1 AS i) SELECT * FROM a.b`, "a.b"},
+		{"WITH \"\u212a\" AS (SELECT 1 AS i) SELECT * FROM k", "k"},
 	} {
 		cl, err := sqlguard.Classify("postgres", tc.sql)
 		if err != nil {

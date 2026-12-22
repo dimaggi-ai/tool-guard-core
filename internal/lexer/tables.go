@@ -14,6 +14,13 @@ type TableRules struct {
 	// CTETargets lets a write name a CTE. Elsewhere the write goes to the real
 	// table, even if a CTE has the same name.
 	CTETargets bool
+	// FoldCTEs makes the names of CTEs and aliases case-insensitive, and
+	// FoldUnquotedCTEs only the unquoted ones. Without either a name has to be
+	// spelled the same, because the server or the database decides.
+	FoldCTEs         bool
+	FoldUnquotedCTEs bool
+	// InTables lets IN name a table: a IN t.
+	InTables bool
 	// BareTargets makes INTO and FROM optional: INSERT t, DELETE t. The target
 	// of DELETE and UPDATE can then be an alias: DELETE u FROM users u.
 	BareTargets bool
@@ -32,9 +39,10 @@ type TableRules struct {
 // Dialect presets.
 var (
 	PostgresTables = TableRules{
-		ForwardCTEs: true,
-		Modifiers:   []string{"ONLY", "LATERAL"},
-		Reserved:    []string{"RETURNING", "WITH"},
+		ForwardCTEs:      true,
+		FoldUnquotedCTEs: true,
+		Modifiers:        []string{"ONLY", "LATERAL"},
+		Reserved:         []string{"RETURNING", "WITH"},
 	}
 	MySQLTables = TableRules{
 		BareTargets: true,
@@ -45,6 +53,8 @@ var (
 	SQLiteTables = TableRules{
 		RecursiveCTEs: true,
 		ForwardCTEs:   true,
+		FoldCTEs:      true,
+		InTables:      true,
 		Reserved:      []string{"DELETE", "INSERT", "UPDATE", "VALUES"},
 	}
 	MSSQLTables = TableRules{
@@ -58,6 +68,7 @@ var (
 	// GenericTables goes with GenericOptions. Where the dialects differ, it
 	// takes the rule that gives more tables.
 	GenericTables = TableRules{
+		InTables:    true,
 		BareTargets: true,
 		MultiTable:  true,
 		TableHints:  true,
@@ -104,7 +115,7 @@ type tableFrame struct {
 	bracket bool
 
 	ctes    []string // the CTEs whose scope ends with this frame
-	targets []string // names of write targets that can still be aliases
+	targets []int    // indexes of write targets that can still be aliases
 	aliases []string // collected when targets is not empty
 }
 
@@ -215,9 +226,9 @@ func (w *tableWalker) step(i int) int {
 // pop ends the current frame.
 func (w *tableWalker) pop() {
 	f := w.top()
-	for _, name := range f.targets {
-		if !slices.Contains(f.aliases, name) {
-			w.add(name)
+	for _, i := range f.targets {
+		if !slices.Contains(f.aliases, w.spelling(i)) {
+			w.add(w.tokens[i].IdentLower())
 		}
 	}
 	for _, name := range f.ctes {
@@ -234,6 +245,16 @@ func (w *tableWalker) show(i int) {
 	for _, name := range names {
 		w.ctes[name]++
 	}
+}
+
+// spelling returns the name at index i in a form that is the same for all
+// spellings that the server takes for one CTE or alias.
+func (w *tableWalker) spelling(i int) string {
+	t := w.tokens[i]
+	if w.rules.FoldCTEs || w.rules.FoldUnquotedCTEs && !t.IsQuoted() {
+		return lowerASCII(t.Val)
+	}
+	return t.Val
 }
 
 func (w *tableWalker) add(name string) {
@@ -276,11 +297,12 @@ func (w *tableWalker) table(i int) int {
 		}
 	}
 
-	visible := !strings.Contains(name, ".") && w.ctes[name] > 0
+	single := end == i+1 // one part and no dot
+	visible := single && w.ctes[w.spelling(i)] > 0
 	switch {
 	case visible && (use == useRead || use != useObject && w.rules.CTETargets):
-	case use == useAliased && w.rules.BareTargets && !strings.Contains(name, "."):
-		f.targets = append(f.targets, name)
+	case use == useAliased && w.rules.BareTargets && single:
+		f.targets = append(f.targets, i)
 	default:
 		w.add(name)
 	}
@@ -324,7 +346,7 @@ func (w *tableWalker) alias(i int) {
 		i++
 	}
 	if w.isIdent(i) && !isClauseBoundary(w.tokens[i]) {
-		f.aliases = append(f.aliases, w.tokens[i].IdentLower())
+		f.aliases = append(f.aliases, w.spelling(i))
 	}
 }
 
@@ -443,11 +465,10 @@ func (w *tableWalker) keyword(i int) {
 
 	case "FROM":
 		switch {
-		case f.args, prev == "SYSTEM_TIME",
-			prev == "DISTINCT" && (w.word(i-2) == "IS" || w.word(i-2) == "NOT"),
-			prev == "VALUES" && w.word(i-2) == "FOR":
-			// TRIM(a FROM b), FOR SYSTEM_TIME FROM a TO b, a IS DISTINCT FROM b,
-			// PARTITION OF t FOR VALUES FROM (minvalue) TO (1)
+		case f.args, // TRIM(a FROM b)
+			f.list == useRead && w.follows(i, "FOR", "SYSTEM_TIME"), // FOR SYSTEM_TIME FROM a TO b
+			w.follows(i, "IS", "DISTINCT"), w.follows(i, "IS", "NOT", "DISTINCT"),
+			ddl && w.follows(i, "FOR", "VALUES"): // PARTITION OF t FOR VALUES FROM (minvalue) TO (1)
 		case ddl && (main == "COPY" || main == "REVOKE"):
 			f.list = useNone
 		case use == useAliased:
@@ -466,7 +487,11 @@ func (w *tableWalker) keyword(i int) {
 			}
 		}
 	case "JOIN":
-		if prev != "FOR" { // USE INDEX FOR JOIN (i)
+		if !w.isIndexHintFor(i) {
+			f.next = useRead
+		}
+	case "IN":
+		if w.rules.InTables && w.isIdent(i+1) {
 			f.next = useRead
 		}
 	case "STRAIGHT_JOIN":
@@ -579,6 +604,31 @@ func (w *tableWalker) keyword(i int) {
 	}
 }
 
+// follows reports whether the given words stand directly before index i. The
+// first one can be the name of a column when a dot is before it: x.for.
+func (w *tableWalker) follows(i int, words ...string) bool {
+	start := i - len(words)
+	for n, word := range words {
+		if w.word(start+n) != word {
+			return false
+		}
+	}
+	return !w.is(start-1, TokDot)
+}
+
+// isIndexHintFor reports whether the word at index i belongs to a MySQL index
+// hint: USE INDEX FOR JOIN (i).
+func (w *tableWalker) isIndexHintFor(i int) bool {
+	if w.word(i-1) != "FOR" || w.word(i-2) != "INDEX" && w.word(i-2) != "KEY" {
+		return false
+	}
+	switch w.word(i - 3) {
+	case "FORCE", "IGNORE", "USE":
+		return true
+	}
+	return false
+}
+
 // isPublication reports whether the statement is CREATE, ALTER or DROP
 // PUBLICATION.
 func (w *tableWalker) isPublication() bool { return w.word(w.main+1) == "PUBLICATION" }
@@ -620,20 +670,26 @@ func (w *tableWalker) write(i int) {
 		return
 	}
 	switch w.word(i - 1) {
-	case "AFTER", "BEFORE", "FOR", "KEY", "OF", "ON", "OR":
+	case "FOR", "KEY", "OF", "ON", "OR":
 		return // FOR UPDATE, ON DELETE CASCADE, CREATE OR REPLACE
 	case "THEN":
 		if !w.rules.MultiTable {
 			return // MERGE ... WHEN MATCHED THEN DELETE
 		}
 	case "COMMIT":
-		if w.word(i-2) == "ON" {
+		if main == "CREATE" && w.word(i-2) == "ON" {
 			return // CREATE TEMP TABLE t (a int) ON COMMIT DELETE ROWS
 		}
 	}
 	switch w.word(i + 1) {
 	case "JOIN", "OF", "ON", "SET":
 		return // INNER MERGE JOIN, AFTER INSERT OR UPDATE ON t, DO UPDATE SET
+	case "AS", "NOT":
+		return // AFTER INSERT AS, AFTER INSERT NOT FOR REPLICATION AS
+	case "WITH":
+		if w.reserved("WITH") {
+			return // AFTER INSERT WITH APPEND AS
+		}
 	case "OR":
 		if !isConflictAction(w.word(i + 2)) {
 			return
@@ -700,7 +756,7 @@ func (w *tableWalker) endsList(i int) bool {
 	case "HAVING":
 		return true
 	case "GROUP", "ORDER":
-		return next == "BY" && prev != "FOR" // USE INDEX FOR ORDER BY (i)
+		return next == "BY" && !w.isIndexHintFor(i)
 	case "WINDOW":
 		return w.isIdent(i+1) && w.word(i+2) == "AS"
 	case "FOR":
@@ -756,7 +812,7 @@ func (w *tableWalker) with(i int) {
 				start = i
 			}
 		}
-		w.starts[start] = append(w.starts[start], w.tokens[def.name].IdentLower())
+		w.starts[start] = append(w.starts[start], w.spelling(def.name))
 	}
 	w.show(i)
 }

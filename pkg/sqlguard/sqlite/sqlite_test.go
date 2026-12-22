@@ -285,6 +285,10 @@ func TestCTEScopes(t *testing.T) {
 		{"WITH RECURSIVE users AS (SELECT 1 AS i UNION ALL SELECT i FROM users) SELECT * FROM users", ""},
 		{"WITH users AS (SELECT 1 AS i) SELECT * FROM users; SELECT * FROM users", "users"},
 		{"WITH users AS (SELECT 1 AS i) SELECT * FROM a WHERE i IN (SELECT i FROM users)", "a"},
+		{"WITH users AS (SELECT 1 AS i) SELECT * FROM a WHERE i IN users", "a"},
+		{"WITH users AS (SELECT 1 AS i) SELECT * FROM a WHERE i IN main.users", "a main.users"},
+		{"WITH users AS (SELECT 1 AS i) SELECT * FROM \"USERS\"", ""},
+		{"WITH \"\u212a\" AS (SELECT 1 AS i) SELECT * FROM k", "k"},
 		{"WITH users AS (SELECT * FROM users) SELECT * FROM users", ""},
 		{"WITH a AS (SELECT * FROM users), users AS (SELECT 1 AS i) SELECT * FROM a", ""},
 		{"WITH users AS (SELECT 1 AS i) SELECT * FROM main.users", "main.users"},
@@ -297,6 +301,61 @@ func TestCTEScopes(t *testing.T) {
 			t.Errorf("%q: %v", tc.sql, err)
 		} else if got := strings.Join(cl.Tables, " "); got != tc.tables {
 			t.Errorf("%q: tables %q, want %q", tc.sql, got, tc.tables)
+		}
+	}
+}
+
+// TestSubqueries puts a subquery in every place that takes an expression: its
+// tables and functions must be reported from there too.
+func TestSubqueries(t *testing.T) {
+	const subquery = "(SELECT load_extension(x) FROM secrets)"
+	for _, sql := range []string{
+		"SELECT ?", "SELECT -?", "SELECT NOT ?", "SELECT (?)", "SELECT (1, ?)", "SELECT ? + 1", "SELECT 1 + ?",
+		"SELECT ? ISNULL", "SELECT ? NOTNULL", "SELECT ? NOT NULL", "SELECT ? IS NULL",
+		"SELECT ? BETWEEN 1 AND 2", "SELECT 1 BETWEEN ? AND 2", "SELECT 1 BETWEEN 1 AND ?",
+		"SELECT ? LIKE 'a'", "SELECT 'a' LIKE ?", "SELECT ? COLLATE nocase", "SELECT CAST(? AS TEXT)",
+		"SELECT CASE ? WHEN 1 THEN 2 END", "SELECT CASE WHEN ? THEN 2 END", "SELECT CASE WHEN 1 THEN ? END",
+		"SELECT CASE WHEN 1 THEN 2 ELSE ? END",
+		"SELECT EXISTS ?", "SELECT NOT EXISTS ?", "SELECT 1 IN ?", "SELECT 1 NOT IN ?", "SELECT 1 IN (1, ?)",
+		"SELECT abs(?)", "SELECT count(*) FILTER (WHERE ?)", "SELECT sum(1) OVER (PARTITION BY ?)",
+		"SELECT sum(1) OVER (ORDER BY ?)", "SELECT sum(1) OVER w FROM a WINDOW w AS (PARTITION BY ?)",
+		"SELECT * FROM ?", "SELECT * FROM json_each(?)", "SELECT * FROM a JOIN b ON ?", "SELECT * FROM a WHERE ?",
+		"SELECT 1 FROM a GROUP BY ?", "SELECT 1 FROM a GROUP BY 1 HAVING ?", "SELECT 1 FROM a ORDER BY ?",
+		"SELECT 1 LIMIT ?", "SELECT 1 LIMIT 1 OFFSET ?", "SELECT 1 UNION SELECT ?", "VALUES (?)",
+		"WITH a AS (SELECT ?) SELECT * FROM a",
+		"INSERT INTO a (i) VALUES (?)", "INSERT INTO a (i) SELECT ?",
+		"INSERT INTO a (i) VALUES (1) ON CONFLICT (i) DO UPDATE SET i = ?",
+		"INSERT INTO a (i) VALUES (1) ON CONFLICT (i) DO UPDATE SET i = 1 WHERE ?",
+		"INSERT INTO a (i) VALUES (1) RETURNING ?",
+		"UPDATE a SET i = ?", "UPDATE a SET i = 1 WHERE ?", "UPDATE a SET i = 1 RETURNING ?",
+		"DELETE FROM a WHERE ?", "DELETE FROM a RETURNING ?",
+		"CREATE TABLE a AS SELECT ?", "CREATE VIEW a AS SELECT ?",
+		"CREATE TRIGGER g AFTER INSERT ON a WHEN ? BEGIN DELETE FROM b; END",
+		"CREATE TRIGGER g AFTER INSERT ON a BEGIN DELETE FROM b WHERE ?; END",
+	} {
+		sql = strings.ReplaceAll(sql, "?", subquery)
+		cl, err := sqlguard.Classify("sqlite", sql)
+		if err != nil {
+			t.Errorf("%q: %v", sql, err)
+			continue
+		}
+		if !slices.Contains(cl.Tables, "secrets") || !slices.Contains(cl.Functions, "load_extension") {
+			t.Errorf("%q: tables %q, functions %q, want secrets and load_extension", sql, cl.Tables, cl.Functions)
+		}
+	}
+	for sql, want := range map[string]string{
+		"SELECT 1 WHERE 1 IN secrets":                "secrets",
+		"SELECT * FROM a WHERE i NOT IN main.users":  "a main.users",
+		"SELECT * FROM a WHERE i IN json_each(a.j)":  "a",
+		"SELECT * FROM a WHERE i IN (b, c)":          "a",
+		"DELETE FROM a WHERE i IN secrets":           "a secrets",
+		"SELECT * FROM a WHERE i IN (1) AND b = c.d": "a",
+	} {
+		cl, err := sqlguard.Classify("sqlite", sql)
+		if err != nil {
+			t.Errorf("%q: %v", sql, err)
+		} else if got := strings.Join(cl.Tables, " "); got != want {
+			t.Errorf("%q: tables %q, want %q", sql, got, want)
 		}
 	}
 }

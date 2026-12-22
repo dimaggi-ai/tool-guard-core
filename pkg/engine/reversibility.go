@@ -349,7 +349,7 @@ func lowerTokens(s string) []string {
 // The dialect of the server is not known here, so a text that dialects read
 // differently gets the worst class of its readings.
 func sqlReversibility(sql string) ReversibilityClass {
-	class := sqlTextReversibility(sql)
+	class := worst(sqlTextReversibility(sql), sqlServerReversibility(sql))
 	// PostgreSQL and SQL Server end a line comment at a carriage return, MySQL
 	// and SQLite do not.
 	if strings.Contains(sql, "\r") {

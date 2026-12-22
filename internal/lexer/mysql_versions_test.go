@@ -3,6 +3,7 @@ package lexer
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -41,6 +42,11 @@ func TestMySQLServerRead(t *testing.T) {
 		{"line comments", "SELECT a -- b '\n, c # d '\n, e", "SELECT a , c , e", "SELECT a , c , e", "SELECT a , c , e"},
 		{"control character after two dashes", "SELECT a --\x01 b '\n, c", "SELECT a , c", "SELECT a , c", "SELECT a , c"},
 		{"two dashes and a digit", "SELECT 1--1", "SELECT 1--1", "SELECT 1--1", "SELECT 1--1"},
+		{"two dashes before a closer", "SELECT 1 /*!50000 --*/1", "SELECT 1 --+ 1", "SELECT 1 --+ 1", "SELECT 1 --+ 1"},
+		{"two dashes before an opener", "SELECT 1 --/*!50000 1*/", "SELECT 1 --+ 1", "SELECT 1 --+ 1", "SELECT 1 --+ 1"},
+		{"two dashes before a skipped comment", "SELECT 1 --/*!99999 x*/1", "SELECT 1 --+ 1", "SELECT 1 --+ 1", "SELECT 1 --+ 1"},
+		{"two dashes before the MariaDB opener", "SELECT 1 --/*M!99999 x*/1", "SELECT 1 --+ 1", "SELECT 1 --+ 1", "SELECT 1 --+ x 1"},
+		{"dashes before a line comment", "SELECT 1----\n1, 1--# a\n1", "SELECT 1--+ 1, 1--+ 1", "SELECT 1--+ 1, 1--+ 1", "SELECT 1--+ 1, 1--+ 1"},
 		{"opener in a string", "SELECT '/*!50000 a */'", "SELECT '/*!50000 a */'", "SELECT '/*!50000 a */'", "SELECT '/*!50000 a */'"},
 	}
 	for _, tc := range cases {
@@ -123,6 +129,108 @@ func TestMySQLServersCoverEveryVersion(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestMySQLReadKeepsTokens compares every short input made of the pieces that
+// matter with a server that reads it in one pass. Read replaces text, and that
+// must neither join two tokens nor start a comment. The only new token is a "+"
+// after two dashes.
+func TestMySQLReadKeepsTokens(t *testing.T) {
+	pieces := []string{"-", "--", "1", "a", " ", "\n", "'", ";", "#", "/*", "/*!", "/*!50000 ", "/*!99999 ", "/*M!", "*/"}
+	servers := []MySQLServer{
+		{family: mysqlFiveDigits, version: 50744},
+		{family: mysqlSixDigits, version: 80406},
+		{family: mariaDB, version: 110408},
+	}
+	compared := 0
+	check := func(in string) {
+		for _, server := range servers {
+			want, wantErr := onePass(server, in)
+			reading, err := server.Read(in, MySQLOptions)
+			if (err != nil) != (wantErr != nil) {
+				t.Fatalf("%+v: Read(%q) error = %v, want %v", server, in, err, wantErr)
+			}
+			if err != nil {
+				continue
+			}
+			tokens, err := Lex(reading, MySQLOptions)
+			if err != nil {
+				t.Fatalf("%+v: Read(%q) = %q: %v", server, in, reading, err)
+			}
+			var got []string
+			for _, token := range tokens {
+				if token.Val != "+" {
+					got = append(got, token.Val)
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("%+v: Read(%q) = %q with the tokens %q, want %q", server, in, reading, got, want)
+			}
+			compared++
+		}
+	}
+	var build func(prefix string, left int)
+	build = func(prefix string, left int) {
+		check(prefix)
+		if left == 0 {
+			return
+		}
+		for _, piece := range pieces {
+			build(prefix+piece, left-1)
+		}
+	}
+	build("", 5)
+	build("1 /*!50000 --", 3)
+	build("1 --/*!50000 ", 3)
+	build("1 --/*!99999 1*/", 3)
+	if compared < 500000 {
+		t.Errorf("only %d readings compared", compared)
+	}
+}
+
+// onePass returns the tokens of s for a server that never rewrites it.
+func onePass(server MySQLServer, s string) ([]string, error) {
+	opts := MySQLOptions
+	sc := scanner{s: s, opts: &opts}
+	var tokens []string
+	executing := false
+	for i := 0; i < len(s); {
+		if strings.HasPrefix(s[i:], "/*") {
+			comment := server.versionComment(s[i:])
+			if comment.execute {
+				executing = true
+				i += comment.marker
+				continue
+			}
+			end, ok := mysqlCommentEnd(s, i, comment.special)
+			if !ok {
+				return nil, UnclosedError("block comment")
+			}
+			i = end
+			continue
+		}
+		if executing && strings.HasPrefix(s[i:], "*/") {
+			executing = false
+			i += 2
+			continue
+		}
+		el, err := sc.next(i)
+		if err != nil {
+			return nil, err
+		}
+		switch el.kind {
+		case elemSpace, elemComment, elemMarker:
+		case elemString, elemQuoted:
+			tokens = append(tokens, el.name(s))
+		default:
+			tokens = append(tokens, s[i:el.end])
+		}
+		i = el.end
+	}
+	if executing {
+		return nil, UnclosedError("executable comment")
+	}
+	return tokens, nil
 }
 
 func TestMySQLServersBound(t *testing.T) {

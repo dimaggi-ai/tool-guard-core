@@ -3,7 +3,7 @@ package mssql
 import (
 	"strings"
 
-	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard/internal/lexer"
+	"github.com/dimaggi-ai/tool-guard-core/internal/lexer"
 )
 
 // splitBatch divides tokens into statements where T-SQL needs no semicolon:
@@ -188,8 +188,8 @@ func (st *statement) startsStatement(i int) bool {
 		if prev == "ON" && (next == "CASCADE" || next == "SET" || next == "NO" && st.word(i+2) == "ACTION") {
 			return false // the action of a foreign key
 		}
-		return word == "DELETE" ||
-			prev != "FOR" && // a cursor
+		return word == "DELETE" && !st.isCommitAction(i-1) ||
+			word == "UPDATE" && prev != "FOR" && // a cursor
 				!st.openParen(i+1) && // IF UPDATE(col) in a trigger
 				(next != "POPULATION" || main != "ALTER") // of a full-text index
 	case "INSERT":
@@ -202,15 +202,26 @@ func (st *statement) startsStatement(i int) bool {
 		}
 		return next != "JOIN"
 	case "FETCH":
-		return prev != "ROW" && prev != "ROWS" // OFFSET 5 ROWS FETCH NEXT 5 ROWS ONLY
-	case "GRANT", "ROLLBACK":
-		return prev != "WITH" // WITH GRANT OPTION, WITH ROLLBACK IMMEDIATE
+		// OFFSET 5 ROWS FETCH NEXT 5 ROWS ONLY
+		return prev != "ROW" && prev != "ROWS" && !st.isRowLimit(i)
+	case "GRANT":
+		return prev != "WITH" // WITH GRANT OPTION
+	case "ROLLBACK":
+		return prev != "WITH" && prev != "OR" // WITH ROLLBACK IMMEDIATE, INSERT OR ROLLBACK
+	case "COMMIT":
+		return !st.isCommitAction(i)
+	case "EXEC", "EXECUTE":
+		return prev != "AS" // CREATE TABLE t AS EXECUTE p
+	case "LINENO":
+		return st.is(i+1, lexer.TokNumber) // ORDER BY lineno
+	case "USE":
+		return next != "INDEX" && next != "KEY" // FROM t USE INDEX (i)
 	case "IF":
-		return next != "EXISTS" || st.openParen(i+2) // DROP TABLE IF EXISTS t
+		return !st.isExistsClause(i) && !st.isFunctionIf(i)
 	case "ALTER":
 		return main != "ALTER" || !st.isAlterClause(i)
 	case "DROP":
-		return main != "ALTER" || !st.isDropClause(i)
+		return !st.isCommitAction(i-1) && (main != "ALTER" || !st.isDropClause(i))
 	case "BULK":
 		return prev != "INSERT" && prev != "WRITETEXT" && prev != "UPDATETEXT"
 	case "REVERT":
@@ -247,15 +258,68 @@ func (st *statement) startsStatement(i int) bool {
 	case "COPY":
 		return next == "INTO" && main != "SELECT"
 
-	case "BACKUP", "BEGIN", "BREAK", "CHECKPOINT", "CLOSE", "COMMIT",
-		"CONTINUE", "CREATE", "DBCC", "DEALLOCATE", "DECLARE", "DENY", "DUMP",
-		"EXEC", "EXECUTE", "GOTO", "KILL", "LINENO", "LOAD", "OPEN", "PRINT",
-		"RAISERROR", "READTEXT", "RESTORE", "RETURN", "REVOKE", "SAVE",
-		"SETUSER", "SHUTDOWN", "TRUNCATE", "UPDATETEXT", "USE", "WAITFOR", "WHILE",
-		"WRITETEXT":
+	case "BACKUP", "BEGIN", "BREAK", "CHECKPOINT", "CLOSE", "CONTINUE",
+		"CREATE", "DBCC", "DEALLOCATE", "DECLARE", "DENY", "DUMP", "GOTO",
+		"KILL", "LOAD", "OPEN", "PRINT", "RAISERROR", "READTEXT", "RESTORE",
+		"RETURN", "REVOKE", "SAVE", "SETUSER", "SHUTDOWN", "TRUNCATE",
+		"UPDATETEXT", "WAITFOR", "WHILE", "WRITETEXT":
 		return true
 	}
 	return false
+}
+
+// The reversibility check also gives this package the SQL of other servers.
+// The next four functions recognize their clauses. T-SQL rejects these words
+// in that place, so no T-SQL statement is overlooked.
+
+// isRowLimit reports whether the FETCH at index i limits the rows of a SELECT:
+// FETCH FIRST ROW ONLY, FETCH NEXT 5 ROWS ONLY. A cursor name follows in the
+// T-SQL statement.
+func (st *statement) isRowLimit(i int) bool {
+	if w := st.word(i + 1); w != "FIRST" && w != "NEXT" || i+2 >= len(st.tokens) {
+		return false
+	}
+	w := st.word(i + 2)
+	return w == "ROW" || w == "ROWS" || !st.tokens[i+2].IsIdent() && !st.openParen(i+2)
+}
+
+// isCommitAction reports whether the COMMIT at index i says what happens to a
+// temporary table: CREATE TEMP TABLE t (a int) ON COMMIT DELETE ROWS. COMMIT is
+// a statement after an option: SET NOCOUNT ON COMMIT.
+func (st *statement) isCommitAction(i int) bool {
+	if st.word(i) != "COMMIT" || st.word(i-1) != "ON" || st.word(st.main) != "CREATE" {
+		return false
+	}
+	switch st.word(st.main + 1) {
+	case "TABLE", "TEMP", "TEMPORARY", "GLOBAL", "LOCAL":
+		return true
+	}
+	return false
+}
+
+// isExistsClause reports whether the IF at index i belongs to the statement:
+// DROP TABLE IF EXISTS t, CREATE TABLE IF NOT EXISTS t. The T-SQL statement has
+// a subquery there: IF EXISTS (SELECT ...).
+func (st *statement) isExistsClause(i int) bool {
+	i++
+	if st.word(i) == "NOT" {
+		i++
+	}
+	return st.word(i) == "EXISTS" && !st.openParen(i+1)
+}
+
+// isFunctionIf reports whether the IF at index i is a function in an
+// expression: SELECT IF(a > 1, b, c). The words here cannot end a T-SQL
+// statement.
+func (st *statement) isFunctionIf(i int) bool {
+	if !st.openParen(i + 1) {
+		return false
+	}
+	switch st.word(i - 1) {
+	case "SELECT", "DISTINCT", "WHERE", "AND", "OR", "BY":
+		return true
+	}
+	return st.is(i-1, lexer.TokComma)
 }
 
 // hasSetClause reports whether the statement can have a SET of its own.

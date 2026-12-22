@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/dimaggi-ai/tool-guard-core/internal/lexer"
 	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard"
-	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard/internal/lexer"
 )
 
 const dialectSQLite = "sqlite"

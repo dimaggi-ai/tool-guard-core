@@ -3,8 +3,6 @@
 package postgres
 
 import (
-	"strings"
-
 	pg_query "github.com/pganalyze/pg_query_go/v5"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
@@ -16,7 +14,7 @@ type treeWalker struct {
 	visit func(msg any)
 	table func(name string) // called for each table, not for a CTE
 
-	ctes map[string]int // number of visible CTEs with a name
+	ctes map[string]int // number of visible CTEs with a name, as the server spells it
 }
 
 func (w *treeWalker) walk(m protoreflect.Message, parent any) {
@@ -29,7 +27,7 @@ func (w *treeWalker) walk(m protoreflect.Message, parent any) {
 		return // FOR UPDATE OF t: t is a name from the FROM clause
 	case *pg_query.RangeVar:
 		name, qualified := rangeVarName(msg)
-		if name != "" && (qualified || w.ctes[name] == 0 || isTarget(parent)) {
+		if name != "" && (qualified || w.ctes[msg.Relname] == 0 || isTarget(parent)) {
 			w.table(name)
 		}
 	}
@@ -61,7 +59,7 @@ func (w *treeWalker) walk(m protoreflect.Message, parent any) {
 func (w *treeWalker) with(clause *pg_query.WithClause) []string {
 	var shown []string
 	show := func(cte *pg_query.CommonTableExpr) {
-		name := strings.ToLower(cte.GetCtename())
+		name := cte.GetCtename()
 		w.ctes[name]++
 		shown = append(shown, name)
 	}

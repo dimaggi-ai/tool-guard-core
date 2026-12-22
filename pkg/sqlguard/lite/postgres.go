@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/dimaggi-ai/tool-guard-core/internal/lexer"
 	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard"
-	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard/internal/lexer"
 )
 
 const dialectPostgres = "postgres"
@@ -48,7 +48,7 @@ func (p pgClassifier) Classify(in string) (sqlguard.Classification, error) {
 		kind := pgKeywordToKind(first)
 		// SELECT ... INTO newtable creates a table in Postgres (equivalent
 		// to CREATE TABLE AS) — it is a mutation, not a read-only SELECT.
-		if kind == sqlguard.KindSelect && lexer.HasTopLevelKeyword(stmt, "INTO") {
+		if kind == sqlguard.KindSelect && lexer.HasSelectInto(stmt) {
 			kind = sqlguard.KindCreate
 		}
 		cl.TopLevelKinds = append(cl.TopLevelKinds, kind)

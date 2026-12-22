@@ -883,8 +883,8 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   - T-SQL statements without a semicolon, such as
     `SELECT 1 DROP TABLE users`, also after a no-break space or a number
     (`SELECT 1eDROP TABLE users`).
-  - `SELECT ... INTO` that creates a table, in T-SQL and in the strict
-    PostgreSQL backend.
+  - `SELECT ... INTO` that creates a table, in T-SQL and PostgreSQL, also
+    inside parentheses.
   - A line comment that ends at a carriage return in PostgreSQL and T-SQL.
   - PostgreSQL names that hold `$` (`a$$`) and strings that continue on the
     next line after `E'...'`. The text after them was read as a string.
@@ -894,16 +894,22 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   it was `OTHER`. T-SQL with unbalanced parentheses is an error.
 - `sql_classify` lists tables that it missed: every table of a comma list in
   `FROM`, `DROP TABLE`, `TRUNCATE`, `LOCK TABLE` and `GRANT`; a table with
-  the same name as a common table expression; the target of `CREATE RULE`;
-  `t` in `UPDATE (t) JOIN u`; MySQL names in double quotes; SQLite table
-  names in single quotes. PostgreSQL function names written as `U&"..."`
-  are decoded.
+  the same name as a common table expression, also when only the letter case
+  differs and the server tells the two apart; the target of `CREATE RULE`;
+  `t` in `UPDATE (t) JOIN u`; `t` in `a IN t` in SQLite; MySQL names in
+  double quotes; SQLite table names in single quotes. PostgreSQL function
+  names written as `U&"..."` are decoded.
 - The strict SQLite backend dropped a last statement it could not finish
   reading, so `SELECT 1; DELETE FROM users WHERE` was one `SELECT`. It is now
   an error. The strict MySQL backend reported `DROP PROCEDURE` as `CREATE`.
-- The reversibility classifier reads the text of MySQL version comments and
-  ends a line comment at a carriage return too. SQL that is destructive in
-  one of these readings counts as destructive.
+- The reversibility classifier reads SQL with the comment and quote rules of
+  each server: PostgreSQL, SQL Server, SQLite, and every MySQL and MariaDB
+  version that a version comment names. SQL that is destructive on one of them
+  counts as destructive. 0.8.1 read it with one mixed set of rules, so
+  `SELECT 1--1; DROP TABLE t` was `reversible`, although `--1` is no comment
+  in MySQL and MySQL drops the table. A MySQL `#` comment can now count as
+  destructive because of a word such as `DROP` in it: the other servers do not
+  read it as a comment.
 - The image fetch of `llm_classify` connects only to global addresses. 0.8.1
   accepted 6to4, NAT64 and Teredo addresses, which can carry a private IPv4
   address, and reserved ranges such as 198.18.0.0/15 and 240.0.0.0/4.
