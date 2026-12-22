@@ -270,7 +270,7 @@ rules:
         - write_classify:
             require:
               denied_content_regex:
-                - '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----'
+                - '-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----'
     effect: deny
     citation:
       excerpt: "A private key must not be written to disk by an agent."

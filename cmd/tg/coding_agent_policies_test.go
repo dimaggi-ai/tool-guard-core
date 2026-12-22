@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -102,6 +103,46 @@ func TestCodingAgentWritesSelfProtection(t *testing.T) {
 					result.Decision, tc.want, result.DecisionReason)
 			}
 		})
+	}
+}
+
+// The policy that tg protect installs has its own pattern for a private key.
+func TestStarterPolicyDeniesWritingAPrivateKey(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "policy.yaml")
+	if err := os.WriteFile(path, []byte(codingAgentStarterPolicy(home, filepath.Join(home, "managed"))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	policy, err := policyload.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for header, want := range map[string]domain.Decision{
+		"RSA PRIVATE KEY":       domain.DecisionDenied,
+		"OPENSSH PRIVATE KEY":   domain.DecisionDenied,
+		"ENCRYPTED PRIVATE KEY": domain.DecisionDenied,
+		"PRIVATE KEY":           domain.DecisionDenied,
+		"PGP PRIVATE KEY BLOCK": domain.DecisionDenied,
+		"PGP PUBLIC KEY BLOCK":  domain.DecisionAllowed,
+		"CERTIFICATE":           domain.DecisionAllowed,
+	} {
+		for _, field := range []string{"content", "new_string"} {
+			raw, err := json.Marshal(map[string]string{
+				"file_path": filepath.Join(home, "project", "key.txt"),
+				field:       "-----BEGIN " + header + "-----\n",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			env := domain.ActionEnvelope{
+				EnvelopeID: "starter-key", Timestamp: time.Now().UTC(),
+				ToolName: "write", ToolGroup: "filesystem_writes", Parameters: raw,
+			}
+			got := engine.NewEvaluator().Evaluate(&env, []domain.Policy{policy}, domain.PolicyModeEnforcement)
+			if got.Decision != want {
+				t.Errorf("%s in %s: decision = %q (%s), want %q", header, field, got.Decision, got.DecisionReason, want)
+			}
+		}
 	}
 }
 
