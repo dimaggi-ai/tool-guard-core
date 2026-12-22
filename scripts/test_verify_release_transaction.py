@@ -528,7 +528,7 @@ class VerifyReleaseTransactionTests(unittest.TestCase):
         (self.repo / ".github" / "workflows" / "ci.yml").unlink()
         result = self.run_guard()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("every third-party release action is SHA-pinned", result.stderr)
+        self.assertIn("every local workflow the release calls is a file in this repository", result.stderr)
 
     def test_generic_cosign_verify_tag_regex_is_rejected(self) -> None:
         workflow = self.workflow_path.read_text(encoding="utf-8")

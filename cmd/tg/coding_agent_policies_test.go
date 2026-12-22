@@ -50,6 +50,24 @@ func TestCodingAgentWritesSelfProtection(t *testing.T) {
 			want: domain.DecisionDenied,
 		},
 		{
+			name: "deny a PGP private key block",
+			tool: "write",
+			parameters: map[string]any{
+				"file_path": "/home/user/project/key.asc",
+				"content":   "-----BEGIN PGP " + "PRIVATE KEY BLOCK-----\n",
+			},
+			want: domain.DecisionDenied,
+		},
+		{
+			name: "allow a PGP public key block",
+			tool: "write",
+			parameters: map[string]any{
+				"file_path": "/home/user/project/key.asc",
+				"content":   "-----BEGIN PGP PUBLIC KEY BLOCK-----\n",
+			},
+			want: domain.DecisionAllowed,
+		},
+		{
 			name: "allow ordinary source edit",
 			tool: "edit",
 			parameters: map[string]any{

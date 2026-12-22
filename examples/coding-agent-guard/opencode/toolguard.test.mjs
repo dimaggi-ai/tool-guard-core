@@ -212,7 +212,7 @@ test("an unknown decision stops the call", async () => {
   });
 });
 
-test("self-protection blocks writes to plugin file, TG_POLICIES, and TG_AUDIT", async () => {
+test("self-protection blocks writes to plugin file, TG_BIN, TG_POLICIES, and TG_AUDIT", async () => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "tg-oc-ws-"));
   const polDir = policyDir(denyPolicy);
   const auditFile = path.join(cwd, "audit.jsonl");
@@ -220,7 +220,7 @@ test("self-protection blocks writes to plugin file, TG_POLICIES, and TG_AUDIT", 
   const hooks = await guardHooks(cwd);
 
   await withEnv({ TG_BIN: tgBin, TG_POLICIES: polDir, TG_AUDIT: auditFile, TG_ESCALATE: "" }, async () => {
-    for (const target of [pluginFile, path.join(polDir, "p0.yaml"), auditFile]) {
+    for (const target of [pluginFile, tgBin, path.join(polDir, "p0.yaml"), auditFile]) {
       await assert.rejects(
         () => hooks["tool.execute.before"]({ tool: "write" }, { args: { filePath: target, content: "tamper" } }),
         /Tool Guard: write blocked/,

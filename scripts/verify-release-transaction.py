@@ -336,9 +336,9 @@ checks = {
     ),
     "OIDC download action is SHA-pinned": "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093" in workflow,
     "PyPI publisher action is SHA-pinned": "pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33" in workflow,
+    "every local workflow the release calls is a file in this repository": local_workflows_valid,
     "every third-party release action is SHA-pinned": (
-        local_workflows_valid
-        and bool(action_refs)
+        bool(action_refs)
         and all(re.fullmatch(r"[^@]+@[0-9a-f]{40}", ref) for ref in action_refs)
     ),
 }
