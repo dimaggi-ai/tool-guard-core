@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # guard-hook.sh HARNESS: the one PreToolUse hook that install.sh wires into
 # every harness. HARNESS is claude, codex or antigravity. It selects the output
 # dialect and the escalation handling that docs/support-matrix.md records for
@@ -21,14 +21,29 @@
 #                                              Default file, no default entries.
 #   TG_PROTECT_BASELINE  0 turns off the built-in protected paths (the write
 #                        floor; the read floor has no built-in entries)
-#   TG_ESCALATE_AS       ask or deny; default ask for claude and antigravity,
-#                        deny for codex
+#   TG_ESCALATE_AS       ask or deny; default ask for claude, deny for codex
+#                        and antigravity (docs/support-matrix.md records
+#                        antigravity executing after ask and force_ask)
 #   TG_AGY_ESCALATION    force_ask or ask: the word an escalation takes in
 #                        the antigravity dialect; default force_ask
 #   TG_UNKNOWN_TOOLS_DENY  1 denies a tool that no loaded policy names
 #   TG_AUDIT_REQUIRED    1 denies an allowed or asked call whose audit record
 #                        cannot be written (tg hook -audit-required)
 set -uo pipefail
+
+# Strip user-writable directories (such as ~/.local/bin) from PATH before
+# invoking any helper, while preserving system directories already present on
+# PATH. Prevents a planted binary on a user PATH from hijacking the hook.
+safe_path=""
+IFS=: read -ra _path_parts <<<"${PATH:-/usr/local/bin:/usr/bin:/bin}"
+for _dir in "${_path_parts[@]}"; do
+  case "$_dir" in
+    /usr/local/bin|/usr/bin|/bin|/opt/homebrew/bin)
+      safe_path="${safe_path:+$safe_path:}$_dir"
+      ;;
+  esac
+done
+PATH="$safe_path"
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 harness="${1:-}"
@@ -51,7 +66,7 @@ case "$harness" in
     ;;
   antigravity)
     dialect=antigravity
-    escalate="${TG_ESCALATE_AS:-ask}"
+    escalate="${TG_ESCALATE_AS:-deny}"
     ;;
   *)
     dialect=unknown
@@ -163,9 +178,15 @@ if [ "${#readFloor[@]}" -gt 0 ]; then
 fi
 
 # tg hook always exits 0 and prints one decision. A binary at TG_BIN that exits
-# non-zero, prints nothing, or prints text with no decision would leave the
-# harness without an answer, and a harness that reads no answer runs the tool.
-out="$("$TG_BIN" "${args[@]}" | python3 -c '
+# non-zero, prints nothing, or prints malformed JSON would leave the harness
+# without an answer, and a harness that reads no answer runs the tool.
+# python3 runs with -I (isolated mode) from the sanitized system PATH above so
+# neither a planted binary nor user site-packages can forge an allow decision.
+py_bin="$(type -P python3 2>/dev/null || true)"
+if [ -z "$py_bin" ] || [ ! -x "$py_bin" ]; then
+  static_deny "Tool Guard hook could not run: python3 missing on system PATH"
+fi
+out="$("$TG_BIN" "${args[@]}" | "$py_bin" -I -c '
 import json
 import sys
 

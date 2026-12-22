@@ -50,6 +50,10 @@ func TestProtectedPathShellReasonNamesPrefixAndWord(t *testing.T) {
 			[]hit{{guarded + "/p.yaml", "is inside", guarded}}, nil, nil},
 		{"word the check cannot read", `rm -rf "$(pwd)/x"`,
 			nil, []string{"cannot rule one out", `cannot read the word "$(pwd)/x"`, "protected paths: " + other + ", " + guarded}, nil},
+		{"sed slash does not hijack unresolved var", `cd /tmp; sed -i 's/a/b/' "$f"`,
+			nil, []string{"cannot rule one out", `cannot read the word "$f"`}, []string{`word "/"`}},
+		{"js comment slashes do not hijack jsdoc glob", "cat > foo.ts <<'E'\n// comment\n/** doc */\nE",
+			[]hit{{"/**", "is a pattern that matches", ""}}, nil, []string{`word "//"`}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

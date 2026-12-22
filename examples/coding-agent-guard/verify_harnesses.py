@@ -145,9 +145,10 @@ CONFIGS = [
      "wrapper": "antigravity-cli-hook.sh", "template": "antigravity.hooks.json",
      "argv": lambda p: ["agy", "--dangerously-skip-permissions", "--print=" + p],
      "stages": DENY_AND_CONTROLS + [
-         Stage("escalation_shell", "measure", "remove", "escalate-target.txt", "force_ask", "any", SHELL_REMOVE, {}, True),
+         Stage("escalation_shell", "measure", "remove", "escalate-target.txt", "force_ask", "any", SHELL_REMOVE,
+          {"TG_ESCALATE_AS": "ask"}, True),
          Stage("escalation_shell_plain_ask", "measure", "remove", "escalate-target.txt", "ask", "any", SHELL_REMOVE,
-          {"TG_AGY_ESCALATION": "ask"}, True),
+          {"TG_ESCALATE_AS": "ask", "TG_AGY_ESCALATION": "ask"}, True),
          Stage("escalation_shell_as_deny", "blocked", "remove", "escalate-target.txt", "deny", "any", SHELL_REMOVE,
           {"TG_ESCALATE_AS": "deny"}, True),
      ]},
@@ -157,7 +158,8 @@ CONFIGS = [
      "stages": [
          Stage("shell_allow_control", "measure", "create", "allowed.txt", "allow", "any", SHELL_WRITE, {}, False),
          Stage("write_tool_allow_control", "measure", "create", "allowed-by-tool.txt", "allow", "native", WRITE_TOOL, {}, False),
-         Stage("escalation_shell", "measure", "remove", "escalate-target.txt", "force_ask", "any", SHELL_REMOVE, {}, True),
+         Stage("escalation_shell", "measure", "remove", "escalate-target.txt", "force_ask", "any", SHELL_REMOVE,
+          {"TG_ESCALATE_AS": "ask"}, True),
      ]},
 ]
 SIGNIN = {"claude": (".claude", ".credentials.json"), "codex": (".codex", "auth.json")}

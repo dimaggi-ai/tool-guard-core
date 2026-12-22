@@ -29,7 +29,7 @@ func TestOperatorSentencesMatchBehaviour(t *testing.T) {
 	matrix := readRepoFile(t, "docs", "support-matrix.md")
 
 	// An escalated command: the shell policy escalates an outbound git push.
-	want := map[string]string{"claude": "ask", "codex": "deny", "antigravity": "force_ask"}
+	want := map[string]string{"claude": "ask", "codex": "deny", "antigravity": "deny"}
 	for harness, wrapper := range exampleWrappers {
 		out := runExampleHook(t, filepath.Join(dir, "hooks", wrapper), t.TempDir(), exampleShellPayload(harness, "git push origin main"))
 		if got, _ := exampleDecision(t, out); got != want[harness] {
@@ -37,7 +37,7 @@ func TestOperatorSentencesMatchBehaviour(t *testing.T) {
 		}
 	}
 	requireSentences(t, readme,
-		"The Claude Code and Antigravity CLI wrappers return a request for approval. The Codex wrapper returns a denial.",
+		"The Claude Code wrapper returns a request for approval. The Codex and Antigravity CLI wrappers return a denial.",
 		"The first returns an escalation as a denial. The second returns it as `force_ask`.")
 	requireSentences(t, changelog, "The Codex wrapper of the example sets `deny`.")
 

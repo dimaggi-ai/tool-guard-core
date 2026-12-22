@@ -32,6 +32,16 @@ const maxExplainWords = 4096
 // check reported, and lists the protected paths, so it does not read as if
 // that text were a protected path.
 func shellHitReason(cmd string, prefixes, work []string, detail string) string {
+	reason, _, _, _ := shellHitFinding(cmd, prefixes, work, detail)
+	return reason
+}
+
+// shellHitFinding computes both the human-readable reason and the structured
+// ProtectClass for a shell protected-path violation. Direct hits ("is" /
+// "is inside") are checked across all command words BEFORE any ancestor or
+// pattern match so an earlier ancestor word (e.g. `chmod 700 /home/u; cp ...`)
+// can never mask a literal protected-path write elsewhere in the command.
+func shellHitFinding(cmd string, prefixes, work []string, detail string) (string, ProtectClass, string, string) {
 	type protected struct {
 		shown string
 		forms []string
@@ -44,7 +54,7 @@ func shellHitReason(cmd string, prefixes, work []string, detail string) string {
 		prots = append(prots, protected{filepath.Clean(strings.TrimSpace(p)), expandPrefixes([]string{p})})
 	}
 	if len(prots) == 0 {
-		return shellTargetsPrefix + detail + shellTargetsSuffix
+		return shellTargetsPrefix + detail + shellTargetsSuffix, ProtectClassUnknown, "", ""
 	}
 
 	toks := tokenizeShellZsh(cmd)
@@ -54,7 +64,7 @@ func shellHitReason(cmd string, prefixes, work []string, detail string) string {
 	if !over {
 		bases, over = protectedBases(toks, frags, homeAlts, work, clean)
 		if over {
-			return shellTargetsPrefix + netDirsReason + shellTargetsSuffix
+			return shellTargetsPrefix + netDirsReason + shellTargetsSuffix, ProtectClassCap, "", ""
 		}
 	}
 	progs := map[string]bool{}
@@ -65,9 +75,13 @@ func shellHitReason(cmd string, prefixes, work []string, detail string) string {
 	}
 	// The word the check reported comes first: when it names a protected
 	// path it is the right answer.
-	words := []string{}
+	detailWord := ""
 	if d := strings.TrimSpace(detail); d != "" && !strings.ContainsAny(d, " \t\n") {
-		words = append(words, strings.Trim(d, `"'`))
+		detailWord = strings.Trim(d, `"'`)
+	}
+	words := []string{}
+	if detailWord != "" {
+		words = append(words, detailWord)
 	}
 	for _, t := range toks {
 		if t.kind == tokWord && !t.unresolved && strings.ContainsAny(t.value, " \t") {
@@ -81,33 +95,45 @@ func shellHitReason(cmd string, prefixes, work []string, detail string) string {
 
 	type relation struct {
 		name  string
+		class ProtectClass
 		match func(form string, forms []string) bool
 	}
-	relations := []relation{
-		{"is inside or is", func(form string, forms []string) bool {
+	directRel := relation{
+		name:  "is inside or is",
+		class: ProtectClassDirect,
+		match: func(form string, forms []string) bool {
 			hit, _ := matchLiteralPath(form, forms)
 			return hit && !strings.ContainsAny(form, "*?[")
-		}},
-		{"is a directory above", func(form string, forms []string) bool {
+		},
+	}
+	ancestorRel := relation{
+		name:  "is a directory above",
+		class: ProtectClassAncestor,
+		match: func(form string, forms []string) bool {
 			hit, _ := aboveProtected(form, forms)
 			return hit && !strings.ContainsAny(form, "*?[")
-		}},
-		{"is a pattern that matches", func(form string, forms []string) bool {
+		},
+	}
+	patternRel := relation{
+		name:  "is a pattern that matches",
+		class: ProtectClassPattern,
+		match: func(form string, forms []string) bool {
 			if hit, _ := globTouchesProtected(form, false, forms); hit {
 				return true
 			}
 			hit, _ := globTouchesProtected(form, true, forms)
 			return hit
-		}},
+		},
 	}
-	for _, rel := range relations {
+
+	matchWords := func(rel relation, list []string) (string, string, string) {
 		// Absolute words first, then relative words under the directories
 		// the command changes to and the call runs in. A program name is
 		// read under them only as the exact protected path, as the name
 		// rule does: with the working directory inside a protected one,
 		// every program name would otherwise count.
 		for pass := 0; pass < 2; pass++ {
-			for _, w := range words {
+			for _, w := range list {
 				forms := fragmentForms(w, bases, homeAlts)
 				for i, form := range forms {
 					relative := i > 0 || !(strings.HasPrefix(form, "/") || strings.HasPrefix(form, "~") || windowsVolumeWord(form))
@@ -121,19 +147,55 @@ func shellHitReason(cmd string, prefixes, work []string, detail string) string {
 						if relative && progs[w] && !equalsProtected(form, p.forms) {
 							continue
 						}
-						return shellHitReasonText(w, form, rel.name, p.shown, p.forms)
+						return shellHitReasonText(w, form, rel.name, p.shown, p.forms), shortRaw(w), p.shown
 					}
 				}
 			}
 		}
+		return "", "", ""
+	}
+
+	// 1. Direct literal hits across ALL words always win first (prevents
+	//    masking a literal write behind an earlier ancestor directory hit).
+	if msg, w, p := matchWords(directRel, words); msg != "" {
+		return msg, ProtectClassDirect, w, p
+	}
+	// 2. Check the detector-reported detail word for ancestor or pattern
+	//    before scanning unrelated command words (prevents comments "//" or
+	//    sed "/" from hijacking an unresolved-word or pattern hit).
+	if detailWord != "" {
+		for _, rel := range []relation{ancestorRel, patternRel} {
+			if msg, w, p := matchWords(rel, []string{detailWord}); msg != "" {
+				return msg, rel.class, w, p
+			}
+		}
+	}
+	// 3. Check remaining words for pattern hits, and ancestor hits only when
+	//    detail was not a single unresolved word.
+	if detailWord == "" {
+		if msg, w, p := matchWords(ancestorRel, words); msg != "" {
+			return msg, ProtectClassAncestor, w, p
+		}
+	}
+	if msg, w, p := matchWords(patternRel, words); msg != "" {
+		return msg, ProtectClassPattern, w, p
 	}
 
 	shown := make([]string, 0, len(prots))
 	for _, p := range prots {
 		shown = append(shown, p.shown)
 	}
+	hitDetail := shellHitDetail(detail)
+	cls := ProtectClassUnknown
+	if strings.HasPrefix(hitDetail, "a command ") || strings.HasPrefix(hitDetail, "a link ") {
+		if strings.HasPrefix(hitDetail, "a link ") {
+			cls = ProtectClassLink
+		} else {
+			cls = ProtectClassCap
+		}
+	}
 	return fmt.Sprintf("protected path: no word of the shell command names a protected path, but the check cannot rule one out: %s (protected paths: %s); denied by -protect-paths",
-		shellHitDetail(detail), strings.Join(shown, ", "))
+		hitDetail, strings.Join(shown, ", ")), cls, shortRaw(detailWord), ""
 }
 
 // shellHitReasonText writes the reason for one word that reaches one

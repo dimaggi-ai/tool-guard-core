@@ -232,3 +232,12 @@ func applyReview(rec *domain.DeepEvalRecord, dec, reason string, result *domain.
 	}
 	return "allow", reason, result
 }
+
+// withProtectSeverity ensures an escalated protected-path reason starts with a
+// Severity: high note without duplicating a leading Severity marker.
+func withProtectSeverity(reason string) string {
+	if strings.HasPrefix(strings.TrimSpace(reason), "Severity:") {
+		return reason
+	}
+	return "Severity: high. " + reason
+}

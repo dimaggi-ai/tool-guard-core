@@ -62,65 +62,11 @@ import (
 // OUT OF SCOPE: Unicode-normalizing filesystems and percent-encoded path
 // forms.
 func ViolatesProtectedPaths(env *domain.ActionEnvelope, prefixes []string) (bool, string) {
-	if env == nil || len(prefixes) == 0 {
+	rep := EvaluateProtectedPaths(env, prefixes)
+	if !rep.Violated() {
 		return false, ""
 	}
-	// The check asks the file system about each path once (checkScope).
-	defer checkScope()()
-	// The check reads the file system and can be made slow by a long
-	// command. A check that does not end in protectBudget, or that panics,
-	// is a deny: the caller has a time limit of its own, and past it the
-	// call would run unchecked.
-	type verdict struct {
-		hit    bool
-		reason string
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), protectBudget)
-	defer cancel()
-	done := make(chan verdict, 1)
-	protectRunning.Add(1)
-	go func() {
-		defer protectRunning.Done()
-		defer func() {
-			if r := recover(); r != nil {
-				done <- verdict{true, "protected path: the check failed, so the call is denied by -protect-paths"}
-			}
-		}()
-		check := func(env *domain.ActionEnvelope) (bool, string) {
-			if ctx.Err() != nil {
-				return true, fmt.Sprintf("protected path: the check did not end in %s, so the call is denied by -protect-paths", protectBudget)
-			}
-			hit, reason := violatesProtectedPathsCtx(ctx, env, prefixes)
-			if hit && ctx.Err() == nil {
-				// Name the protected path and the word that reached it,
-				// not whatever text the check that fired returned.
-				params := parseParams(env.Parameters)
-				reason = explainShellReason(reason, firstString(params, "command", "cmd"), prefixes, envelopeWorkDirs(env, params))
-			}
-			return hit, reason
-		}
-		// A Bash command that starts with literal assignments
-		// (`S=/tmp/out; make > $S/log`) is checked as the two texts it can
-		// be: each use holding the assigned value, and each use empty. Both
-		// go through the check, and a deny of either stands. Any other
-		// call is checked as written.
-		for _, reading := range assignReadingEnvelopes(env, prefixes) {
-			if ctx.Err() != nil {
-				return
-			}
-			if hit, reason := check(reading); hit {
-				done <- verdict{hit, reason}
-				return
-			}
-		}
-		done <- verdict{false, ""}
-	}()
-	select {
-	case v := <-done:
-		return v.hit, v.reason
-	case <-ctx.Done():
-		return true, fmt.Sprintf("protected path: the check did not end in %s, so the call is denied by -protect-paths", protectBudget)
-	}
+	return true, rep.Strictest().Reason
 }
 
 // assignReadingEnvelopes returns the envelopes ViolatesProtectedPaths checks
