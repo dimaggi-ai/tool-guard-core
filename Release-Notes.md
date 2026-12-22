@@ -243,10 +243,11 @@ Four limits matter for an operator:
   run blocked the call in 3 of 3 runs with it.
 - The path check can deny a harmless shell command that holds a standalone
   star, such as `python3 -c 'print(2 * 3)'`, when a protected path sits
-  directly in the working directory. With the paths of the example wrapper,
-  that is the home directory. The path check of 0.8.1 did not deny these
-  commands. See the [examples and
-  workarounds](docs/protect.md#a-star-in-the-text-of-a-shell-command).
+  directly in the working directory or in a directory that the command names.
+  A `~` anywhere in the command names the home directory. The example wrapper
+  protects `~/.tool-guard` there, so it denies `git commit -m '* fix HEAD~1'`
+  in any directory. The path check of 0.8.1 did not deny these commands. See
+  the [examples and workarounds](docs/protect.md#a-star-in-the-text-of-a-shell-command).
 
 The results hold for the versions, command lines and stages in the table. A
 different version or permission mode can behave differently.

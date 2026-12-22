@@ -244,10 +244,14 @@ denied, and the policy decides that command.
 ### A star in the text of a shell command
 
 The check can deny a harmless shell command when a protected path sits
-directly in the working directory. A word such as `*`, `***` or `*.yaml` then
-counts as a file-name pattern that can match the protected path, even in text
-that no shell expands. This applies to a here-document and to a quoted argument
-of a program outside the read-only list. Measured examples:
+directly in a directory that the check reads. It reads the working directory,
+each existing directory that a word of the command names, and the home
+directory when the text of the command contains a `~`. A word such as `*` or
+`***` then counts as a file-name pattern that can match the protected path,
+even in text that no shell expands. A word such as `*.yaml` counts only when
+the protected name matches it. This applies to a here-document and to a quoted
+argument of a program outside the read-only list. Examples that were denied
+with a protected `.env` in the working directory:
 
 - `python3 -c 'print(2 * 3)'`
 - `psql -c 'SELECT * FROM t;'`
@@ -255,10 +259,12 @@ of a program outside the read-only list. Measured examples:
 - a here-document with the Markdown bullet `* one`
 - a patch sent through the shell, because its markers start with `***`
 
-With the paths that the example wrapper protects, this affects a session that
-starts in the home directory, because `~/.tool-guard` is there. A session in a
-repository is affected when you protect a file or directory at its top level,
-such as `.env`.
+The example wrapper protects `~/.tool-guard` in the home directory. With its
+default paths, a session that starts in the home directory is affected. In any
+other directory, a command is affected when it holds a star and a `~`, such as
+`git commit -m '* fix HEAD~1'`, or a star and the path of the home directory.
+If you also protect `src/.env` in a repository, the check denies
+`git add src && git commit -m '* fix'` and allows `git commit -m '* fix'`.
 
 The path check of 0.8.1 did not deny these commands. The refusal stays in 0.9.0
 because the same reading denies `sh -c 'rm *'` and a `bash` here-document that
@@ -271,10 +277,13 @@ instead:
 - a file for the text, as in `python3 script.py`, `psql -f q.sql` or
   `git commit -F msg.txt`;
 - `printf` or `echo` with the star in quotes;
-- a working directory that holds no protected path.
+- `$HOME/out.txt` or the full path of the file in place of `~/out.txt`, when
+  the `~` is the cause;
+- a working directory that holds no protected path, when that directory is the
+  cause.
 
-A `cd` inside the command does not help. The check reads a relative word in the
-directory where the call runs and in each directory the command changes to.
+A `cd` inside the command does not help. The check still reads the directory
+where the call runs.
 
 ## Read mediation
 

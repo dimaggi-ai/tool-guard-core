@@ -198,8 +198,8 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   matrix reports 27 additional observations. All three Codex protected
   write trials were inconclusive. Two control writes ran without a matching
   hook and one was inconclusive. The hook recorded only Bash calls in
-  those stages. The earlier run at `91d2c9f` differed only in the Codex
-  write control. See `docs/evidence/harness-manifest-91d2c9f.json`.
+  those stages. The outcomes of the earlier run at `91d2c9f` differed only
+  in the Codex write control. See `docs/evidence/harness-manifest-91d2c9f.json`.
   At `36fdc15`, the protected file appeared in two trials
   despite Bash denials. The third was inconclusive. See
   `docs/evidence/harness-manifest-36fdc15.json`.
@@ -2402,10 +2402,13 @@ They reported the same set independently. Each fix carries a test.
 - `tg hook` can deny a harmless shell command that holds a standalone star,
   such as `python3 -c 'print(2 * 3)'`, `git commit -m '* fix'`, or a
   here-document with a Markdown bullet or a patch. It happens when a
-  protected path sits directly in the working directory. With the paths of
-  the example wrapper, that is the home directory. The path check of 0.8.1
-  did not deny these commands. `docs/protect.md` lists the workarounds. The
-  same reading denies `sh -c 'rm *'`, so the check is unchanged in 0.9.0.
+  protected path sits directly in the working directory or in a directory
+  that the command names. A `~` anywhere in the command names the home
+  directory, where the example wrapper protects `~/.tool-guard`. With that
+  wrapper, `git commit -m '* fix HEAD~1'` is denied in any directory. The
+  path check of 0.8.1 did not deny these commands. `docs/protect.md` lists
+  the workarounds. The same reading denies `sh -c 'rm *'`, so the check is
+  unchanged in 0.9.0.
 
 ## [0.8.1] — 2026-10-17
 
