@@ -246,16 +246,17 @@ denied, and the policy decides that command.
 The check can deny a harmless shell command because its text holds a bare
 star, such as `*` or `***`. It reads the star as a file-name pattern even where
 no shell expands it, for example in a here-document or in a quoted argument of
-`python3 -c`. The star then matches a protected path that sits directly in a
-directory that the check reads. These directories include:
+`python3 -c`. The star can then match a protected path that sits directly in a
+directory that the check reads, such as:
 
 - the working directory;
 - an existing directory that a word of the command names;
-- the home directory, when the command contains a `~`, `$HOME` or a `cd`
-  without an argument.
+- the home directory, when the command contains a `~` or a `cd` without an
+  argument, and in some commands that contain `$HOME`.
 
-A longer pattern, such as `*.yaml` or `src/*`, counts when it matches a
-protected path.
+The pattern `**`, as in `python3 -c 'print(2 ** 3)'`, can also match a protected
+path in a subdirectory. A longer pattern, such as `*.yaml` or `src/*`, can match
+too.
 
 These examples were denied with a protected `.env` in the working directory:
 
@@ -265,9 +266,9 @@ These examples were denied with a protected `.env` in the working directory:
 - a here-document with the Markdown bullet `* one`
 - a patch sent through the shell, because its markers start with `***`
 
-`tg protect claude` and the example wrapper both protect paths directly in the
-home directory. With either of them, `git commit -m '* fix HEAD~1'` is denied in
-any working directory.
+By default, `tg protect claude` and the example wrapper both protect paths
+directly in the home directory. With either of them,
+`git commit -m '* fix HEAD~1'` is denied in any working directory.
 
 The path check of 0.8.1 did not deny these commands. The refusal stays in 0.9.0
 because the same reading denies `sh -c 'rm *'` and a `bash` here-document that
