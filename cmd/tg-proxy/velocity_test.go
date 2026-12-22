@@ -59,7 +59,9 @@ func TestVelocityWindow_HardCap(t *testing.T) {
 // amount must still leave it.
 func TestVelocityWindow_SumsOverTheCap(t *testing.T) {
 	w := &velocityWindow{}
-	start := time.Date(2026, 7, 2, 12, 0, 0, 0, time.UTC)
+	// Half a slot past the hour, so that the end of the window falls inside a
+	// slot: a merged event with the time of its first action would leave early.
+	start := time.Date(2026, 7, 2, 12, 0, 0, 0, time.UTC).Add(velocitySlot / 2)
 	const perHour = 4 * velocityMaxEventsPerKey
 	at := func(i int) time.Time { return start.Add(time.Duration(i) * time.Hour / perHour) }
 

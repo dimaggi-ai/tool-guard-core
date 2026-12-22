@@ -8,8 +8,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/dimaggi-ai/tool-guard-core/pkg/domain"
@@ -144,9 +146,18 @@ func TestReloadSwapsJudgeKeyWithPolicies(t *testing.T) {
 	if err := p.reload(); err != nil {
 		t.Fatal(err)
 	}
+	const versions, workers = 60, 4
+	var evaluations atomic.Int64
+	// After workers+1 more evaluations, one of them started after the call, so
+	// each policy set has a record.
+	awaitEvaluation := func() {
+		for end := evaluations.Load() + workers + 1; evaluations.Load() < end; {
+			runtime.Gosched()
+		}
+	}
 	done := make(chan struct{})
 	var wg sync.WaitGroup
-	for range 4 {
+	for range workers {
 		wg.Go(func() {
 			for {
 				select {
@@ -154,15 +165,41 @@ func TestReloadSwapsJudgeKeyWithPolicies(t *testing.T) {
 					return
 				default:
 					evaluateJudged(t, p)
+					evaluations.Add(1)
+					runtime.Gosched()
 				}
 			}
 		})
+		// An evaluation rarely starts in the moment of a swap. These readers
+		// often do: between two halves of a swap, the evaluator of one policy
+		// set would stand next to the hash of another.
+		wg.Go(func() {
+			sets := map[*engine.Evaluator]string{}
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				p.mu.RLock()
+				eval, set := p.eval, p.policySetHash
+				p.mu.RUnlock()
+				if first, ok := sets[eval]; ok && first != set {
+					t.Errorf("the evaluator of policy set %s is in use for %s", first, set)
+					return
+				}
+				sets[eval] = set
+				runtime.Gosched()
+			}
+		})
 	}
-	for version := 2; version <= 60; version++ {
+	awaitEvaluation()
+	for version := 2; version <= versions; version++ {
 		writePolicy(version)
 		if err := p.reload(); err != nil {
 			t.Error(err)
 		}
+		awaitEvaluation()
 	}
 	close(done)
 	wg.Wait()
@@ -180,8 +217,8 @@ func TestReloadSwapsJudgeKeyWithPolicies(t *testing.T) {
 			t.Fatalf("policy set %s: record has the key %s, want %s", trace.PolicySetHash, record.InputKeyID, engine.JudgeInputKeyID(key))
 		}
 	}
-	if len(sets) < 2 {
-		t.Skipf("no evaluation ran during a reload (%d policy set)", len(sets))
+	if len(sets) != versions {
+		t.Errorf("records of %d policy sets, want %d", len(sets), versions)
 	}
 }
 
