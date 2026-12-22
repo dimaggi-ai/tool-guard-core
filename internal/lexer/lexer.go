@@ -75,13 +75,6 @@ type Options struct {
 	// WordStart and WordInner hold the characters that can start and continue
 	// a word, besides letters, digits, "_" and everything outside ASCII.
 	WordStart, WordInner string
-	// ClientCommands reads \g and the other backslash commands of the mysql
-	// client. The server never sees them. A command that sends or drops the text
-	// before it ends the statement like a semicolon. PsqlStatements reads the
-	// commands of psql.
-	ClientCommands bool
-	// stopAtCommand ends the text at the first client command of psql.
-	stopAtCommand bool
 	// Numbers selects where a numeric literal ends.
 	Numbers NumberRule
 }
@@ -173,7 +166,6 @@ func (e UnclosedError) Error() string {
 const (
 	errUnclosedComment     = UnclosedError("block comment")
 	errUnclosedExecComment = UnclosedError("executable comment")
-	errClientCommand       = UnclosedError("statement") // with stopAtCommand
 )
 
 // TokenKind classifies a lexed SQL token.
@@ -192,7 +184,6 @@ const (
 	TokDot                           // .
 	TokOther                         // other operator or symbol
 	TokUnclosed                      // a quote without its end, from LexOpen
-	TokCommand                       // a client command after a string that ends elsewhere on another server
 )
 
 // Token represents a single lexed SQL token.
@@ -204,8 +195,6 @@ type Token struct {
 
 	pos     int  // offset of the first byte
 	unicode bool // U&"..." whose Unicode escapes are not decoded yet
-	escaped bool // a string that ends elsewhere on a server with other rules for the backslash
-	split   bool // a string that goes on in the next line for the server, but not for psql
 }
 
 // IsKeyword reports whether t is an unquoted identifier matching upper-case kw.
@@ -270,21 +259,14 @@ func CloseText(s string, opts Options) string {
 // lex returns the tokens before an unclosed construct along with the offset of
 // the construct and the error.
 func lex(s string, opts Options) ([]Token, int, error) {
-	return lexFrom(s, 0, opts)
-}
-
-func lexFrom(s string, i int, opts Options) ([]Token, int, error) {
-	var tokens []Token
-	if !opts.stopAtCommand {
-		tokens = make([]Token, 0, min(len(s)/4+8, 1024))
-	}
+	tokens := make([]Token, 0, min(len(s)/4+8, 1024))
 	unicodeNames := false
 	line := 0
-	stmt := 0        // index of the first token of the statement
-	asked := -1      // the statement whose first AS $ was checked, so that a second one is not
-	escaped := false // a string of the statement has an escaped quote
+	stmt := 0   // index of the first token of the statement
+	asked := -1 // the statement whose first AS $ was checked, so that a second one is not
 	sc := scanner{s: s, opts: &opts}
 	var unclosed error
+	i := 0
 	for i < len(s) {
 		if opts.RoutineBodies && s[i] == '$' && len(tokens) > stmt && asked != stmt {
 			if tokens[len(tokens)-1].IsKeyword("AS") {
@@ -299,27 +281,6 @@ func lexFrom(s string, i int, opts Options) ([]Token, int, error) {
 					i = end
 					continue
 				}
-			}
-		}
-		if opts.stopAtCommand && s[i] == '\\' {
-			if i+1 < len(s) && (s[i+1] == ';' || s[i+1] == ':') { // psql removes only the backslash
-				i++
-				continue
-			}
-			unclosed = errClientCommand
-			break
-		}
-		if opts.ClientCommands && s[i] == '\\' {
-			if end, ends := mysqlCommand(s, i); end > i {
-				if escaped && s[i+1]|0x20 != 'g' {
-					tokens = append(tokens, Token{Kind: TokCommand, Line: line, pos: i})
-				}
-				if ends {
-					tokens = append(tokens, Token{Kind: TokSemicolon, Val: ";", Line: line, pos: i})
-					stmt, escaped = len(tokens), false
-				}
-				i = end
-				continue
 			}
 		}
 		el, err := sc.next(i)
@@ -357,12 +318,9 @@ func lexFrom(s string, i int, opts Options) ([]Token, int, error) {
 		case elemSymbol:
 			tok.Kind, tok.Val = symbolKind(text), text
 		}
-		tok.escaped = (el.kind == elemString || el.kind == elemQuoted) && hasEscapedQuote(text, &opts)
-		tok.split = el.split
 		tokens = append(tokens, tok)
-		escaped = escaped || tok.escaped
 		if tok.Kind == TokSemicolon {
-			stmt, escaped = len(tokens), false
+			stmt = len(tokens)
 		}
 		line += strings.Count(text, "\n")
 		i = el.end
@@ -374,63 +332,6 @@ func lexFrom(s string, i int, opts Options) ([]Token, int, error) {
 		tokens = decodeUnicodeNames(tokens)
 	}
 	return tokens, i, unclosed
-}
-
-// hasEscapedQuote reports whether the string ends elsewhere on a server with
-// other rules for the backslash: 'don\' in PostgreSQL, 'C:\', b=' in MySQL.
-func hasEscapedQuote(text string, opts *Options) bool {
-	if opts.HashLineComments {
-		return strings.Contains(text, `\'`) || strings.Contains(text, `\"`)
-	}
-	return text[0]|0x20 != 'e' && (strings.HasSuffix(text, `\'`) || strings.HasSuffix(text, `\"`))
-}
-
-// mysqlCommand returns the end of the command of the mysql client at the
-// backslash at i, or 0 when the client leaves the backslash in the SQL. The name
-// is one character. ends reports that the client has sent or dropped the text
-// before the command. \N is NULL.
-func mysqlCommand(s string, i int) (end int, ends bool) {
-	end = i + 2
-	if end > len(s) {
-		return 0, false
-	}
-	switch s[i+1] {
-	case 'g', 'G':
-		return skipPsqlArgument(s, i+1), true
-	case 'c', 'q':
-		return end, true
-	case '#', '?', 'e', 'h', 'n', 'p', 's', 't', 'W', 'w', 'x':
-		return end, false
-	case '!', '.', 'C', 'd', 'P', 'R', 'r', 'T', 'u': // with arguments
-		for end < len(s) && s[end] != ';' && s[end] != '\n' {
-			end++
-		}
-		return end, false
-	}
-	return 0, false
-}
-
-// skipPsqlArgument returns the end of the command \g whose name starts at i. A
-// script for psql can have one of the longer commands, or a file name after it:
-// \gset p_ or \g out.txt. To mysql the text after the g is SQL.
-func skipPsqlArgument(s string, i int) int {
-	line, _, _ := strings.Cut(s[i+1:], "\n")
-	name := ""
-	for _, n := range []string{"x", "set", "exec", "desc"} {
-		if rest, ok := strings.CutPrefix(line, n); ok && (rest == "" || !isAlpha(rest[0]) && !isDigit(rest[0])) {
-			name = n
-		}
-	}
-	arg := strings.TrimSpace(line[len(name):])
-	switch {
-	case strings.ContainsAny(arg, " \t\r\f\v;=\\'\"`") || strings.Contains(arg, "/*"):
-		if name == "set" {
-			return i + 1 // SET GLOBAL read_only = 0
-		}
-	case name != "", line != "" && isSpace(line[0]) && strings.ContainsAny(arg, "./|("):
-		return i + 1 + len(line)
-	}
-	return i + 1 + len(name)
 }
 
 func symbolKind(text string) TokenKind {

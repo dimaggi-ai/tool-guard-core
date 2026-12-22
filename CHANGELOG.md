@@ -918,34 +918,39 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 - The reversibility classifier also ends a statement where a command-line
   client ends it: at a backslash command that sends, such as `\g` in `psql` and
   `mysql`, at a line with only `/` or `go` in `sqlite3` before 3.55, and at a
-  `GO` line in T-SQL. In `psql` the other backslash commands are not a part of
-  the SQL. `SELECT 'a\'; DROP TABLE t \zzz 'a` is therefore `irreversible`:
-  `psql` drops the table. Where the version or the settings of `psql` decide how
-  the text goes on, the worst reading counts.
-- Some commands of `psql` work in one version or mode only, read the lines after
-  them, or set a variable: `\startpipeline`, `\prompt` and `\set` are examples. A
-  text with such a command is `unknown` when `psql` can read a word such as
-  `DROP` or `UPDATE` in it as SQL that the other rules take for a part of a
-  string or a comment. A text that turns on the single-line or the single-step
-  mode of `psql` is always `unknown`.
+  `GO` line in T-SQL.
+- `psql` and `mysql` take their own commands out of the text and join what
+  stands around them. The classifier now reads the text as each client sends
+  it. It follows `\g`, `\gx`, `\G`, `\r`, `\t` and `\watch`, and a backslash
+  before a name that is no command. `SELECT 'a\'; DROP TABLE t \nn 'a` is
+  therefore `irreversible`: `psql` drops the table.
+- A text with any other client command outside quotes is at least `unknown`, and
+  the shipped floor escalates it. Examples are `\gset`, `\gexec`, `\g out.txt`,
+  `\echo`, `\set`, `\i` and `\!` in `psql`, and `\.`, `\d`, `source`,
+  `delimiter` and `prompt` in `mysql`. Such a command can read a file, set a
+  variable or start a mode, and the server then gets other SQL than the text
+  shows. 0.8.1 reported `SELECT 1 \gexec` as `reversible`.
 - A PostgreSQL string such as `E'a'` can go on with a second quoted part in the
-  next line. The server keeps the backslash escapes there, `psql` does not, so
-  the two end the string in different places. Both readings now count.
+  next line. The server keeps the backslash escapes there and `psql` does not. A
+  text in which the second part has an escaped quote is `unknown`.
 - A setting before a `GO` line is judged alone, so `SET NOCOUNT ON`, a `GO` line
   and `SELECT 1` are `unknown`, and the shipped floor escalates them. 0.8.1
   reported `recoverable`.
+- The reversibility classifier can be too strict with these texts:
+  - A MySQL string in an `UPDATE` with an escaped quote directly before another
+    escape, as in `SET a = 'the dogs\'\n' WHERE id = 1`, is `irreversible`.
+    `psql` ends the statement before the `WHERE` and would change all rows.
+    0.8.1 reported `recoverable`.
+  - A name of SQL Server with a backslash before `d`, `e`, `C`, `P` or `T`, as
+    in `[CORP\dave]`, is `unknown`. In `mysql` these are client commands. 0.8.1
+    reported `reversible` or `recoverable`.
 - The reversibility classifier still has these limits from 0.8.1:
-  - It does not read what a client command itself runs or loads, as with
-    `\gexec`, `\copy`, `\i` and `\!`, or the value of a `psql` variable.
-  - It does not know the commands that `sqlite3`, `sqlcmd` and `mysql` accept
-    without a backslash at the start of a line, such as `.read`, `:r` and
-    `source`.
+  - It does not know the commands that `sqlite3` and `sqlcmd` accept without a
+    backslash at the start of a line, such as `.read` and `:r`.
+  - It does not know the options and settings of the client: `psql -S`, a `psql`
+    variable set outside the text, or `mysql --named-commands`.
   - It does not know the client encoding. In SJIS and similar encodings, the
     second byte of a character can be a backslash.
-  - An `UPDATE` or a `DELETE` without a `WHERE` counts as `recoverable` when a
-    `psql` command follows a string that ends with an escaped quote. The usual
-    reason is a MySQL string such as `SET a = 'don\'t\n' WHERE id = 1`. `psql`
-    would change all rows of `UPDATE t SET a = 'x\' \zzz ' WHERE id = 1`.
 - The reversibility classifier reports `SELECT ... INTO`, which creates a table
   or a file, as `recoverable`. 0.8.1 reported `reversible`. In T-SQL, an
   `INSERT` can take its rows from a `DELETE`, `UPDATE` or `MERGE` in

@@ -305,8 +305,9 @@ the maintainers with AI models, not an independent audit.
   `mysql`, `sqlite3` or `sqlcmd` ends it, for example at `\g` or a `GO` line. A
   T-SQL script in a `sql` parameter that starts with `SET NOCOUNT ON` or `USE
   db` and a `GO` line now needs approval, because the classifier does not know
-  what these statements change. The changelog lists the client commands that the
-  floor does not read.
+  what these statements change. So does SQL with a client command such as `\i`,
+  `\set` or `\gexec`, because the server can then get other SQL than the text
+  shows. The changelog lists the limits.
 - The image fetch of `llm_classify` no longer connects to 6to4, NAT64, Teredo
   and reserved addresses.
 - A numeric limit on a parameter now fires when the value is `NaN`, infinite

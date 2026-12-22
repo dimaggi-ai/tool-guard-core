@@ -15,29 +15,36 @@ import (
 //
 // The class does not depend on the parsers linked into the binary.
 func sqlServerReversibility(sql string) ReversibilityClass {
+	psql, ok := lexer.PsqlText(sql)
+	mysql, certain := lexer.MySQLTexts(sql)
 	class := Reversible
-	for _, opts := range []lexer.Options{lexer.PostgresOptions, lexer.MSSQLOptions, lexer.SQLiteOptions} {
-		class = worst(class, sqlReadingReversibility(sql, opts))
+	if !ok || !certain {
+		class = Unknown // a client command with an effect that the text does not show
 	}
+	class = worst(class, sqlReadingReversibility(psql, lexer.PostgresOptions))
+	class = worst(class, sqlReadingReversibility(sql, lexer.MSSQLOptions))
+	class = worst(class, sqlReadingReversibility(sql, lexer.SQLiteOptions))
 
-	// A version comment is SQL for one MySQL server and a comment for another.
-	servers, err := lexer.MySQLServers(sql)
-	if err != nil {
-		return worst(class, Unknown)
-	}
 	modes := []lexer.Options{lexer.MySQLOptions}
 	if strings.Contains(sql, `\"`) {
 		modes = append(modes, lexer.MySQLANSIOptions)
 	}
 	for _, opts := range modes {
 		seen := map[string]bool{}
-		for _, server := range servers {
-			// With an unclosed quote the server still runs the statements before
-			// it, so the error does not matter here.
-			reading, _ := server.Read(sql, opts)
-			if !seen[reading] {
-				seen[reading] = true
-				class = worst(class, sqlReadingReversibility(reading, opts))
+		for _, text := range mysql {
+			// A version comment is SQL for one server and a comment for another.
+			servers, err := lexer.MySQLServers(text)
+			if err != nil {
+				return worst(class, Unknown)
+			}
+			for _, server := range servers {
+				// With an unclosed quote the server still runs the statements before
+				// it, so the error does not matter here.
+				reading, _ := server.Read(text, opts)
+				if !seen[reading] {
+					seen[reading] = true
+					class = worst(class, sqlReadingReversibility(reading, opts))
+				}
 			}
 		}
 	}
@@ -45,23 +52,11 @@ func sqlServerReversibility(sql string) ReversibilityClass {
 }
 
 // sqlReadingReversibility returns the worst class of the statements that a
-// server with these lexical rules finds in sql and can run, whether an
-// application or the command-line client of the server sends it.
+// server with these lexical rules finds in sql and can run.
 func sqlReadingReversibility(sql string, opts lexer.Options) ReversibilityClass {
 	class := Reversible
-	var stmts [][]lexer.Token
-	if opts.DollarQuotes { // PostgreSQL
-		var words []bool
-		var ok bool
-		if stmts, words, ok = lexer.PsqlStatements(sql); !ok || hidesPostgresWrite(sql, words) {
-			class = Unknown
-		}
-	} else {
-		opts.RoutineBodies = true
-		opts.ClientCommands = opts.HashLineComments
-		stmts = lexer.SplitStatements(lexer.LexOpen(sql, opts), opts.SplitGO)
-	}
-	for _, stmt := range stmts {
+	opts.RoutineBodies = !opts.DollarQuotes
+	for _, stmt := range lexer.SplitStatements(lexer.LexOpen(sql, opts), opts.SplitGO) {
 		class = worst(class, sqlSentReversibility(stmt, opts))
 		if !opts.SQLiteVariables {
 			continue
@@ -77,40 +72,6 @@ func sqlReadingReversibility(sql string, opts lexer.Options) ReversibilityClass 
 	return class
 }
 
-// hidesPostgresWrite reports whether sqlSkeleton takes a word for a part of a
-// string or a comment that psql can read outside of them, and that starts a
-// statement with an effect. words marks the words that psql can read.
-func hidesPostgresWrite(sql string, words []bool) bool {
-	if words == nil {
-		return false
-	}
-	skeleton := sqlSkeleton(sql)
-	for i, isWord := range words {
-		if !isWord || skeleton[i] != ' ' {
-			continue
-		}
-		end := i
-		for end < len(sql) && isSQLWordByte(sql[end]) {
-			end++
-		}
-		if end-i <= len("CHECKPOINT") && postgresWrites[strings.ToUpper(sql[i:end])] {
-			return true
-		}
-	}
-	return false
-}
-
-// postgresWrites holds the words that start a PostgreSQL statement, or a part of
-// one, that does more than read.
-var postgresWrites = map[string]bool{
-	"ALTER": true, "CALL": true, "CHECKPOINT": true, "CLUSTER": true, "COMMENT": true, "COPY": true,
-	"CREATE": true, "DELETE": true, "DISCARD": true, "DO": true, "DROP": true, "EXECUTE": true,
-	"GRANT": true, "IMPORT": true, "INSERT": true, "INTO": true, "LOAD": true, "LOCK": true,
-	"MERGE": true, "NOTIFY": true, "REASSIGN": true, "REFRESH": true, "REINDEX": true, "REPACK": true,
-	"RESET": true, "REVOKE": true, "SECURITY": true, "SET": true, "TRUNCATE": true, "UPDATE": true,
-	"VACUUM": true,
-}
-
 // sqliteStatements holds the words that start a statement of SQLite.
 var sqliteStatements = map[string]bool{
 	"ALTER": true, "ANALYZE": true, "ATTACH": true, "BEGIN": true, "COMMIT": true, "CREATE": true,
@@ -121,25 +82,11 @@ var sqliteStatements = map[string]bool{
 
 // sqlSentReversibility returns the class of one statement that a client sends,
 // or Reversible when the server rejects it.
-//
-// An UPDATE or a DELETE without a WHERE counts as Recoverable when a client
-// command follows an escaped quote. The usual reason is a string of MySQL:
-// UPDATE t SET a = 'don\'t\n' WHERE id = 1.
 func sqlSentReversibility(stmt []lexer.Token, opts lexer.Options) ReversibilityClass {
-	isCommand := func(tok lexer.Token) bool { return tok.Kind == lexer.TokCommand }
-	cut := slices.ContainsFunc(stmt, isCommand)
-	if cut {
-		stmt = slices.DeleteFunc(slices.Clone(stmt), isCommand)
-	}
 	if sqlNeverRuns(stmt, opts) {
 		return Reversible
 	}
-	class := sqlTokensReversibility(stmt, opts)
-	if cut && class == Irreversible && (stmt[0].IsKeyword("UPDATE") || stmt[0].IsKeyword("DELETE")) &&
-		!slices.ContainsFunc(sqlWordsWithDepth(sqlCode(stmt)), func(w sqlWord) bool { return w.depth == 0 && w.up == "WHERE" }) {
-		return Recoverable
-	}
-	return class
+	return sqlTokensReversibility(stmt, opts)
 }
 
 // sqlRunsOn reports whether the server of a sqlguard dialect can run sql.
@@ -178,6 +125,9 @@ func sqlNeverRuns(stmt []lexer.Token, opts lexer.Options) bool {
 	if !opts.SplitGO && declaresXMLNamespaces(stmt[first:]) {
 		return true
 	}
+	if opts.HashLineComments && stmt[first].IsKeyword("X") { // MySQL gets that from the \gx of psql
+		return true
+	}
 	depth, brackets := 0, 0
 	for i, tok := range stmt {
 		switch tok.Kind {
@@ -201,6 +151,9 @@ func sqlNeverRuns(stmt []lexer.Token, opts lexer.Options) bool {
 				if (next.Kind == lexer.TokString || next.IsQuoted()) && !(opts.SplitGO && startsItem(stmt[:i])) {
 					return true
 				}
+				if opts.HashLineComments && next.Val != "N" { // MySQL has only \N
+					return true
+				}
 			case "$":
 				if next.Kind == lexer.TokOther && next.Val == "$" {
 					return true
@@ -216,11 +169,16 @@ func sqlNeverRuns(stmt []lexer.Token, opts lexer.Options) bool {
 				}
 				brackets++
 			case "]":
-				brackets--
+				if brackets--; brackets < 0 {
+					return true
+				}
 			}
 		}
 	}
 	if opts.DollarQuotes && postgresRejects(stmt[first:]) {
+		return true
+	}
+	if (opts.DollarQuotes || opts.HashLineComments) && hasWordAfterString(stmt[first:]) {
 		return true
 	}
 	// In PostgreSQL a semicolon can stand in parentheses: CREATE RULE ... DO
@@ -251,6 +209,48 @@ func postgresRejects(stmt []lexer.Token) bool {
 		return len(stmt) < 3 || !postgresObjects[stmt[1].Upper]
 	}
 	return false
+}
+
+// hasWordAfterString reports whether an UPDATE has a word in its SET list that
+// cannot follow the string or the quoted name before it. PostgreSQL reads
+// 'don\'t' from MySQL like that, and MySQL reads 'C:\', b = 'D:' like that.
+func hasWordAfterString(stmt []lexer.Token) bool {
+	if !stmt[0].IsKeyword("UPDATE") {
+		return false
+	}
+	depth, set := 0, false
+	for i, tok := range stmt {
+		switch tok.Kind {
+		case lexer.TokLParen:
+			depth++
+		case lexer.TokRParen:
+			depth--
+		case lexer.TokIdent:
+			if depth != 0 {
+				continue
+			}
+			switch {
+			case tok.Upper == "SET":
+				set = true
+			case tok.Upper == "FROM" || tok.Upper == "WHERE" || tok.Upper == "INTERVAL":
+				return false // a unit such as DAY can follow INTERVAL '1'
+			case set && (stmt[i-1].Kind == lexer.TokString || stmt[i-1].IsQuoted()) && !afterString[tok.Upper]:
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// afterString holds the words that can follow a string in the SET list of an
+// UPDATE in PostgreSQL or MySQL.
+var afterString = map[string]bool{
+	"AND": true, "AT": true, "BETWEEN": true, "COLLATE": true, "DIV": true, "ELSE": true,
+	"END": true, "ESCAPE": true, "ILIKE": true, "IN": true, "IS": true, "ISNULL": true,
+	"LIKE": true, "LIMIT": true, "MEMBER": true, "MOD": true, "NOT": true, "NOTNULL": true,
+	"OPERATOR": true, "OR": true, "ORDER": true, "OVERLAPS": true, "REGEXP": true,
+	"RETURNING": true, "RLIKE": true, "SIMILAR": true, "SOUNDS": true, "THEN": true,
+	"UESCAPE": true, "WHEN": true, "XOR": true,
 }
 
 // postgresObjects holds the words that can follow DROP in PostgreSQL.

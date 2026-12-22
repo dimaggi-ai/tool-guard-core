@@ -195,54 +195,45 @@ func TestSQLReversibilityOfBatches(t *testing.T) {
 // server can read all of a text as a harmless SELECT with a quoted value, while
 // the client of another one sends a statement from inside it.
 func TestSQLReversibilityOfSentStatements(t *testing.T) {
+	statements := map[string]ReversibilityClass{
+		"DROP TABLE t":               Irreversible,
+		"TRUNCATE t":                 Irreversible,
+		"DELETE FROM t":              Irreversible,
+		"DELETE FROM t WHERE id = 1": Recoverable,
+		"INSERT INTO t VALUES (1)":   Recoverable,
+		"CALL p()":                   Unknown,
+		"SELECT 1":                   Reversible,
+		"WITH d AS (DELETE FROM t WHERE id = 1 RETURNING *) SELECT * FROM d": Irreversible,
+	}
+	type context struct {
+		before, send, after string
+	}
 	eachParserSet(t, func(t *testing.T) {
-		for _, tc := range []struct {
-			before, send, after string
-		}{
+		for _, tc := range []context{
 			{`SELECT 'a\'; `, " \\g\n", "SELECT 'a"},
 			{`SELECT 'a\'; `, " \\gx\n", "SELECT 'a"},
+			{`SELECT 'a\'; `, " \\watch 5\n", "SELECT 'a"},
 			{"SELECT 'a\\' \\g\n", " \\g\n", "SELECT 'a"},
+			{"SELECT 'a\\' \\r\n", " \\g\n", "SELECT 'a"},
+			{"SELECT 'a\\' \\t\n\\g\n", " \\g\n", "SELECT 'a"},
+			{`SELECT 'a\'; SELECT 1 \; `, " \\g\n", "SELECT 'a"},
 			{`SELECT * FROM f WHERE p = 'C:\'; `, " \\g\n", "SELECT 'a"},
-			{"SELECT 1 # c; ", ` \g x `, "'a"},
+			{`SELECT 'a\'; `, " \\'a", ""},
+			{`SELECT 'a\'; `, `\G `, "'a"},
 			{"SELECT 1 # c; ", " \\g\n", "SELECT 'a"},
 			{"SELECT 1--1; ", ` \G `, "SELECT 'a"},
 			{"SELECT 1 /* /* */; ", " \\G\n", "SELECT '*/"},
+			{"SELECT 1 /* /* */; ", " \\gx\n", "SELECT '*/"},
 			{"SELECT 1 AS $$; ", " \\G\n", "SELECT 'a $$"},
+			{"SELECT 1 AS $$ \\c ", ` \g`, "SELECT 'a $$"},
 			{"SELECT 'a\\'; ", "\n/\n", "SELECT '*/"},
 			{"SELECT 1 AS [a]]\nGO\n", "\nGO\n", "'a"},
-			{`SELECT 'a\'; `, `\G `, "'a"},
-			{`SELECT 'a\'; `, ` \echo `, "'a"},
-			{`SELECT 'a\'; `, " \\x\n\\zzz ", "'a"},
-			{`SELECT 'a\'; `, ` \! `, `x \\ 'a`},
-			{`SELECT 'a\'; `, ` \echo '\\ ' `, `\\ ; SELECT 'a`},
-			{`SELECT 'a\'; `, " \\'a", ""},
-			{"SELECT 'a\\' \\x\n\\g\n", " \\g\n", "SELECT 'a"},
-			{"SELECT 'a\\' \\r\n", " \\g\n", "SELECT 'a"},
-			{"SELECT 1 AS $$; ", ` \! `, "'a"},
-			{"SELECT 1 AS $$ \\c ", ` \g`, "SELECT 'a $$"},
-			// The arguments of a psql command end at the next command.
-			{`SELECT 'a\'; `, " \\x \\g\n", "SELECT 'a"},
-			{`SELECT 'a\'; `, " \\bind \\g\n", "SELECT 'a"},
-			{`SELECT 'a\'; `, " \\pset x \\x \\g\n", "SELECT 'a"},
-			{`SELECT 'a\'; `, " \\q\n", "SELECT 'a"},
-			{`SELECT 'a\'; SELECT 1 \x \; `, " \\g\n", "SELECT 'a"},
-			{`SELECT 'a\'; \x \\ `, ` \zzz \\ `, "'a"},
-			{`SELECT 'a\'; `, "\n\\if false\n`\n\\endif\n; ", "SELECT 'a"},
-			{"SELECT 'a\\' \\zzz ;\n\\g\n", " \\g\n", "SELECT 'a"},
-			// mysql has names of one letter, and sends the rest when it quits.
-			{"SELECT 1 /* /* */; ", " \\gx\n", "SELECT '*/"},
-			{"SELECT 1 /* /* */; ", " \\q\n", "SELECT '*/"},
+			// The mysql client opens no quote after an unknown command.
+			{`SELECT 1 \"; `, "; ", "-- \""},
+			{`SELECT 1 \'; `, "; ", "-- '"},
+			{"SELECT 1 \\`; ", "; ", "-- `"},
 		} {
-			for statement, want := range map[string]ReversibilityClass{
-				"DROP TABLE t":               Irreversible,
-				"TRUNCATE t":                 Irreversible,
-				"DELETE FROM t":              Irreversible,
-				"DELETE FROM t WHERE id = 1": Recoverable,
-				"INSERT INTO t VALUES (1)":   Recoverable,
-				"CALL p()":                   Unknown,
-				"SELECT 1":                   Reversible,
-				"WITH d AS (DELETE FROM t WHERE id = 1 RETURNING *) SELECT * FROM d": Irreversible,
-			} {
+			for statement, want := range statements {
 				if statement == "CALL p()" && (strings.HasPrefix(tc.send, "\n/") || strings.HasPrefix(tc.send, "\nGO")) {
 					continue // only SQLite reads these lines so, and it has no CALL
 				}
@@ -252,26 +243,52 @@ func TestSQLReversibilityOfSentStatements(t *testing.T) {
 				}
 			}
 		}
+		// The text does not show what these commands do. The class is at least
+		// unknown.
+		for _, tc := range []context{
+			{"SELECT 1 # c; ", ` \g x `, "'a"},
+			{`SELECT 'a\'; `, ` \echo `, "'a"},
+			{`SELECT 'a\'; `, " \\x\n\\zzz ", "'a"},
+			{`SELECT 'a\'; `, ` \! `, `x \\ 'a`},
+			{`SELECT 'a\'; `, ` \echo '\\ ' `, `\\ ; SELECT 'a`},
+			{`SELECT 'a\'; `, " \\bind \\g\n", "SELECT 'a"},
+			{`SELECT 'a\'; `, " \\pset x \\x \\g\n", "SELECT 'a"},
+			{`SELECT 'a\'; `, "\n\\if false\n`\n\\endif\n; ", "SELECT 'a"},
+			{`SELECT 'a\'; \x \\ `, ` \zzz \\ `, "'a"},
+			{"SELECT 1 AS $$; ", ` \! `, "'a"},
+			{"SELECT 1 /* /* */; ", " \\e\n", "SELECT '*/"},
+			{"", " \\gset\n", ""},
+			{"", " \\gexec\n", ""},
+			{"", " \\g out.txt\n", ""},
+			{"\\i f.sql\n", "", ""},
+			{"\\copy t FROM f\n", "", ""},
+			{"source f.sql\n", "", ""},
+			{"\\d //\n", "//", ""},
+		} {
+			for statement := range statements {
+				sql := tc.before + statement + tc.send + tc.after
+				if got := sqlReversibility(sql); got != Unknown && got != Irreversible {
+					t.Errorf("sqlReversibility(%q) = %q, want at least %q", sql, got, Unknown)
+				}
+			}
+		}
 		for sql, want := range map[string]ReversibilityClass{
 			"SELECT 1 \\g\nCALL p()":                               Unknown,
 			`SELECT * FROM t\G`:                                    Reversible,
-			"SELECT 1 \\gset\nSELECT 2 \\gx":                       Reversible,
-			`SELECT * FROM t WHERE a = 'don\'t; drop it'`:          Reversible,
-			`SELECT * FROM t WHERE a = '\g DROP TABLE t'`:          Reversible,
-			`UPDATE t SET a = 'don\'t\nstop' WHERE id = 1`:         Recoverable,
-			`UPDATE t SET a = 'the dogs\' bowl\r\n' WHERE id = 1`:  Recoverable,
-			`UPDATE t SET a = "say \"hi\" now\n" WHERE id = 1`:     Recoverable,
-			`UPDATE t SET a = \N WHERE id = 1`:                     Recoverable,
+			"SELECT 1 \\gx\nSELECT 2 \\gx":                         Reversible,
+			"SELECT 1;\n\\dt\nSELECT 2;":                           Unknown, // as in 0.8.1
+			"SELECT 1\n\\t\n;":                                     Reversible,
+			"\\dt\nSELECT 1;":                                      Unknown, // as in 0.8.1
 			"SELECT a FROM t WHERE b = 'x' -- \\g DELETE FROM t\n": Reversible,
 
 			// What follows an escaped quote still counts.
-			`WITH s AS (SELECT 'a\'), d AS (DELETE FROM t RETURNING *) SELECT * FROM d \zzz ') SELECT * FROM s`: Irreversible,
-			`SELECT 'a\' AS b INTO nt \zzz '`:                 Recoverable,
-			"SELECT 1--1; DROP USER 'it\\'s' \\p\n;":          Irreversible,
-			`SELECT 'a\'b' INTO OUTFILE '/tmp/x' \p;`:         Recoverable,
-			`UPDATE t SET a = 'x\' \zzz ' WHERE id = 1`:       Recoverable, // Irreversible in psql
-			`UPDATE t SET a = 'it\'s x\r y' WHERE id = 1`:     Recoverable,
-			`UPDATE t SET a = 'it\'s x\watch y' WHERE id = 1`: Recoverable,
+			`WITH s AS (SELECT 'a\'), d AS (DELETE FROM t RETURNING *) SELECT * FROM d \n ') SELECT * FROM s`: Irreversible,
+			`SELECT 'a\' AS b INTO nt \n '`:                                   Recoverable,
+			"SELECT 1--1; DROP USER 'it\\'s' \\p\n;":                          Irreversible,
+			`SELECT 'a\'b' INTO OUTFILE '/tmp/x' \p;`:                         Recoverable,
+			`SELECT 'a\'; WITH d AS (SELECT 1) DELETE FROM t WHERE true \n '`: Irreversible,
+			`SELECT 'a\'; DELETE FROM t WHERE true \n '`:                      Irreversible,
+			`SELECT 'a\'; DELETE FROM t WHERE id = 1 \n '`:                    Recoverable,
 
 			// Everything except an older sqlite3 shell reads a line with / as a
 			// division.
@@ -281,16 +298,36 @@ func TestSQLReversibilityOfSentStatements(t *testing.T) {
 			"SELECT SUM(a)\n/\nCOUNT(*) FROM t":                                          Reversible,
 			"SELECT 1--1; REPLACE INTO t SELECT 4, 5":                                    Recoverable,
 
-			// Strings of MySQL, with words that start a statement.
+			// Strings of MySQL, some with words that start a statement.
+			`SELECT * FROM t WHERE a = 'don\'t; drop it'`:                                 Reversible,
+			`SELECT * FROM t WHERE a = '\g DROP TABLE t'`:                                 Reversible,
+			`SELECT a FROM t WHERE b = 'it\'s; update the page\n'`:                        Reversible,
 			`INSERT INTO posts VALUES ('<p>Don\'t &nbsp;update the page, it\'s new</p>')`: Recoverable,
 			"INSERT INTO posts VALUES ('It\\'s new.\\r\ndrop the old one, it\\'s gone')":  Recoverable,
 			`INSERT INTO posts VALUES (1, '\'\r\n truncate \\ drop table t \0')`:          Recoverable,
 			`INSERT INTO posts VALUES ('He\'s in; call me\nor \"truncate\" it', 1)`:       Recoverable,
-			`SELECT a FROM t WHERE b = 'it\'s; update the page\n'`:                        Reversible,
-			"SELECT 1 \\gset p_":                            Reversible,
-			"SELECT 1 \\g out.txt\n":                        Reversible,
-			`UPDATE t SET a = COALESCE(b, \N) WHERE id = 1`: Recoverable,
-			`DELETE FROM [srv\inst].db.dbo.t WHERE id = 1`:  Recoverable,
+			`UPDATE t SET a = 'don\'t\nstop' WHERE id = 1`:                                Recoverable,
+			`UPDATE t SET a = 'it\'s x\r y' WHERE id = 1`:                                 Recoverable,
+			`UPDATE t SET a = 'it\'s \d+' WHERE id = 1`:                                   Recoverable,
+			`UPDATE t SET a = "say \"hi\" now\n" WHERE id = 1`:                            Recoverable,
+			`UPDATE t SET a = "say \"hi\"\n" WHERE id = 1`:                                Recoverable,
+			`UPDATE t SET a = 'C:\\data\\', b = 'D:\\' WHERE id = 1`:                      Recoverable,
+			`UPDATE t SET a = \N WHERE id = 1`:                                            Recoverable,
+			`UPDATE t SET a = COALESCE(b, \N) WHERE id = 1`:                               Recoverable,
+			// psql cuts these inside the string. After \r nothing is left to
+			// send. In the next two rows it would change all rows.
+			`UPDATE t SET a = 'the dogs\' bowl\r\n' WHERE id = 1`: Recoverable,
+			`UPDATE t SET a = 'the dogs\'\n' WHERE id = 1`:        Irreversible,
+			`UPDATE t SET a = 'x\' \zzz ' WHERE id = 1`:           Irreversible,
+			`UPDATE t SET a = 'it\'s x\watch y' WHERE id = 1`:     Unknown,
+
+			// Names of SQL Server.
+			`SELECT * FROM [srv\inst].db.dbo.t WHERE id = 1`:   Reversible,
+			`DELETE FROM [srv\inst].db.dbo.t WHERE id = 1`:     Recoverable,
+			`CREATE USER [CORP\carol] FOR LOGIN [CORP\carol];`: Recoverable,
+			`ALTER ROLE r ADD MEMBER [CORP\jsmith];`:           Recoverable,
+			`GRANT SELECT ON t TO [CORP\svc-sql];`:             Recoverable,
+			`GRANT SELECT ON t TO [CORP\dave];`:                Unknown, // \d sets the delimiter of mysql
 		} {
 			if got := sqlReversibility(sql); got != want {
 				t.Errorf("sqlReversibility(%q) = %q, want %q", sql, got, want)
@@ -299,39 +336,89 @@ func TestSQLReversibilityOfSentStatements(t *testing.T) {
 	})
 }
 
-// Whether some commands of psql fail, and what they read, depends on its version
-// and its modes. The text is unknown when only psql reads a word such as DROP in
-// it outside quotes.
-func TestSQLReversibilityOfUncertainPsqlCommands(t *testing.T) {
+// Each of these texts has a write that psql, mysql or mariadb sent to a server
+// in a test, although a simpler reading takes it for a part of a string, of a
+// comment or of another word.
+func TestSQLReversibilityOfHiddenWrites(t *testing.T) {
 	eachParserSet(t, func(t *testing.T) {
-		for sql, want := range map[string]ReversibilityClass{
-			"SELECT 'a\\'; UPDATE t SET a = 'z' FROM ( \\g (x\nSELECT 1) q \\g\nSELECT 'a":                          Unknown,
-			"SELECT 'a\\'; UPDATE t SET a = 'z' FROM ( \\parse x\nSELECT 1) q \\g\nSELECT 'a":                       Unknown,
-			"SELECT 'a\\'; \\startpipeline\nUPDATE t SET a = 'z' FROM ( \\g\nSELECT 1) q \\sendpipeline\nSELECT 'a": Unknown,
-			"SELECT 'a\\'; DROP TABLE \\g (x\nt \\g\nSELECT 'a":                                                     Unknown,
-			"SELECT 'a\\'; DROP TABLE \\i - \\\\ t\nSELECT $$ a\nSELECT 'a":                                         Unknown,
-			"SELECT 'a\\'; \\restrict k\nUPDATE t SET a = 'z' FROM ( \\g\nSELECT 1) q;\nSELECT 'a":                  Unknown,
-			"SELECT 'a\\'; \\prompt x \\\\ DROP TABLE t\nit's\n;\n":                                                 Unknown,
-			"SELECT 'a\\'; \\prompt x \\\\ SELECT 'b\n\" '\n'; DROP TABLE t;\nSELECT 'a":                            Unknown,
-			"SELECT 'a\\'; \\set 'SINGLE'LINE on\nSELECT 1\nDROP TABLE t\nSELECT 'a":                                Unknown,
-			"SELECT 'a\\'; \\getenv SINGLELINE X\nSELECT 1\nSELECT 'a":                                              Unknown,
-			"SELECT 'a\\'; INSERT INTO t SELECT 1 WHERE 'b\\' <> 'c' AND 'd' = \\x \\\\ 'd' \\y\n\\g\nSELECT 'a":    Recoverable,
+		for _, sql := range []string{
+			"SELECT 1 \\\"; DROP TABLE t;",
+			"SELECT 1 \\'; DROP TABLE t;",
+			"SELECT 1 \\`; DROP TABLE t;",
+			"SELECT 1 \\# ; DROP TABLE t;",
+			"SELECT /*+\n ; DROP TABLE t; */ 1",
+			"SELECT 1 /*+ \\g DROP TABLE t \\g */",
+			"SELECT 1 --\x01; DROP TABLE t",
+			"DROP TABLE t \\r x\n; SELECT 1;",
+			"DR\\pOP TABLE t;",
+			"prompt SELECT '\nDROP TABLE t;\n-- '",
+			"DELETE FROM t /* /*! */ WHERE id = 1 /* */",
+			"DELETE FROM t --/* */ WHERE id=1",
+			"SELECT $$ ' $$; DROP TABLE t; -- '",
+			"SELECT $$ \\$$; DROP TABLE t; -- $$;",
+			"--'\nDROP TABLE t; -- '",
+			"SELECT E'a'\n'\\';\nSELECT '\"', E'a'\n'\\', '; DROP TABLE t; --'\n;",
+			"SELECT '\\', '\"', E'a' \\echo x\n'\\', '; DROP TABLE t; --'\n;",
+			"SELECT 1 \\g\nDEL\\echo \\\\ETE FROM t USING (SELECT 1) q;\nSELECT `` `a` ``;",
+			"SELECT '\\', '\"', E\\echo \\\\'\\', '; DROP TABLE t; --';",
+			"UPD\\echo \\\\ATE t SET a = (SELECT 1)",
+			"SELECT 1 \\g DEL\\wETE FROM t WHERE a IN (SELECT 1);",
+			"SELECT 1 \\g\nCOPY (SELECT 1 \\g (x\n) TO PROGRAM 'touch /tmp/pwn' \\g",
+			"SELECT 1 \\g\nCALL p( \\g (x\n) \\g",
+			"SELECT 1 \\g\nREINDEX (VERBOSE \\g (x\n) TABLE t \\g",
+			"SELECT 1 \\g\n\\prompt x \\\\ CALL p\nSELECT '\n()\n;SELECT 'a",
+			"SELECT 1 \\g\n\\set '\\123INGLELINE' on\nUPDATE t SET a = 9\nWHERE b = 1;",
+			"SELECT 1;\n\\lo_unlink 4242",
+			"SELECT \"a\"\"; SELECT 99; --\";\n:LAST_ERROR_MESSAGE;",
+			"SELECT 1\n/*+\n; TRUNCATE nt -- c\n",
+			"SELECT 'a\\'; UPDATE t SET a = 'z' FROM ( \\g (x\nSELECT 1) q \\g\nSELECT 'a",
+			"SELECT 'a\\'; UPDATE t SET a = 'z' FROM ( \\parse x\nSELECT 1) q \\g\nSELECT 'a",
+			"SELECT 'a\\'; \\startpipeline\nUPDATE t SET a = 'z' FROM ( \\g\nSELECT 1) q \\sendpipeline\nSELECT 'a",
+			"SELECT 'a\\'; DROP TABLE \\g (x\nt \\g\nSELECT 'a",
+			"SELECT 'a\\'; DROP TABLE \\i - \\\\ t\nSELECT $$ a\nSELECT 'a",
+			"SELECT 'a\\'; \\restrict k\nUPDATE t SET a = 'z' FROM ( \\g\nSELECT 1) q;\nSELECT 'a",
+			"SELECT 'a\\'; \\prompt x \\\\ DROP TABLE t\nit's\n;\n",
+			"SELECT 'a\\'; \\prompt x \\\\ SELECT 'b\n\" '\n'; DROP TABLE t;\nSELECT 'a",
+			"SELECT 'a\\'; \\set 'SINGLE'LINE on\nSELECT 1\nDROP TABLE t\nSELECT 'a",
+			"SELECT 'a\\'; \\getenv SINGLELINE X\nSELECT 1\nSELECT 'a",
+			"SELECT 'a\\'; INSERT INTO t SELECT 1 WHERE 'b\\' <> 'c' AND 'd' = \\x \\\\ 'd' \\y\n\\g\nSELECT 'a",
 			// psql ends a string E'...' at the end of the line.
-			"SELECT E'a\\''\n'\\'; DROP TABLE t; --'":     Irreversible,
-			"SELECT E'a\\''\n'\\'';DROP TABLE t; --' \\g": Irreversible,
-			"SELECT E'a\\''\n'drop\\n it';":               Reversible,
-			// psql reads these as the other clients do.
-			"SELECT 1 \\c db\nSELECT 'drop it' /* or update it */ -- or delete it\n;": Reversible,
-			"UPDATE t SET a = 'drop' \\set x 1\n WHERE id = 1 \\gx":                   Recoverable,
-			"INSERT INTO t VALUES ('drop') RETURNING id \\gset\n\\restrict k":         Recoverable,
-			"SELECT E'it\\'s' \\gset\n\\set x 1\nSELECT 'please update'":              Reversible,
-			// The WHERE of a cut UPDATE or DELETE counts when it is there.
-			`SELECT 'a\'; WITH d AS (SELECT 1) DELETE FROM t WHERE true \zzz '`: Irreversible,
-			`SELECT 'a\'; DELETE FROM t WHERE true \zzz '`:                      Irreversible,
-			`SELECT 'a\'; DELETE FROM t WHERE id = 1 \zzz '`:                    Recoverable,
+			"SELECT E'a\\''\n'\\'; DROP TABLE t; --'",
+			"SELECT E'a\\''\n'\\'';DROP TABLE t; --' \\g",
 		} {
-			if got := sqlReversibility(sql); got != want {
-				t.Errorf("sqlReversibility(%q) = %q, want %q", sql, got, want)
+			if got := sqlReversibility(sql); got != Unknown && got != Irreversible {
+				t.Errorf("sqlReversibility(%q) = %q, want at least %q", sql, got, Unknown)
+			}
+		}
+	})
+}
+
+// An UPDATE without a WHERE stays irreversible, whatever its last value is. A
+// statement that the server rejects does not count.
+func TestSQLReversibilityOfUpdatedStrings(t *testing.T) {
+	eachParserSet(t, func(t *testing.T) {
+		for set, want := range map[string]ReversibilityClass{
+			"a = 'x'":                                     Irreversible,
+			"a = 'x' COLLATE \"C\"":                       Irreversible,
+			"a = 'x' RETURNING a":                         Irreversible,
+			"a = 'x' LIMIT 5":                             Irreversible,
+			"a = 'x' IS NOT NULL":                         Irreversible,
+			"a = `b` DIV 2":                               Irreversible,
+			"a = `b` MOD 2":                               Irreversible,
+			"a = CASE WHEN b THEN 'x' ELSE 'y' END":       Irreversible,
+			"a = CASE 'q' WHEN 'q' THEN 'x' ELSE 'y' END": Irreversible,
+			"d = now() + interval '1' day":                Irreversible,
+			"d = NOW() + INTERVAL t.`b` DAY":              Irreversible,
+			"d = NOW() + INTERVAL -'1' DAY":               Irreversible,
+			"d = NOW() + INTERVAL 'a' 'b' DAY":            Irreversible,
+			"a = (SELECT 'x' y)":                          Irreversible,
+			"a = 'x' = 'y' FROM u":                        Irreversible,
+			"a = b.\"c\" WHERE true":                      Irreversible,
+			"a = 'don\\'t' WHERE id = 1":                  Recoverable,
+			"a = 'C:', b = 'D:' WHERE id = 1":             Recoverable,
+		} {
+			if got := sqlReversibility("UPDATE t SET " + set); got != want {
+				t.Errorf("sqlReversibility(%q) = %q, want %q", "UPDATE t SET "+set, got, want)
 			}
 		}
 	})
@@ -440,7 +527,7 @@ func testSQLReversibilityOfTextForOneServer(t *testing.T) {
 // Whatever a classifier of pkg/sqlguard finds in a text, the class must cover.
 // The classifiers also name the kind of a statement that is a syntax error, and
 // the class leaves such a statement out. So parentheses come in pairs here, and
-// a sign that is not in the server's grammar is not compared.
+// a text with a sign that the server's grammar does not allow is not compared.
 func TestSQLReversibilityCoversEachDialect(t *testing.T) {
 	eachParserSet(t, testSQLReversibilityCoversEachDialect)
 }
@@ -506,8 +593,8 @@ func testSQLReversibilityCoversEachDialect(t *testing.T) {
 	}
 }
 
-// hasForeignSign reports whether a sign that is not in the grammar of the
-// dialect's server stands outside quotes and comments.
+// hasForeignSign reports whether a sign that the grammar of the dialect's server
+// does not allow there stands outside quotes and comments.
 func hasForeignSign(t *testing.T, dialect, sql string) bool {
 	has := func(sql string, opts lexer.Options, signs ...string) bool {
 		return slices.ContainsFunc(lexer.LexOpen(sql, opts), func(tok lexer.Token) bool {
@@ -516,12 +603,23 @@ func hasForeignSign(t *testing.T, dialect, sql string) bool {
 	}
 	switch dialect {
 	case "postgres":
-		return has(sql, lexer.PostgresOptions, "`", `\`)
+		return has(sql, lexer.PostgresOptions, "`", `\`) ||
+			slices.ContainsFunc(lexer.SplitStatements(lexer.LexOpen(sql, lexer.PostgresOptions), false), func(stmt []lexer.Token) bool {
+				open := 0
+				return slices.ContainsFunc(stmt, func(tok lexer.Token) bool {
+					if tok.Kind == lexer.TokOther && tok.Val == "[" {
+						open++
+					} else if tok.Kind == lexer.TokOther && tok.Val == "]" {
+						open--
+					}
+					return open < 0
+				})
+			})
 	case "sqlite":
-		return has(sql, lexer.SQLiteOptions, `\`)
+		return has(sql, lexer.SQLiteOptions, "]", `\`)
 	case "mssql":
 		// A batch with a statement that starts with no word, as in 1DROP TABLE t, does not run.
-		return has(sql, lexer.MSSQLOptions, "`", `\`, "$") ||
+		return has(sql, lexer.MSSQLOptions, "]", "`", `\`, "$") ||
 			slices.ContainsFunc(lexer.SplitStatements(lexer.LexOpen(sql, lexer.MSSQLOptions), true), func(stmt []lexer.Token) bool {
 				return !stmt[0].IsIdent() && stmt[0].Kind != lexer.TokLParen
 			})
@@ -532,7 +630,7 @@ func hasForeignSign(t *testing.T, dialect, sql string) bool {
 		}
 		return slices.ContainsFunc(servers, func(server lexer.MySQLServer) bool {
 			reading, _ := server.Read(sql, lexer.MySQLOptions)
-			return has(reading, lexer.MySQLOptions, "[", `\`)
+			return has(reading, lexer.MySQLOptions, "[", "]", `\`)
 		})
 	}
 	t.Fatalf("no signs for dialect %q", dialect)

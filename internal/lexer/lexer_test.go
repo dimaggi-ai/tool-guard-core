@@ -2,11 +2,9 @@ package lexer
 
 import (
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestStripCommentsAndStrings_PreservesQuotedIdentsAndLength(t *testing.T) {
@@ -171,210 +169,6 @@ func TestSplitBatches(t *testing.T) {
 	}
 }
 
-func TestClientCommands(t *testing.T) {
-	mysql, ansi := MySQLOptions, MySQLANSIOptions
-	mysql.ClientCommands, ansi.ClientCommands = true, true
-	for _, tc := range []struct {
-		opts Options
-		sql  string
-		want []string
-	}{
-		{mysql, "", nil},
-		{mysql, `SELECT 1 \g SELECT 2\GSELECT 3`, []string{"SELECT 1", "SELECT 2", "SELECT 3"}},
-		{mysql, `SELECT 1 \p SELECT \N \c DROP TABLE t`, []string{`SELECT 1 SELECT \ N`, "DROP TABLE t"}},
-		{mysql, `DROP TABLE t \q SELECT 1`, []string{"DROP TABLE t", "SELECT 1"}},
-		{mysql, "DROP TABLE t \\! it's; SELECT 1 \\P it's\n, 2", []string{"DROP TABLE t", "SELECT 1 , 2"}},
-		{mysql, `SELECT '\g', "\g" # \g`, []string{`SELECT g , g`}},
-		{mysql, `SELECT 1 \`, []string{`SELECT 1 \`}},
-		{ansi, `SELECT 1 \G SELECT 2`, []string{"SELECT 1", "SELECT 2"}},
-		{mysql, "SELECT 1 \\gset p_\nSELECT 2 \\gx\nSELECT 3 \\g out.txt\n", []string{"SELECT 1", "SELECT 2", "SELECT 3"}},
-		{mysql, `SELECT 1 \g DROP TABLE t`, []string{"SELECT 1", "DROP TABLE t"}},
-		{mysql, `SELECT 1 \gDROP TABLE t`, []string{"SELECT 1", "DROP TABLE t"}},
-		{mysql, `SELECT 1 \gDROP/**/TABLE/**/t`, []string{"SELECT 1", "DROP TABLE t"}},
-		{mysql, `SELECT 1 \g DROP/**/TABLE/**/t`, []string{"SELECT 1", "DROP TABLE t"}},
-		{mysql, "SELECT 1 \\g DROP\fTABLE\fd.t", []string{"SELECT 1", "DROP TABLE d . t"}},
-		{mysql, `SELECT 1 \gDELETE/**/FROM/**/t`, []string{"SELECT 1", "DELETE FROM t"}},
-		{mysql, `SELECT 1 \gset/**/global/**/a=0`, []string{"SELECT 1", "set global a = 0"}},
-		{mysql, `SELECT 1 \gset a=0`, []string{"SELECT 1", "set a = 0"}},
-		{mysql, `SELECT 1 \gexecute s`, []string{"SELECT 1", "execute s"}},
-		{mysql, "SELECT 1 \\gexec\nSELECT 2 \\gdesc\nSELECT 3 \\g |less", []string{"SELECT 1", "SELECT 2", "SELECT 3"}},
-		{mysql, `SELECT 'a\'b' \p`, []string{`SELECT a'b <command>`}},
-		{mysql, `SELECT 'a\'b' \g SELECT 1 \p`, []string{`SELECT a'b`, "SELECT 1"}},
-		{PostgresOptions, `SELECT 1 \g SELECT 2`, []string{`SELECT 1 \ g SELECT 2`}},
-	} {
-		tokens, err := Lex(tc.sql, tc.opts)
-		if err != nil {
-			t.Fatalf("Lex(%q): %v", tc.sql, err)
-		}
-		if got := statementTexts(SplitStatements(tokens, false)); !slices.Equal(got, tc.want) {
-			t.Errorf("statements of %q = %q, want %q", tc.sql, got, tc.want)
-		}
-	}
-}
-
-func TestPsqlStatements(t *testing.T) {
-	for sql, want := range map[string][]string{
-		"":                                                     nil,
-		"SELECT 1; SELECT 2":                                   {"SELECT 1", "SELECT 2"},
-		`SELECT 1 \g`:                                          {"SELECT 1"},
-		"SELECT 1 \\g\nSELECT 2 \\gx\nSELECT 3":                {"SELECT 1", "SELECT 2", "SELECT 3"},
-		"SELECT 1 \\gset x y\n\\g\nSELECT 2":                   {"SELECT 1", "SELECT 2"},
-		"DROP TABLE t \\r\nSELECT 1":                           {"DROP TABLE t", "SELECT 1"},
-		`SELECT 1 \g DROP TABLE t`:                             {"SELECT 1"},
-		`SELECT 1 \g x \\ SELECT 2 \watch 5`:                   {"SELECT 1", "SELECT 2"},
-		`SELECT 1 \g '\\' "\\" \\ SELECT 2`:                    {"SELECT 1", "SELECT 2"},
-		`SELECT 1 \g 'it\'s \\' \\ SELECT 2`:                   {"SELECT 1", "SELECT 2"},
-		"SELECT 1 \\g 'a \\\\ x\nSELECT 2 \\g \"a\\\nSELECT 3": {"SELECT 1", "SELECT 2", "SELECT 3"},
-		"DROP \\x\nTABLE \\zzz 'a\nt":                          {"DROP TABLE t"},
-		`DROP TABLE t \G 'a`:                                   {"DROP TABLE t"},
-		`DROP TABLE t \ g 'a`:                                  {"DROP TABLE t"},
-		`DROP TABLE t \'a`:                                     {"DROP TABLE t"},
-		`DROP TABLE t \`:                                       {"DROP TABLE t"},
-		`SELECT 1 \; SELECT 2 \: 3`:                            {"SELECT 1", "SELECT 2 : 3"},
-		`SELECT '\g', "\g", $$\g$$ /* \g */ -- \g`:             {`SELECT \g , \g , \g`},
-		// The arguments of a command end at the next one.
-		"DROP TABLE t \\x \\g\n'a":      {"DROP TABLE t"},
-		"DROP TABLE t \\bind \\g\n'a":   {"DROP TABLE t"},
-		"DROP TABLE t \\q\n'a":          {"DROP TABLE t"},
-		`SELECT 1 \x \; SELECT 2 \g 'a`: {"SELECT 1", "SELECT 2"},
-		// Text after \\ is SQL, unless the command before it failed.
-		`SELECT \x \\ 1`:           {"SELECT 1", "SELECT"},
-		`SELECT \x \\ 1 \y \\ + 2`: {"SELECT", "SELECT 1 + 2", "SELECT 1"},
-		// No command starts with the letter of a MySQL escape.
-		`SELECT 1 \n \\ + 2`: {"SELECT 1"},
-		"SELECT 1 \\'s \\\\ + 2\n\\0 \\\\ + 3\n\\% \\\\ + 4\n+ 5": {"SELECT 1 + 5"},
-		// Without its rest of the line the comment stays open.
-		"SELECT 1 \\x \\\\ /*\n+ 2 */": {"SELECT 1", "SELECT 1 + 2 * /"},
-		// psql runs or skips a branch.
-		"SELECT 1\n\\if x\n+ 2\n\\endif\n+ 3":              {"SELECT 1 + 2 + 3", "SELECT 1 + 3"},
-		"SELECT 1\n\\if x\n+ 2\n\\else\n+ 3\n\\endif\n+ 4": {"SELECT 1 + 2 + 3 + 4", "SELECT 1 + 2 + 4", "SELECT 1 + 3 + 4", "SELECT 1 + 4"},
-		"DROP\n\\if x\nfoo \\x\n\\endif\nTABLE t":          {"DROP foo TABLE t", "DROP TABLE t"},
-		"\\endif\nSELECT 1 \\else":                         {"SELECT 1"},
-		// The server rejects an open parenthesis, and psql never ends the quote.
-		`SELECT (1 \g SELECT 2) \g`: nil,
-		`SELECT 1 \x \\ 'a`:         {"SELECT 1"},
-		// A client command after an escaped quote.
-		"SELECT 'a\\' \\x\n":           {`SELECT a\ <command>`},
-		"SELECT 'a\\' \\x\n\\x\n":      {`SELECT a\ <command>`},
-		"SELECT 'a\\' \\gx\nSELECT 1":  {`SELECT a\`, "SELECT 1"},
-		"SELECT 'a\\'; SELECT 1 \\x\n": {`SELECT a\`, "SELECT 1"},
-		// Commands that read the lines after them.
-		"SELECT 1 \\prompt x\n'a\n+ 2":                       {"SELECT 1 + 2"},
-		"SELECT 1 \\password\n'a\n\"b\n+ 2":                  {"SELECT 1 + 2"},
-		"\\copy t from stdin\nit's\n\\.\nSELECT 1":           {"SELECT 1"},
-		"COPY t FROM STDIN;\nit's\n\\.\r\nSELECT 1":          {"COPY t FROM STDIN", "SELECT 1"},
-		"COPY t FROM STDIN; SELECT\nit's\n\\.\n1":            {"COPY t FROM STDIN", "SELECT 1"},
-		"COPY t FROM STDIN\n;SELECT 2; SELECT\nit's\n\\.\n1": {"COPY t FROM STDIN", "SELECT 2", "SELECT 1"},
-		"COPY t FROM STDIN \\g\nit's\n\\.\nSELECT 1":         {"COPY t FROM STDIN", "SELECT 1"},
-		"COPY t FROM STDIN;\n\\.":                            {"COPY t FROM STDIN"},
-		// The text from a file or an editor comes before or in place of the
-		// statement.
-		"SELECT 1 \\i -\nSELECT 2;\n'a": {"SELECT 1", "SELECT 1 SELECT 2", "SELECT 2"},
-		"SELECT 1 \\e\nSELECT 2":        {"SELECT 1", "SELECT 1 SELECT 2", "SELECT 2"},
-		// Readings with the same words can differ in what the server accepts.
-		"UPDATE t SET a = \\x \\\\ 1 \\y\n\\g":            {"UPDATE t SET a =", "UPDATE t SET a = 1"},
-		"INSERT INTO t (a) VALUES (1 \\x \\\\ ) \\y\n\\g": {"INSERT INTO t ( a ) VALUES ( 1 )"},
-		"INSERT INTO t SELECT 1 WHERE 2 = \\x \\\\ 2 \\y\n\\g": {
-			"INSERT INTO t SELECT 1 WHERE 2 =", "INSERT INTO t SELECT 1 WHERE 2 = 2"},
-		"INSERT INTO t SELECT 'a\\' WHERE 2 = \\x \\\\ 2 \\y\n\\g": {
-			`INSERT INTO t SELECT a\ WHERE 2 = <command>`, `INSERT INTO t SELECT a\ WHERE 2 = <command> 2`},
-		"INSERT INTO t VALUES (a \\x \\\\ [1] \\y\n) \\g": {
-			"INSERT INTO t VALUES ( a )", "INSERT INTO t VALUES ( a [ 1 ] )"},
-	} {
-		stmts, _, ok := PsqlStatements(sql)
-		got := statementTexts(stmts)
-		slices.Sort(got)
-		slices.Sort(want)
-		if !ok || !slices.Equal(slices.Compact(got), want) {
-			t.Errorf("PsqlStatements(%q) = %q, %t, want %q", sql, got, ok, want)
-		}
-	}
-}
-
-// When psql can read more statements than the ones returned, the words that it
-// can read outside quotes and comments tell what they can start with.
-func TestPsqlStatementsWords(t *testing.T) {
-	for _, tc := range []struct {
-		sql   string
-		words string
-		ok    bool
-	}{
-		{`SELECT a \g`, "", true},
-		{"SELECT a \\gset p_\nSELECT b \\gx\nSELECT c \\g out.txt \\\\ SELECT d \\x \\y", "", true},
-		{`SELECT 'a\'; DROP TABLE \g (x`, "SELECT DROP TABLE", true},
-		{`SELECT 'a\'; DROP TABLE \gx (x`, "SELECT DROP TABLE", true},
-		{`SELECT 'a' \g '\050x'`, "SELECT", true},
-		{`SELECT "a" \g :x`, "SELECT", true},
-		{"SELECT a \\g `x`", "SELECT a", true},
-		{"SELECT 'b' \\parse x\n/* c */ d -- e", "SELECT d", true},
-		{"SELECT a \\restrict k\nb \\zzz c\nd", "SELECT a b d", true},
-		{"a \\startpipeline", "a", true},
-		{"a \\i -\nb", "a b", true},
-		{"a \\set x y\nb", "a b", true},
-		{"a \\connect\nb\nc", "a b c", true},
-		{"a \\prompt x \\\\ b 'c'\nd\ne", "a b d e", true},
-		// The rest of the line and the text after the answer are one string.
-		{"a \\prompt x \\\\ 'b\n' c '\n' d", "a c d", false},
-		{`a \prompt x \\ 'b`, "a", true},
-		// The server reads a string over two lines as one, psql as two.
-		{"SELECT E'a'\n'\\' b '", "SELECT b", true},
-		{"SELECT E'a' -- x\n'\\'' b '", "SELECT b", true},
-		{"SELECT E'a'\r'\\' b '", "", true},
-		{"SELECT 'a'\n'\\'", "", true},
-		// psql ends a statement at the end of each line, or asks about it.
-		{"\\set SINGLELINE on", "", false},
-		{"\\set 'SINGLE'LINE on", "", false},
-		{`\set "SINGLE"'STEP' on`, "", false},
-		{"\\prompt SINGLELINE\non", "on", false},
-		{"\\getenv SINGLELINE X", "", false},
-		{"\\echo SINGLELINE", "", true},
-	} {
-		_, words, ok := PsqlStatements(tc.sql)
-		var got []string
-		for i, isWord := range words {
-			if isWord {
-				got = append(got, tc.sql[i:i+len(tc.sql[i:])-len(strings.TrimLeft(tc.sql[i:], "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"))])
-			}
-		}
-		if ok != tc.ok || strings.Join(got, " ") != tc.words {
-			t.Errorf("PsqlStatements(%q): words %q, %t, want %q, %t", tc.sql, got, ok, tc.words, tc.ok)
-		}
-	}
-}
-
-func TestPsqlStatementsOfLargeTexts(t *testing.T) {
-	row := `INSERT INTO posts VALUES (1, 'It\'s a day\r\nin (May)\n &nbsp;\"C:\\dir\\file\" and more', 'x');` + "\n"
-	var branches strings.Builder
-	for i := range 40 {
-		fmt.Fprintf(&branches, "\\if x\n+ %d\n\\endif\n", i)
-	}
-	for name, tc := range map[string]struct {
-		sql string
-		ok  bool
-	}{
-		"rows of a MySQL dump":      {strings.Repeat(row, 20_000), true},
-		"one row of a MySQL dump":   {strings.Repeat(strings.TrimSpace(row), 20_000), true},
-		"MySQL updates":             {strings.Repeat(`UPDATE posts SET a = 'It\'s\r\nnew\n' WHERE id = 1;`+"\n", 400), true},
-		"commands":                  {strings.Repeat("SELECT 1 \\x\n\\g\n", 50_000), true},
-		"commands in one line":      {strings.Repeat(`SELECT 1 \x \g \\ `, 50_000), true},
-		"unclosed comments":         {strings.Repeat("SELECT 1 \\x \\\\ /*\n", 20_000), false},
-		"statement that never ends": {strings.Repeat("a \\x \\\\ b \\y\n", 1000), false},
-		"equal branches":            {strings.Repeat("\\if x\n+ 1\n\\endif\n", 400), true},
-		"copies":                    {strings.Repeat("COPY t FROM STDIN;\n1\n\\.\n", 1000), true},
-		"mode":                      {"\\set SINGLELINE\nSELECT 1", false},
-		"branches":                  {branches.String(), false},
-	} {
-		start := time.Now()
-		if _, _, ok := PsqlStatements(tc.sql); ok != tc.ok {
-			t.Errorf("%s: ok = %t, want %t", name, ok, tc.ok)
-		}
-		if took := time.Since(start); took > 20*time.Second {
-			t.Errorf("%s: %d bytes took %s", name, len(tc.sql), took)
-		}
-		t.Logf("%s: %d bytes, %s", name, len(tc.sql), time.Since(start))
-	}
-}
-
 func TestSplitSQLiteLines(t *testing.T) {
 	for sql, want := range map[string][]string{
 		"": nil,
@@ -396,9 +190,6 @@ func statementTexts(stmts [][]Token) []string {
 	for _, stmt := range stmts {
 		var words []string
 		for _, tok := range stmt {
-			if tok.Kind == TokCommand {
-				tok.Val = "<command>"
-			}
 			words = append(words, tok.Val)
 		}
 		out = append(out, strings.Join(words, " "))
