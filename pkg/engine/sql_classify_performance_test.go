@@ -9,7 +9,7 @@ import (
 
 // TestPerformance_SQLClassifyPathologicalInput is deliberately excluded from
 // ordinary `go test` runs. Absolute wall-clock assertions are meaningful only
-// on the nightly reference runner documented in docs/performance.md; running
+// on the reference runner documented in docs/performance.md; running
 // this under the race detector or on every shared PR runner creates noise.
 func TestPerformance_SQLClassifyPathologicalInput(t *testing.T) {
 	const perCaseBudget = 2 * time.Second
@@ -35,7 +35,7 @@ func TestPerformance_SQLClassifyPathologicalInput(t *testing.T) {
 			case got := <-result:
 				assertPathologicalSQLCorrectness(t, tc, got.fired, got.panicked)
 			case <-timer.C:
-				t.Fatalf("EvalCondition exceeded nightly %s ceiling on %q (len=%d)",
+				t.Fatalf("EvalCondition exceeded the %s ceiling on %q (len=%d)",
 					perCaseBudget, tc.name, len(tc.sql))
 			}
 		})

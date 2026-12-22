@@ -5,7 +5,7 @@ per-change record see [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-## 0.9.0 — 2026-12-19
+## 0.9.0 — 2026-12-22
 
 0.9.0 adds guards for coding agents and states which of them were measured.
 `tg hook` now reads the hook payloads of Claude Code, OpenAI Codex CLI and
@@ -51,6 +51,14 @@ See [docs/protect.md](docs/protect.md).
   policy files one by one does not change until it adds them. A fourth new
   policy, `coding_agent_secret_commands`, is
   in shadow mode and blocks nothing.
+- **SQL table lists take effect in more places.** `denied_tables` and
+  `allowed_tables` never matched in 0.8.1 with `dialect: mssql` or with a
+  strict SQL backend, because those readers returned no table names. They do
+  now. All readers also list tables they missed before. Test policies with
+  these lists before you upgrade; they can deny calls they allowed.
+- **`tg-proxy -velocity-track` replaces the monetary totals a caller sends.**
+  0.8.1 kept them, so a caller could send a sum of 0. If you send totals from
+  your own ledger, turn the flag off.
 - **Go API: use keyed struct fields.** `domain.Condition` gains
   `CommandClassify`, `SecretClassify` and `ReadClassify`, and
   `audit.StreamReport` gains `Pruned`. Code that builds these structs with
@@ -283,6 +291,12 @@ candidate still needs panel review.
 
 ### Selected fixes
 
+- `sql_classify` could report SQL that writes as a single read-only `SELECT`.
+  Among the cases are MySQL version comments (`/*!50000 DROP TABLE t */`),
+  T-SQL statements without a semicolon (`SELECT 1 DROP TABLE users`) and a
+  PostgreSQL line comment that ends at a carriage return.
+- The image fetch of `llm_classify` no longer connects to 6to4, NAT64, Teredo
+  and reserved addresses.
 - A numeric limit on a parameter now fires when the value is `NaN`, infinite
   or not a number, also when the comparison is under `not`. Before, the string
   `"NaN"` passed a `gt` limit.

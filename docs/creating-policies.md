@@ -495,7 +495,7 @@ may not write. Deny-only — it never rewrites or redacts.
 conditions:
   write_classify:
     path_field: parameters.file_path      # optional; file_path/path + arrays/nested edits also collected
-    content_field: parameters.content     # optional; default parameters.content
+    content_field: parameters.content     # optional; default: every known content field, see below
     require:
       allowed_path_prefixes: [/home/me/project/]   # every canonical form of every target must be under one of these
       denied_path_prefixes:  [/home/me/project/.git/, /etc/]
@@ -512,6 +512,18 @@ parity with `path_classify`/`shell_classify` and has no effect here).
 **Fail-closed:** a write whose path cannot be confirmed inside
 `allowed_path_prefixes` fires the rule — every canonical candidate (lexical
 and symlink-resolved) must independently match an allowed prefix.
+
+A relative target is read in the working directory that the call reports: the
+envelope's `cwd` field and a parameter such as `cwd`, `workdir` or
+`working_directory`. If the call reports several, the target is checked in
+each. If it reports none, the directory of the Tool Guard process is used.
+
+Without `content_field`, the content rules read every one of these parameters
+that the call has: `content`, `new_string`, `new_str`, `new_source`,
+`contents`, `text`, `body` and `patch`. Each pattern in `denied_content_regex`
+is matched against one field at a time. `max_bytes` applies to each field and
+to their sum. The rule fires if one of these fields is not text, or if the
+call has none of them.
 
 ### Read classifier
 
@@ -645,8 +657,8 @@ conditions:
 
 Host entries beginning with `.` are suffix matches (`.example.com` matches
 `api.example.com` and `example.com`); otherwise exact, case-insensitive.
-**Fail-closed:** a missing or unparseable URL fires the rule when any
-allow-list is set.
+**Fail-closed:** a missing or empty URL fires the rule when any allow-list is
+set. A URL that is not text or cannot be parsed always fires it.
 
 ### LLM classifier (multimodal)
 
@@ -884,9 +896,11 @@ select findings, not effects. Use a separate low-severity `flag` rule for
 `exclude_rules` can list pinned rule IDs to omit from this condition.
 
 The default scan limit is 65,536 bytes. `max_bytes` accepts 0 for the default
-or 1 through 1,048,576. Bytes after the limit are not scanned. Successful scan diagnostics
-include `scanned_bytes`, `truncated`, and matched rule IDs, without captured
-values. Truncation alone does not match the condition. Logical conditions
+or 1 through 1,048,576. Bytes after the limit are not scanned. A text longer
+than the limit matches the condition even when no secret is found in the
+scanned part, because the rest could hold one. Raise `max_bytes` if your
+calls carry longer texts. Diagnostics include `scanned_bytes`, `truncated`,
+and matched rule IDs, without captured values. Logical conditions
 short-circuit, so a leaf that is not reached produces no diagnostic.
 
 Missing fields, nulls, scalar values other than strings, and invalid

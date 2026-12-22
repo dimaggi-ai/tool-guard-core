@@ -6,7 +6,7 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [0.9.0] — 2026-12-19
+## [0.9.0] — 2026-12-22
 
 ### Review corrections
 
@@ -277,9 +277,10 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `judge_evaluations`, including the safe verdicts that do not fire a rule:
   status (`ok`, `unavailable`, `timeout`, `refused`, `malformed`), verdict,
   category, confidence, model, prompt template version and SHA-256, latency,
-  error class, and an HMAC-SHA256 of the judged text under a key `tg hook`
-  keeps in `<audit-log>.judge-key`. Before, a judge outage and a judge denial
-  left the same free-text detail, and a safe verdict left nothing.
+  error class, and an HMAC-SHA256 of the judged text under a key that
+  `tg hook` and `tg-proxy` keep in `<audit-log>.judge-key`. Before, a judge
+  outage and a judge denial left the same free-text detail, and a safe verdict
+  left nothing.
 - **Audit format.** New records use canonical schema `v3` (v2 plus
   `judge_evaluations` and the nine fields v2 left outside the hash, see
   Fixed). v1 and v2 records still verify; a 0.8 verifier cannot read v3.
@@ -450,7 +451,8 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   only; it does not authenticate deleted records.
 - Added `secret_classify` for provider and generic secret formats. It uses
   the pinned gitleaks keywords, capture groups, entropy limits, allowlists,
-  and stopwords. It scans 65,536 bytes by default and reports truncation.
+  and stopwords. It scans 65,536 bytes by default. A longer text matches
+  the condition, because the part after the limit is not scanned.
   It does not scan paths, decode values, join variables, or redact data.
   The shadow secrets policy now uses this condition in place of generated
   regex branches. Its hand-written checks remain. Generic keys have a
@@ -462,37 +464,45 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 - An `or` condition that does not fire now returns its branches' details,
   joined by `; `, instead of an empty string. A `secret_classify`
   truncation report inside an `or` now reaches the rule result.
+- Go API: `engine.NewEvaluatorWithJudgeKey` returns an evaluator with its own
+  key for the hash of judged text. A program that loads several policy sets
+  can give each its key. `engine.SetJudgeInputKey` still sets one key for
+  the process.
+- `api/openapi.yaml` has a schema `CompletedEvaluation` for the 200 answer of
+  `/evaluate`. Its `action_taken` has no `escalated`, because an escalation is
+  answered with 202.
 - Go API: `domain.Condition.SecretClassify` and `domain.SecretClassify` add
   secret-scanning configuration. Callers using positional `Condition`
   struct literals must switch to keyed fields.
-- Two new policies, `policies/coding_agent_secret_egress.yaml` and
+- Two new policies for secrets and context files,
+  `policies/coding_agent_secret_egress.yaml` and
   `policies/coding_agent_context_files.yaml`. Loading the whole `policies/`
-  directory now activates them; a deployment that names policy files
-  individually does not change until it adds them. `coding_agent_secret_egress`
-  denies a call carrying a value in a known API-key or token format unless the
-  URL names a host listed in its carve-out regexes. In a shell command, one
-  listed URL anywhere in the command satisfies the carve-out. It also denies
-  a `curl`, `wget`, `nc`, `ncat`, `scp`, `sftp` or `rsync` command line that
-  names a dotenv file in one of the forms listed in the policy description. It
-  matches the listed vendor formats only. It is not a secret scanner and does
-  not detect exfiltration of data that has no known shape. The host list is
-  short and must be edited for private endpoints. `coding_agent_context_files`
-  escalates a write to an agent instruction or permission file and denies a
-  write whose content carries a known key format. It is scoped by tool group,
-  so it fires for write tools the classifier names and for a path parameter
-  the hook can canonicalise. `tg hook` now recognises the Gemini CLI and
-  Antigravity write tool names and adds canonical `file_path` / `content`
-  aliases when a caller used another spelling, so the policy now sees a write to `AGENTS.md` made under those tool names
-  and escalates it. What each harness does with an escalation is in
-  `docs/support-matrix.md`. A write tool or path
-  parameter that is neither known nor canonicalisable is still not covered;
+  directory now activates them, and `coding_agent_reads.yaml` with them; a
+  deployment that names policy files individually does not change until it
+  adds them. `coding_agent_secret_egress` denies a call carrying a value in a
+  known API-key or token format unless the URL names a host listed in its
+  carve-out regexes. In a shell command, one listed URL anywhere in the
+  command satisfies the carve-out. It also denies a `curl`, `wget`, `nc`,
+  `ncat`, `scp`, `sftp` or `rsync` command line that names a dotenv file in
+  one of the forms listed in the policy description. It matches the listed
+  vendor formats only. It is not a secret scanner and does not detect
+  exfiltration of data that has no known shape. The host list is short and
+  must be edited for private endpoints. `coding_agent_context_files` escalates
+  a write to an agent instruction or permission file and denies a write whose
+  content carries a known key format. It is scoped by tool group, so it fires
+  for write tools the classifier names and for a path parameter the hook can
+  canonicalise. `tg hook` now recognises the Gemini CLI and Antigravity write
+  tool names and adds canonical `file_path` / `content` aliases when a caller
+  used another spelling, so the policy now sees a write to `AGENTS.md` made
+  under those tool names and escalates it. What each harness does with an
+  escalation is in `docs/support-matrix.md`. A write tool or path parameter
+  that is neither known nor canonicalisable is still not covered;
   `-unknown-tools-deny` is the blunt control. Neither policy is default
   protection against exfiltration. See the limits in each file's description.
-  Activation is per policy directory, not per rule: a
-  deployment that loads the shipped `policies/` directory starts enforcing
-  both the moment it upgrades. Conformance cases cover both, including the
-  host-carve-out pair, the pre-signed S3 case and the host-boundary escapes
-  listed under Fixed.
+  Activation is per policy directory, not per rule: a deployment that loads
+  the shipped `policies/` directory starts enforcing both the moment it
+  upgrades. Conformance cases cover both, including the host-carve-out pair,
+  the pre-signed S3 case and the host-boundary escapes listed under Fixed.
 
 - `examples/coding-agent-guard/install.sh` now wires `tg hook` into each
   harness through one wrapper script per harness: `hooks/claude-code-hook.sh`,
@@ -589,6 +599,30 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **`tg-proxy -velocity-track` always replaces the monetary fields of
+  `context.verified.agent_velocity`.** 0.8.1 used a block that the caller
+  sent as it was, so a caller could send a sum of 0 and pass a cap. If you
+  send totals from your own ledger, turn the flag off. `token_count_*` and
+  `llm_cost_usd_*` stay as the caller sent them. A key without calls is now
+  dropped after 24 hours; 0.8.1 dropped it after 30 minutes and with it the
+  sums of the day.
+- **`sql_classify` table lists take effect in more places.** With
+  `dialect: mssql`, and with the strict backends for PostgreSQL, MySQL and
+  SQLite, 0.8.1 returned no table names, so `denied_tables` and
+  `allowed_tables` never matched. A policy with these lists can now deny
+  calls it allowed before.
+- **`write_classify` reads a relative path in the caller's working
+  directory.** It uses the envelope's `cwd` and parameters such as
+  `workdir`. 0.8.1 used the directory of the Tool Guard process, so the
+  result of a rule with relative paths can change. Without `content_field`,
+  the content rules now read every known content parameter; 0.8.1 read only
+  the first one, so an empty `content` hid the text in `new_string`.
+  `max_bytes` also applies to the sum of these fields.
+- The shipped coding-agent policies now also recognise a PGP private key
+  block. 0.8.1 listed PGP keys, but its pattern did not match their header.
+- `http_classify` now matches a URL that is not text, also when the rule
+  has only deny lists. 0.8.1 let it pass there. Spaces around the method
+  are ignored.
 - `POST /evaluate` now returns HTTP 400 if `envelope_id` contains a slash
   or backslash or is exactly `.` or `..`. If you use paths as IDs, switch
   to unique IDs that fit in one URL path segment. For escalations, use
@@ -820,8 +854,10 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   v0.49.0 update from PR #51.
 - Three existing structural-validation messages now list `command_classify`: empty
   conditions, multiple populated forms and classifiers beneath `not`.
-- CI pins govulncheck to v1.9.0 instead of `@latest`, and a new weekly
-  workflow scans `main` for newly published Go advisories.
+- CI pins govulncheck to v1.9.0 instead of `@latest`. A new workflow,
+  started by hand, scans a chosen branch for newly published Go advisories.
+- The stress workflow no longer runs on a nightly schedule. A maintainer
+  starts it by hand.
 - The policy-protection workflow builds with Go 1.26.12, matching the other
   workflows (it was still on 1.25.11).
 - The Kubernetes example in `docs/integration.md` uses image tag `0.8.1`.
@@ -835,6 +871,44 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `sql_classify` could report SQL that writes as a single read-only `SELECT`.
+  These cases now report the write:
+  - MySQL version comments. A server can run the text in `/*!50000 ... */`;
+    0.8.1 read it as a comment, so `SELECT 1; /*!50000 DROP TABLE t */` was
+    one `SELECT`. The version number decides which server runs the text, so
+    the check reads the statement as each server version would and reports
+    the strictest result. If one of these readings does not parse, the rule
+    fails closed.
+  - T-SQL statements without a semicolon, such as
+    `SELECT 1 DROP TABLE users`, also after a no-break space or a number
+    (`SELECT 1eDROP TABLE users`).
+  - `SELECT ... INTO` that creates a table, in T-SQL and in the strict
+    PostgreSQL backend.
+  - A line comment that ends at a carriage return in PostgreSQL and T-SQL.
+  - PostgreSQL names that hold `$` (`a$$`) and strings that continue on the
+    next line after `E'...'`. The text after them was read as a string.
+  - A write below a nested `WITH` in a common table expression.
+  - SQLite variables with a suffix, `$a(...)`.
+- `sql_classify` reports a T-SQL procedure call without `EXEC` as `EXECUTE`;
+  it was `OTHER`. T-SQL with unbalanced parentheses is an error.
+- `sql_classify` lists tables that it missed: every table of a comma list in
+  `FROM`, `DROP TABLE`, `TRUNCATE`, `LOCK TABLE` and `GRANT`; a table with
+  the same name as a common table expression; the target of `CREATE RULE`;
+  `t` in `UPDATE (t) JOIN u`; MySQL names in double quotes; SQLite table
+  names in single quotes. PostgreSQL function names written as `U&"..."`
+  are decoded.
+- The strict SQLite backend dropped a last statement it could not finish
+  reading, so `SELECT 1; DELETE FROM users WHERE` was one `SELECT`. It is now
+  an error. The strict MySQL backend reported `DROP PROCEDURE` as `CREATE`.
+- The reversibility classifier reads the text of MySQL version comments and
+  ends a line comment at a carriage return too. SQL that is destructive in
+  one of these readings counts as destructive.
+- The image fetch of `llm_classify` connects only to global addresses. 0.8.1
+  accepted 6to4, NAT64 and Teredo addresses, which can carry a private IPv4
+  address, and reserved ranges such as 198.18.0.0/15 and 240.0.0.0/4.
+- `tg-proxy -velocity-track` forgot the oldest amounts of a key after 20,000
+  actions in 24 hours, so many small actions could stay under a cap. It now
+  adds up the actions of each 10-second slot and keeps every amount.
 - A rule that compares a parameter with `gt`, `gte`, `lt`, `lte`, `gt_field` or
   `lt_field` now fires when the value is `NaN`, infinite or outside the float64
   range. Before, the string `"NaN"` was read as a number that is neither above

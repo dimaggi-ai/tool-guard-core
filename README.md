@@ -483,7 +483,7 @@ stamps, rotation behavior, and a generic log-forwarding example.
 
 p99 ~14µs on an AMD Ryzen 7 7700 — about three orders of magnitude
 below a 25 ms budget. This is a point measurement, not a promise; the
-nightly same-runner proxy regression gate and its methodology are in
+same-runner proxy regression gate and its methodology are in
 [docs/performance.md](docs/performance.md).
 
 **7. See the audit chain do its job:**
