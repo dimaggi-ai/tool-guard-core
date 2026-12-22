@@ -18,6 +18,20 @@ var psqlEnds = map[string]bool{
 	"close": true, "close_prepared": true,
 }
 
+// psqlUnsure lists the commands whose effect PsqlStatements does not follow in
+// every case. They exist in some versions of psql only, read the lines after
+// them, or can turn a mode on, such as the pipeline mode, in which \g fails.
+// After a failed command psql keeps the statement.
+var psqlUnsure = map[string]bool{
+	"parse":         true,
+	"startpipeline": true, "sendpipeline": true, "syncpipeline": true, "endpipeline": true,
+	"flush": true, "flushrequest": true, "getresults": true,
+	"close": true, "close_prepared": true, "restrict": true,
+	"set": true, "getenv": true, "prompt": true, "password": true, "c": true, "connect": true,
+	"e": true, "edit": true, "ef": true, "ev": true,
+	"i": true, "include": true, "ir": true, "include_relative": true,
+}
+
 // psqlLoads lists the commands that load a text: from an editor in place of the
 // statement, or from a file, which can also be the rest of the input. The open
 // statement is then replaced, or sent after that text.
@@ -69,7 +83,7 @@ func (o *psqlOpen) add(tokens ...Token) *psqlOpen {
 		}
 		next.rejected = next.rejected || tok.isOther("`")
 		next.complex = next.complex || tok.isOther("[") || tok.isOther("$")
-		next.assigns = tok.isOther("=")
+		next.assigns = tok.isOther("=") || next.assigns && tok.Kind == TokCommand
 		next.escaped = next.escaped || tok.escaped
 		next.cut = next.cut || tok.Kind == TokCommand
 		next.content = maphash.Comparable(psqlSeed, struct {
@@ -140,9 +154,14 @@ type psqlIf struct {
 // ends elsewhere on another server. There the backslash is more likely an escape
 // in a string, as in 'don\'t\n'.
 //
-// ok is false when stmts can miss a statement: the text has too many readings to
-// follow, or sets a mode in which psql reads the lines after it in another way.
-func PsqlStatements(s string) (stmts [][]Token, ok bool) {
+// words is not nil when s has a command of psqlUnsure, or a string that psql and
+// the server read in different ways, so that stmts can miss a statement. words[i]
+// then reports whether one of them can read a word at s[i].
+//
+// ok is false when stmts and words can miss a statement: the text has too many
+// readings to follow, or sets a mode in which psql reads the lines after it in
+// another way.
+func PsqlStatements(s string) (stmts [][]Token, words []bool, ok bool) {
 	opts := PostgresOptions
 	opts.stopAtCommand = true
 	type state struct {
@@ -164,6 +183,7 @@ func PsqlStatements(s string) (stmts [][]Token, ok bool) {
 	}
 	sent := map[uint64]bool{}
 	lineFrom, lineEnd := 0, 0
+	seenWords, unsure, split := make([]bool, len(s)), false, false
 	work := 64*len(s) + 1<<24
 	ok = true
 	push(0, nil, nil)
@@ -176,6 +196,12 @@ func PsqlStatements(s string) (stmts [][]Token, ok bool) {
 			work -= end - st.pos
 		} else {
 			work -= len(s) - st.pos // it has looked for the end of the quote
+		}
+		for _, tok := range tokens {
+			if tok.Kind == TokIdent {
+				seenWords[tok.pos] = true
+			}
+			split = split || tok.split
 		}
 		open := st.open
 		if n := lastSemicolon(tokens); n >= 0 {
@@ -225,8 +251,13 @@ func PsqlStatements(s string) (stmts [][]Token, ok bool) {
 		name, argsEnd := psqlCommand(s[:lineEnd], end)
 		work -= argsEnd - end
 		if work < 0 {
-			return stmts, false
+			return stmts, seenWords, false
 		}
+		args := unquoteArgs.Replace(strings.TrimSuffix(s[end+1+len(name):argsEnd], `\\`))
+		// \g (format=csv) sets options, and fails without the closing parenthesis.
+		// The argument can also come from a variable, a shell command or an escape.
+		unsure = unsure || psqlUnsure[name] ||
+			(name == "g" || name == "gx") && args != "" && strings.IndexByte("(`:\\", args[0]) >= 0
 		if open != nil && open.escaped && !open.cut && !(psqlEnds[name] && name[0] == 'g') {
 			open = open.add(Token{Kind: TokCommand})
 		}
@@ -254,12 +285,16 @@ func PsqlStatements(s string) (stmts [][]Token, ok bool) {
 			work -= len(s) - lineEnd
 			next = append(next, copyDataEnd(s, lineEnd))
 		case psqlAsks[name] > 0:
+			// psql reads the answer first, and then the rest of this line.
+			if lineEnd < len(s) {
+				if _, _, err := lexFrom(s[:lineEnd], argsEnd, opts); err != nil {
+					ok = false
+				}
+			}
 			for eol := lineEnd; eol < len(s) && len(next) < 2+psqlAsks[name]; {
 				eol = lineEndAt(s, eol+1)
 				next = append(next, eol)
 			}
-		case name == "set" && strings.Contains(s[end:argsEnd], "SINGLE"): // SINGLELINE and SINGLESTEP
-			ok = false
 		case name == "if":
 			branch = &psqlIf{before: branch, saved: open}
 			skippedBranch = branch
@@ -271,13 +306,30 @@ func PsqlStatements(s string) (stmts [][]Token, ok bool) {
 			branch = branch.before
 			skippedBranch = branch
 		}
+		if (name == "set" || name == "getenv" || name == "prompt") && strings.Contains(args, "SINGLE") { // SINGLELINE and SINGLESTEP
+			ok = false
+		}
 		for _, pos := range next {
 			push(pos, open, branch)
 			push(pos, skipped, skippedBranch)
 		}
 	}
-	return stmts, ok
+	if split {
+		tokens := LexOpen(s, PostgresOptions)
+		for _, tok := range tokens {
+			if tok.Kind == TokIdent {
+				seenWords[tok.pos] = true
+			}
+		}
+		stmts = append(stmts, SplitStatements(tokens, false)...)
+	} else if !unsure {
+		seenWords = nil
+	}
+	return stmts, seenWords, ok
 }
+
+// unquoteArgs removes the quotes and spaces from the arguments of a command.
+var unquoteArgs = strings.NewReplacer("'", "", `"`, "", " ", "", "\t", "", "\r", "", "\f", "", "\v", "")
 
 // copiesInput reports whether psql sends the lines after a statement as data.
 func copiesInput(stmt []Token) bool {

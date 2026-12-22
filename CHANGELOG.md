@@ -921,8 +921,16 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `GO` line in T-SQL. In `psql` the other backslash commands are not a part of
   the SQL. `SELECT 'a\'; DROP TABLE t \zzz 'a` is therefore `irreversible`:
   `psql` drops the table. Where the version or the settings of `psql` decide how
-  the text goes on, the worst reading counts. A text that turns on the
-  single-line or the single-step mode of `psql` is `unknown`.
+  the text goes on, the worst reading counts.
+- Some commands of `psql` work in one version or mode only, read the lines after
+  them, or set a variable: `\startpipeline`, `\prompt` and `\set` are examples. A
+  text with such a command is `unknown` when `psql` can read a word such as
+  `DROP` or `UPDATE` in it as SQL that the other rules take for a part of a
+  string or a comment. A text that turns on the single-line or the single-step
+  mode of `psql` is always `unknown`.
+- A PostgreSQL string such as `E'a'` can go on with a second quoted part in the
+  next line. The server keeps the backslash escapes there, `psql` does not, so
+  the two end the string in different places. Both readings now count.
 - A setting before a `GO` line is judged alone, so `SET NOCOUNT ON`, a `GO` line
   and `SELECT 1` are `unknown`, and the shipped floor escalates them. 0.8.1
   reported `recoverable`.
@@ -932,6 +940,8 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   - It does not know the commands that `sqlite3`, `sqlcmd` and `mysql` accept
     without a backslash at the start of a line, such as `.read`, `:r` and
     `source`.
+  - It does not know the client encoding. In SJIS and similar encodings, the
+    second byte of a character can be a backslash.
   - An `UPDATE` or a `DELETE` without a `WHERE` counts as `recoverable` when a
     `psql` command follows a string that ends with an escaped quote. The usual
     reason is a MySQL string such as `SET a = 'don\'t\n' WHERE id = 1`. `psql`

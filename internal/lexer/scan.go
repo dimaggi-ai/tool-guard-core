@@ -50,6 +50,7 @@ type element struct {
 	backslash bool
 	escaped   bool // the text holds an escape
 	unicode   bool // U&"..."
+	split     bool // goes on in the next line for the server, but not for psql
 }
 
 // name returns the text between the quotes without its escapes.
@@ -243,12 +244,17 @@ func delimited(s string, from int, quote byte, kind elemKind, backslash bool, na
 }
 
 // escapeString scans the PostgreSQL string E'...' at s[i]. A second quoted part
-// after a line break belongs to the string and keeps its backslash escapes.
+// after a line break belongs to the string and keeps its backslash escapes. psql
+// reads each line alone and takes that part for a string without such escapes.
 func (sc *scanner) escapeString(i int) (element, error) {
 	el, err := delimited(sc.s, i+2, '\'', elemString, true, "escape string literal")
 	for err == nil {
 		next := sc.continuation(el.end)
 		if next < 0 {
+			break
+		}
+		if sc.opts.stopAtCommand && strings.Contains(sc.s[el.end:next], "\n") {
+			el.split = true
 			break
 		}
 		var part element

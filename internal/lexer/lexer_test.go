@@ -190,6 +190,14 @@ func TestClientCommands(t *testing.T) {
 		{mysql, "SELECT 1 \\gset p_\nSELECT 2 \\gx\nSELECT 3 \\g out.txt\n", []string{"SELECT 1", "SELECT 2", "SELECT 3"}},
 		{mysql, `SELECT 1 \g DROP TABLE t`, []string{"SELECT 1", "DROP TABLE t"}},
 		{mysql, `SELECT 1 \gDROP TABLE t`, []string{"SELECT 1", "DROP TABLE t"}},
+		{mysql, `SELECT 1 \gDROP/**/TABLE/**/t`, []string{"SELECT 1", "DROP TABLE t"}},
+		{mysql, `SELECT 1 \g DROP/**/TABLE/**/t`, []string{"SELECT 1", "DROP TABLE t"}},
+		{mysql, "SELECT 1 \\g DROP\fTABLE\fd.t", []string{"SELECT 1", "DROP TABLE d . t"}},
+		{mysql, `SELECT 1 \gDELETE/**/FROM/**/t`, []string{"SELECT 1", "DELETE FROM t"}},
+		{mysql, `SELECT 1 \gset/**/global/**/a=0`, []string{"SELECT 1", "set global a = 0"}},
+		{mysql, `SELECT 1 \gset a=0`, []string{"SELECT 1", "set a = 0"}},
+		{mysql, `SELECT 1 \gexecute s`, []string{"SELECT 1", "execute s"}},
+		{mysql, "SELECT 1 \\gexec\nSELECT 2 \\gdesc\nSELECT 3 \\g |less", []string{"SELECT 1", "SELECT 2", "SELECT 3"}},
 		{mysql, `SELECT 'a\'b' \p`, []string{`SELECT a'b <command>`}},
 		{mysql, `SELECT 'a\'b' \g SELECT 1 \p`, []string{`SELECT a'b`, "SELECT 1"}},
 		{PostgresOptions, `SELECT 1 \g SELECT 2`, []string{`SELECT 1 \ g SELECT 2`}},
@@ -266,13 +274,70 @@ func TestPsqlStatements(t *testing.T) {
 		// Readings with the same words can differ in what the server accepts.
 		"UPDATE t SET a = \\x \\\\ 1 \\y\n\\g":            {"UPDATE t SET a =", "UPDATE t SET a = 1"},
 		"INSERT INTO t (a) VALUES (1 \\x \\\\ ) \\y\n\\g": {"INSERT INTO t ( a ) VALUES ( 1 )"},
+		"INSERT INTO t SELECT 1 WHERE 2 = \\x \\\\ 2 \\y\n\\g": {
+			"INSERT INTO t SELECT 1 WHERE 2 =", "INSERT INTO t SELECT 1 WHERE 2 = 2"},
+		"INSERT INTO t SELECT 'a\\' WHERE 2 = \\x \\\\ 2 \\y\n\\g": {
+			`INSERT INTO t SELECT a\ WHERE 2 = <command>`, `INSERT INTO t SELECT a\ WHERE 2 = <command> 2`},
+		"INSERT INTO t VALUES (a \\x \\\\ [1] \\y\n) \\g": {
+			"INSERT INTO t VALUES ( a )", "INSERT INTO t VALUES ( a [ 1 ] )"},
 	} {
-		stmts, ok := PsqlStatements(sql)
+		stmts, _, ok := PsqlStatements(sql)
 		got := statementTexts(stmts)
 		slices.Sort(got)
 		slices.Sort(want)
 		if !ok || !slices.Equal(slices.Compact(got), want) {
 			t.Errorf("PsqlStatements(%q) = %q, %t, want %q", sql, got, ok, want)
+		}
+	}
+}
+
+// When psql can read more statements than the ones returned, the words that it
+// can read outside quotes and comments tell what they can start with.
+func TestPsqlStatementsWords(t *testing.T) {
+	for _, tc := range []struct {
+		sql   string
+		words string
+		ok    bool
+	}{
+		{`SELECT a \g`, "", true},
+		{"SELECT a \\gset p_\nSELECT b \\gx\nSELECT c \\g out.txt \\\\ SELECT d \\x \\y", "", true},
+		{`SELECT 'a\'; DROP TABLE \g (x`, "SELECT DROP TABLE", true},
+		{`SELECT 'a\'; DROP TABLE \gx (x`, "SELECT DROP TABLE", true},
+		{`SELECT 'a' \g '\050x'`, "SELECT", true},
+		{`SELECT "a" \g :x`, "SELECT", true},
+		{"SELECT a \\g `x`", "SELECT a", true},
+		{"SELECT 'b' \\parse x\n/* c */ d -- e", "SELECT d", true},
+		{"SELECT a \\restrict k\nb \\zzz c\nd", "SELECT a b d", true},
+		{"a \\startpipeline", "a", true},
+		{"a \\i -\nb", "a b", true},
+		{"a \\set x y\nb", "a b", true},
+		{"a \\connect\nb\nc", "a b c", true},
+		{"a \\prompt x \\\\ b 'c'\nd\ne", "a b d e", true},
+		// The rest of the line and the text after the answer are one string.
+		{"a \\prompt x \\\\ 'b\n' c '\n' d", "a c d", false},
+		{`a \prompt x \\ 'b`, "a", true},
+		// The server reads a string over two lines as one, psql as two.
+		{"SELECT E'a'\n'\\' b '", "SELECT b", true},
+		{"SELECT E'a' -- x\n'\\'' b '", "SELECT b", true},
+		{"SELECT E'a'\r'\\' b '", "", true},
+		{"SELECT 'a'\n'\\'", "", true},
+		// psql ends a statement at the end of each line, or asks about it.
+		{"\\set SINGLELINE on", "", false},
+		{"\\set 'SINGLE'LINE on", "", false},
+		{`\set "SINGLE"'STEP' on`, "", false},
+		{"\\prompt SINGLELINE\non", "on", false},
+		{"\\getenv SINGLELINE X", "", false},
+		{"\\echo SINGLELINE", "", true},
+	} {
+		_, words, ok := PsqlStatements(tc.sql)
+		var got []string
+		for i, isWord := range words {
+			if isWord {
+				got = append(got, tc.sql[i:i+len(tc.sql[i:])-len(strings.TrimLeft(tc.sql[i:], "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"))])
+			}
+		}
+		if ok != tc.ok || strings.Join(got, " ") != tc.words {
+			t.Errorf("PsqlStatements(%q): words %q, %t, want %q, %t", tc.sql, got, ok, tc.words, tc.ok)
 		}
 	}
 }
@@ -300,7 +365,7 @@ func TestPsqlStatementsOfLargeTexts(t *testing.T) {
 		"branches":                  {branches.String(), false},
 	} {
 		start := time.Now()
-		if _, ok := PsqlStatements(tc.sql); ok != tc.ok {
+		if _, _, ok := PsqlStatements(tc.sql); ok != tc.ok {
 			t.Errorf("%s: ok = %t, want %t", name, ok, tc.ok)
 		}
 		if took := time.Since(start); took > 20*time.Second {

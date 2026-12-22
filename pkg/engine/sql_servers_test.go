@@ -299,6 +299,44 @@ func TestSQLReversibilityOfSentStatements(t *testing.T) {
 	})
 }
 
+// Whether some commands of psql fail, and what they read, depends on its version
+// and its modes. The text is unknown when only psql reads a word such as DROP in
+// it outside quotes.
+func TestSQLReversibilityOfUncertainPsqlCommands(t *testing.T) {
+	eachParserSet(t, func(t *testing.T) {
+		for sql, want := range map[string]ReversibilityClass{
+			"SELECT 'a\\'; UPDATE t SET a = 'z' FROM ( \\g (x\nSELECT 1) q \\g\nSELECT 'a":                          Unknown,
+			"SELECT 'a\\'; UPDATE t SET a = 'z' FROM ( \\parse x\nSELECT 1) q \\g\nSELECT 'a":                       Unknown,
+			"SELECT 'a\\'; \\startpipeline\nUPDATE t SET a = 'z' FROM ( \\g\nSELECT 1) q \\sendpipeline\nSELECT 'a": Unknown,
+			"SELECT 'a\\'; DROP TABLE \\g (x\nt \\g\nSELECT 'a":                                                     Unknown,
+			"SELECT 'a\\'; DROP TABLE \\i - \\\\ t\nSELECT $$ a\nSELECT 'a":                                         Unknown,
+			"SELECT 'a\\'; \\restrict k\nUPDATE t SET a = 'z' FROM ( \\g\nSELECT 1) q;\nSELECT 'a":                  Unknown,
+			"SELECT 'a\\'; \\prompt x \\\\ DROP TABLE t\nit's\n;\n":                                                 Unknown,
+			"SELECT 'a\\'; \\prompt x \\\\ SELECT 'b\n\" '\n'; DROP TABLE t;\nSELECT 'a":                            Unknown,
+			"SELECT 'a\\'; \\set 'SINGLE'LINE on\nSELECT 1\nDROP TABLE t\nSELECT 'a":                                Unknown,
+			"SELECT 'a\\'; \\getenv SINGLELINE X\nSELECT 1\nSELECT 'a":                                              Unknown,
+			"SELECT 'a\\'; INSERT INTO t SELECT 1 WHERE 'b\\' <> 'c' AND 'd' = \\x \\\\ 'd' \\y\n\\g\nSELECT 'a":    Recoverable,
+			// psql ends a string E'...' at the end of the line.
+			"SELECT E'a\\''\n'\\'; DROP TABLE t; --'":     Irreversible,
+			"SELECT E'a\\''\n'\\'';DROP TABLE t; --' \\g": Irreversible,
+			"SELECT E'a\\''\n'drop\\n it';":               Reversible,
+			// psql reads these as the other clients do.
+			"SELECT 1 \\c db\nSELECT 'drop it' /* or update it */ -- or delete it\n;": Reversible,
+			"UPDATE t SET a = 'drop' \\set x 1\n WHERE id = 1 \\gx":                   Recoverable,
+			"INSERT INTO t VALUES ('drop') RETURNING id \\gset\n\\restrict k":         Recoverable,
+			"SELECT E'it\\'s' \\gset\n\\set x 1\nSELECT 'please update'":              Reversible,
+			// The WHERE of a cut UPDATE or DELETE counts when it is there.
+			`SELECT 'a\'; WITH d AS (SELECT 1) DELETE FROM t WHERE true \zzz '`: Irreversible,
+			`SELECT 'a\'; DELETE FROM t WHERE true \zzz '`:                      Irreversible,
+			`SELECT 'a\'; DELETE FROM t WHERE id = 1 \zzz '`:                    Recoverable,
+		} {
+			if got := sqlReversibility(sql); got != want {
+				t.Errorf("sqlReversibility(%q) = %q, want %q", sql, got, want)
+			}
+		}
+	})
+}
+
 func TestSQLReversibilityOfNestedWrites(t *testing.T) {
 	eachParserSet(t, func(t *testing.T) {
 		for sql, want := range map[string]ReversibilityClass{

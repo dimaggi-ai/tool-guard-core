@@ -205,6 +205,7 @@ type Token struct {
 	pos     int  // offset of the first byte
 	unicode bool // U&"..." whose Unicode escapes are not decoded yet
 	escaped bool // a string that ends elsewhere on a server with other rules for the backslash
+	split   bool // a string that goes on in the next line for the server, but not for psql
 }
 
 // IsKeyword reports whether t is an unquoted identifier matching upper-case kw.
@@ -357,6 +358,7 @@ func lexFrom(s string, i int, opts Options) ([]Token, int, error) {
 			tok.Kind, tok.Val = symbolKind(text), text
 		}
 		tok.escaped = (el.kind == elemString || el.kind == elemQuoted) && hasEscapedQuote(text, &opts)
+		tok.split = el.split
 		tokens = append(tokens, tok)
 		escaped = escaped || tok.escaped
 		if tok.Kind == TokSemicolon {
@@ -410,20 +412,25 @@ func mysqlCommand(s string, i int) (end int, ends bool) {
 
 // skipPsqlArgument returns the end of the command \g whose name starts at i. A
 // script for psql can have one of the longer commands, or a file name after it:
-// \gset p_ or \g out.txt. No MySQL statement starts with these words.
+// \gset p_ or \g out.txt. To mysql the text after the g is SQL.
 func skipPsqlArgument(s string, i int) int {
-	end := i + 1
-	for _, name := range []string{"gx", "gset", "gexec", "gdesc"} {
-		if strings.HasPrefix(s[i:], name) {
-			end = i + len(name)
+	line, _, _ := strings.Cut(s[i+1:], "\n")
+	name := ""
+	for _, n := range []string{"x", "set", "exec", "desc"} {
+		if rest, ok := strings.CutPrefix(line, n); ok && (rest == "" || !isAlpha(rest[0]) && !isDigit(rest[0])) {
+			name = n
 		}
 	}
-	line, _, _ := strings.Cut(s[end:], "\n")
-	arg := strings.TrimSpace(line)
-	if end == i+1 && !strings.ContainsAny(arg, "./|(") || strings.ContainsAny(arg, " \t;\\'\"`") {
-		return end
+	arg := strings.TrimSpace(line[len(name):])
+	switch {
+	case strings.ContainsAny(arg, " \t\r\f\v;=\\'\"`") || strings.Contains(arg, "/*"):
+		if name == "set" {
+			return i + 1 // SET GLOBAL read_only = 0
+		}
+	case name != "", line != "" && isSpace(line[0]) && strings.ContainsAny(arg, "./|("):
+		return i + 1 + len(line)
 	}
-	return end + len(line)
+	return i + 1 + len(name)
 }
 
 func symbolKind(text string) TokenKind {

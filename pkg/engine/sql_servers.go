@@ -51,8 +51,9 @@ func sqlReadingReversibility(sql string, opts lexer.Options) ReversibilityClass 
 	class := Reversible
 	var stmts [][]lexer.Token
 	if opts.DollarQuotes { // PostgreSQL
+		var words []bool
 		var ok bool
-		if stmts, ok = lexer.PsqlStatements(sql); !ok {
+		if stmts, words, ok = lexer.PsqlStatements(sql); !ok || hidesPostgresWrite(sql, words) {
 			class = Unknown
 		}
 	} else {
@@ -74,6 +75,40 @@ func sqlReadingReversibility(sql string, opts lexer.Options) ReversibilityClass 
 		}
 	}
 	return class
+}
+
+// hidesPostgresWrite reports whether sqlSkeleton takes a word for a part of a
+// string or a comment that psql can read outside of them, and that starts a
+// statement with an effect. words marks the words that psql can read.
+func hidesPostgresWrite(sql string, words []bool) bool {
+	if words == nil {
+		return false
+	}
+	skeleton := sqlSkeleton(sql)
+	for i, isWord := range words {
+		if !isWord || skeleton[i] != ' ' {
+			continue
+		}
+		end := i
+		for end < len(sql) && isSQLWordByte(sql[end]) {
+			end++
+		}
+		if end-i <= len("CHECKPOINT") && postgresWrites[strings.ToUpper(sql[i:end])] {
+			return true
+		}
+	}
+	return false
+}
+
+// postgresWrites holds the words that start a PostgreSQL statement, or a part of
+// one, that does more than read.
+var postgresWrites = map[string]bool{
+	"ALTER": true, "CALL": true, "CHECKPOINT": true, "CLUSTER": true, "COMMENT": true, "COPY": true,
+	"CREATE": true, "DELETE": true, "DISCARD": true, "DO": true, "DROP": true, "EXECUTE": true,
+	"GRANT": true, "IMPORT": true, "INSERT": true, "INTO": true, "LOAD": true, "LOCK": true,
+	"MERGE": true, "NOTIFY": true, "REASSIGN": true, "REFRESH": true, "REINDEX": true, "REPACK": true,
+	"RESET": true, "REVOKE": true, "SECURITY": true, "SET": true, "TRUNCATE": true, "UPDATE": true,
+	"VACUUM": true,
 }
 
 // sqliteStatements holds the words that start a statement of SQLite.
@@ -100,7 +135,8 @@ func sqlSentReversibility(stmt []lexer.Token, opts lexer.Options) ReversibilityC
 		return Reversible
 	}
 	class := sqlTokensReversibility(stmt, opts)
-	if cut && class == Irreversible && (stmt[0].IsKeyword("UPDATE") || stmt[0].IsKeyword("DELETE")) {
+	if cut && class == Irreversible && (stmt[0].IsKeyword("UPDATE") || stmt[0].IsKeyword("DELETE")) &&
+		!slices.ContainsFunc(sqlWordsWithDepth(sqlCode(stmt)), func(w sqlWord) bool { return w.depth == 0 && w.up == "WHERE" }) {
 		return Recoverable
 	}
 	return class
