@@ -70,7 +70,7 @@ func TestEvaluationSchemasAllowOnlyDeclaredComposedProperties(t *testing.T) {
 	doc := loadContract(t)
 	components := asMap(t, doc["components"], "components")
 	schemas := asMap(t, components["schemas"], "components.schemas")
-	for _, name := range []string{"EvaluationResult", "EscalatedEvaluation", "DeniedEvaluation"} {
+	for _, name := range []string{"EvaluationResult", "CompletedEvaluation", "EscalatedEvaluation", "DeniedEvaluation"} {
 		schema := asMap(t, schemas[name], "components.schemas."+name)
 		if schema["unevaluatedProperties"] != false {
 			t.Errorf("%s must close the composed schema with unevaluatedProperties:false", name)
@@ -114,7 +114,7 @@ func TestEvaluateResponseSchemasMatchStatus(t *testing.T) {
 	evaluate := asMap(t, asMap(t, doc["paths"], "paths")["/evaluate"], "paths./evaluate")
 	responses := asMap(t, asMap(t, evaluate["post"], "/evaluate.post")["responses"], "/evaluate.responses")
 	for code, name := range map[string]string{
-		"200": "EvaluationResult", "202": "EscalatedEvaluation", "403": "DeniedEvaluation",
+		"200": "CompletedEvaluation", "202": "EscalatedEvaluation", "403": "DeniedEvaluation",
 		"429": "DeniedEvaluation", "500": "DeniedEvaluation", "503": "DeniedEvaluation",
 	} {
 		response := asMap(t, responses[code], code)
@@ -136,6 +136,23 @@ func TestEvaluateResponseSchemasMatchStatus(t *testing.T) {
 			t.Fatalf("%s base ref=%v", name, ref)
 		}
 		return asMap(t, allOf[1], name+".allOf[1]")
+	}
+
+	// The proxy answers an escalation with 202, so 200 lists every other action.
+	actions := map[any]bool{}
+	for _, action := range asMap(t, schemas["ActionTaken"], "ActionTaken")["enum"].([]any) {
+		actions[action] = action != "escalated"
+	}
+	completed := asMap(t, variant("CompletedEvaluation")["properties"], "CompletedEvaluation.properties")
+	for _, action := range asMap(t, completed["action_taken"], "action_taken")["enum"].([]any) {
+		if !actions[action] {
+			t.Errorf("CompletedEvaluation allows action_taken %v", action)
+		}
+		delete(actions, action)
+	}
+	delete(actions, "escalated")
+	if len(actions) != 0 {
+		t.Errorf("CompletedEvaluation misses action_taken %v", actions)
 	}
 
 	denied := asMap(t, variant("DeniedEvaluation")["properties"], "DeniedEvaluation.properties")

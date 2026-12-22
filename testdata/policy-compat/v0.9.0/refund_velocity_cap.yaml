@@ -14,8 +14,8 @@ mode: enforcement
 # to populate it:
 #   1. Run tg-proxy with -velocity-track. The proxy computes the per-agent
 #      sliding window itself and injects it — no extra plumbing.
-#   2. Supply your own agent_velocity block from a ledger/DB. The proxy never
-#      overwrites a caller-supplied block, so your figures stay authoritative.
+#   2. Leave -velocity-track off and supply your own agent_velocity block from
+#      a ledger/DB. With the flag on, the proxy replaces the monetary fields.
 #
 # Combine with refund_cap.yaml (per-call ceiling) for defence in depth: one
 # rule bounds a single call, this one bounds the trailing hour.

@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/dimaggi-ai/tool-guard-core/pkg/domain"
-	"github.com/dimaggi-ai/tool-guard-core/pkg/engine"
 )
 
 // ── H8: tg-proxy duplicate JSON key rejection ──────────────────────────────
@@ -203,6 +202,34 @@ func TestVelocity_SpoofedClientVelocityOverwritten(t *testing.T) {
 	}
 	if rec.Code != http.StatusOK || out.ActionTaken != domain.ActionDenied {
 		t.Fatalf("spoofed velocity call: status=%d action=%q, want 200/denied", rec.Code, out.ActionTaken)
+	}
+}
+
+// The tracker knows no token or LLM cost figures, so it must leave the
+// caller's values for policies such as llm_token_spend_guard.yaml.
+func TestVelocity_KeepsCallerTokenAndCostFigures(t *testing.T) {
+	for _, field := range []string{"token_count_1h", "token_count_24h", "llm_cost_usd_1h", "llm_cost_usd_24h"} {
+		t.Run(field, func(t *testing.T) {
+			pol := operationalPolicy("llm-cap", domain.PolicyModeEnforcement, domain.EffectDeny,
+				"context.verified.agent_velocity."+field, 300)
+			p := newOperationalTestProxy(t, []domain.Policy{pol}, true)
+			for _, tc := range []struct {
+				value int
+				want  domain.ActionTaken
+			}{{299, domain.ActionAllowed}, {301, domain.ActionDenied}} {
+				body := fmt.Sprintf(`{"envelope_id":"llm-%d","agent_id":"a","tool_name":"issue_refund","tool_group":"monetary_outflow",
+					"parameters":{"amount":1},"context":{"verified":{"agent_velocity":{"%s":%d}}}}`, tc.value, field, tc.value)
+				rec := httptest.NewRecorder()
+				p.evaluate(rec, httptest.NewRequest(http.MethodPost, "/evaluate", strings.NewReader(body)))
+				var out domain.EvaluationResult
+				if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+					t.Fatalf("decode response: %v", err)
+				}
+				if rec.Code != http.StatusOK || out.ActionTaken != tc.want {
+					t.Errorf("%s=%d: status=%d action=%q, want 200/%s", field, tc.value, rec.Code, out.ActionTaken, tc.want)
+				}
+			}
+		})
 	}
 }
 
@@ -657,7 +684,6 @@ rules:
 		auditPath:     auditPath,
 		approverToken: "reload-secret",
 	}
-	t.Cleanup(func() { engine.SetJudgeInputKey(nil) })
 
 	// Missing token -> 401.
 	req := httptest.NewRequest(http.MethodPost, "/reload", nil)

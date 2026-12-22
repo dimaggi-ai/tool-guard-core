@@ -16,8 +16,8 @@ import (
 //
 //   - scheme allowlist: only http/https accepted
 //   - host resolution: DNS is performed at our control plane, every
-//     resolved IP must be a public unicast address — RFC1918, loopback,
-//     link-local, RFC6598 (CGNAT), and link-local IPv6 are all denied
+//     resolved IP must be a public unicast address. Private, loopback,
+//     link-local and special-purpose addresses are all denied
 //     so the proxy cannot be coerced into hitting cloud metadata
 //     endpoints (169.254.169.254), localhost services (127.0.0.1:6379),
 //     or LAN hosts
@@ -84,13 +84,13 @@ func NewSafeFetchClient() *SafeFetchClient {
 	}
 }
 
-// blockedPrefixes lists every non-public, special-purpose, transition, and
-// tunneling CIDR rejected by isPublicUnicast to prevent SSRF bypasses via
-// NAT64, 6to4, Teredo, IPv4-compatible IPv6, benchmarking, documentation,
-// reserved, and broadcast ranges.
+// blockedPrefixes lists the special-purpose ranges that isPublicUnicast
+// rejects: the IANA special-purpose address registries for IPv4 and IPv6,
+// multicast, and 6to4 relays. Service ranges that the registries mark as
+// globally reachable (AS112, AMT) are included, because no image is served from
+// them. IPv6 outside globalIPv6 is rejected without an entry here.
 var blockedPrefixes = []netip.Prefix{
-	// IPv4 non-public ranges
-	netip.MustParsePrefix("0.0.0.0/8"),       // RFC 1122 "this network"
+	netip.MustParsePrefix("0.0.0.0/8"),       // RFC 791 "this network"
 	netip.MustParsePrefix("10.0.0.0/8"),      // RFC 1918 private
 	netip.MustParsePrefix("100.64.0.0/10"),   // RFC 6598 CGNAT
 	netip.MustParsePrefix("127.0.0.0/8"),     // RFC 1122 loopback
@@ -98,31 +98,33 @@ var blockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("172.16.0.0/12"),   // RFC 1918 private
 	netip.MustParsePrefix("192.0.0.0/24"),    // RFC 6890 IETF protocol assignments
 	netip.MustParsePrefix("192.0.2.0/24"),    // RFC 5737 documentation (TEST-NET-1)
+	netip.MustParsePrefix("192.31.196.0/24"), // RFC 7535 AS112
+	netip.MustParsePrefix("192.52.193.0/24"), // RFC 7450 AMT
+	netip.MustParsePrefix("192.88.99.0/24"),  // RFC 7526 deprecated 6to4 relay
 	netip.MustParsePrefix("192.168.0.0/16"),  // RFC 1918 private
+	netip.MustParsePrefix("192.175.48.0/24"), // RFC 7534 AS112
 	netip.MustParsePrefix("198.18.0.0/15"),   // RFC 2544 benchmarking
 	netip.MustParsePrefix("198.51.100.0/24"), // RFC 5737 documentation (TEST-NET-2)
 	netip.MustParsePrefix("203.0.113.0/24"),  // RFC 5737 documentation (TEST-NET-3)
 	netip.MustParsePrefix("224.0.0.0/4"),     // RFC 5771 multicast
 	netip.MustParsePrefix("240.0.0.0/4"),     // RFC 1112 reserved (includes 255.255.255.255 broadcast)
 
-	// IPv6 non-public / transition / tunnel ranges
-	netip.MustParsePrefix("::/96"),          // RFC 4291 deprecated IPv4-compatible IPv6
-	netip.MustParsePrefix("64:ff9b::/96"),   // RFC 6052 NAT64 well-known prefix
-	netip.MustParsePrefix("64:ff9b:1::/48"), // RFC 8215 NAT64 local-use prefix
-	netip.MustParsePrefix("100::/64"),       // RFC 6666 discard-only
-	netip.MustParsePrefix("2001::/32"),      // RFC 4380 Teredo tunneling
-	netip.MustParsePrefix("2001:db8::/32"),  // RFC 3849 documentation
-	netip.MustParsePrefix("2002::/16"),      // RFC 3056 6to4 tunneling
-	netip.MustParsePrefix("fc00::/7"),       // RFC 4193 unique-local
-	netip.MustParsePrefix("fe80::/10"),      // RFC 4291 link-local
-	netip.MustParsePrefix("ff00::/8"),       // RFC 4291 multicast
+	netip.MustParsePrefix("2001::/23"),         // RFC 2928 IETF protocol assignments (Teredo, benchmarking, ORCHID)
+	netip.MustParsePrefix("2001:db8::/32"),     // RFC 3849 documentation
+	netip.MustParsePrefix("2002::/16"),         // RFC 3056 6to4 tunneling
+	netip.MustParsePrefix("2620:4f:8000::/48"), // RFC 7534 AS112
+	netip.MustParsePrefix("3fff::/20"),         // RFC 9637 documentation
 }
 
-// isPublicUnicast reports whether ip is a public unicast address —
-// i.e. one we are willing to dial. Returns false for loopback,
-// link-local, RFC1918 private, RFC6598 CGNAT, multicast, unspecified,
-// benchmarking, documentation, reserved/broadcast, IPv6 unique-local,
-// and IPv6 transition/tunnel ranges (NAT64, 6to4, Teredo, ::/96).
+// globalIPv6 is the only range from which IANA allocates global unicast IPv6
+// addresses. NAT64, unique-local, site-local, link-local, IPv4-compatible and
+// segment-routing addresses are outside it.
+var globalIPv6 = netip.MustParsePrefix("2000::/3")
+
+// isPublicUnicast reports whether ip is a public unicast address, one we are
+// willing to dial: not private, loopback, link-local, multicast or unspecified,
+// not in blockedPrefixes and, for IPv6, inside globalIPv6. An IPv4-mapped IPv6
+// address is checked as IPv4.
 func isPublicUnicast(ip net.IP) bool {
 	if ip == nil {
 		return false
@@ -135,6 +137,9 @@ func isPublicUnicast(ip net.IP) bool {
 	if !addr.IsValid() || addr.IsLoopback() || addr.IsLinkLocalUnicast() ||
 		addr.IsLinkLocalMulticast() || addr.IsInterfaceLocalMulticast() ||
 		addr.IsMulticast() || addr.IsUnspecified() {
+		return false
+	}
+	if addr.Is6() && !globalIPv6.Contains(addr) {
 		return false
 	}
 	for _, pfx := range blockedPrefixes {

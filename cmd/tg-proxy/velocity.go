@@ -16,8 +16,9 @@ import (
 // (monetary sum/count over 1h and 24h), and the engine already flattens
 // those into fields a normal `gt` rule can read. This tracker keeps a per-key
 // sliding window of monetary actions, and when -velocity-track is enabled the
-// proxy authoritatively computes and overwrites context.verified.agent_velocity
-// before evaluation (preventing callers from spoofing zeroed velocity).
+// proxy authoritatively computes and overwrites the monetary fields of
+// context.verified.agent_velocity before evaluation (preventing callers from
+// spoofing zeroed velocity).
 //
 // A policy then closes the bypass with an ordinary rule, e.g.:
 //
@@ -25,15 +26,20 @@ import (
 //	operator: gt
 //	value: 5000            # deny once the 1h refund total would cross $5k
 
-// velocityEvent is one recorded monetary action.
+// velocityEvent is one recorded monetary action, or several merged ones.
 type velocityEvent struct {
-	at     time.Time
+	at     time.Time // of the latest action
 	amount float64
+	count  int
 }
 
 // velocityMaxEventsPerKey bounds a single hot key between 24h prunes so
-// a runaway agent cannot grow one window without limit.
+// a runaway agent cannot grow one window without limit. A window that exceeds
+// it merges the events of each velocitySlot; it never forgets an amount. 24h
+// has 8,640 slots, so merging always gets the window well below the limit.
 const velocityMaxEventsPerKey = 20_000
+
+const velocitySlot = 10 * time.Second
 
 // defaultVelocityIdleEvict matches the 24h velocity window so an active key's
 // spend history is not eligible for idle eviction while it still contributes
@@ -50,8 +56,10 @@ type velocityWindow struct {
 	last   time.Time
 }
 
-// pruneLocked drops events older than 24h and enforces the hard cap.
-// Caller holds w.mu.
+// pruneLocked drops events older than 24h and enforces the hard cap by merging
+// the events of each slot into the latest one. A merged amount leaves a window
+// when its latest action does, so a sum can be too high for less than one
+// slot and is never too low. Caller holds w.mu.
 func (w *velocityWindow) pruneLocked(now time.Time) {
 	cutoff := now.Add(-24 * time.Hour)
 	i := 0
@@ -62,8 +70,16 @@ func (w *velocityWindow) pruneLocked(now time.Time) {
 		w.events = append(w.events[:0], w.events[i:]...)
 	}
 	if len(w.events) > velocityMaxEventsPerKey {
-		drop := len(w.events) - velocityMaxEventsPerKey
-		w.events = append(w.events[:0], w.events[drop:]...)
+		merged := w.events[:1]
+		for _, e := range w.events[1:] {
+			last := &merged[len(merged)-1]
+			if e.at.Truncate(velocitySlot).Equal(last.at.Truncate(velocitySlot)) {
+				*last = velocityEvent{at: e.at, amount: last.amount + e.amount, count: last.count + e.count}
+			} else {
+				merged = append(merged, e)
+			}
+		}
+		w.events = merged
 	}
 }
 
@@ -77,10 +93,10 @@ func (w *velocityWindow) aggregate(now time.Time) (sum1h float64, count1h int, s
 	cut1h := now.Add(-time.Hour)
 	for _, e := range w.events {
 		sum24h += e.amount
-		count24h++
+		count24h += e.count
 		if !e.at.Before(cut1h) {
 			sum1h += e.amount
-			count1h++
+			count1h += e.count
 		}
 	}
 	return sum1h, count1h, sum24h, count24h
@@ -91,7 +107,7 @@ func (w *velocityWindow) aggregate(now time.Time) (sum1h float64, count1h int, s
 func (w *velocityWindow) record(now time.Time, amount float64) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.events = append(w.events, velocityEvent{at: now, amount: amount})
+	w.events = append(w.events, velocityEvent{at: now, amount: amount, count: 1})
 	w.last = now
 	w.pruneLocked(now)
 }

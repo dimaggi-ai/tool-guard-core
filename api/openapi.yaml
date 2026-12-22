@@ -104,10 +104,10 @@ paths:
             schema: {$ref: "#/components/schemas/ActionEnvelope"}
       responses:
         "200":
-          description: Evaluation completed without a pending escalation.
+          description: Evaluation completed without a pending escalation. A denial by a policy is also status 200; read action_taken.
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/EvaluationResult"}
+              schema: {$ref: "#/components/schemas/CompletedEvaluation"}
         "202":
           description: Action requires operator resolution.
           content:
@@ -407,6 +407,13 @@ components:
     EvaluationResult:
       allOf:
         - $ref: "#/components/schemas/EvaluationResultFields"
+      unevaluatedProperties: false
+    CompletedEvaluation:
+      allOf:
+        - $ref: "#/components/schemas/EvaluationResultFields"
+        - type: object
+          properties:
+            action_taken: {enum: [allowed, flagged, denied, allowed_shadow]}
       unevaluatedProperties: false
     DeniedEvaluation:
       allOf:

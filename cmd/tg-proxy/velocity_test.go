@@ -49,6 +49,46 @@ func TestVelocityWindow_HardCap(t *testing.T) {
 	if len(w.events) > velocityMaxEventsPerKey {
 		t.Errorf("hard cap breached: %d > %d", len(w.events), velocityMaxEventsPerKey)
 	}
+	const total = velocityMaxEventsPerKey + 500
+	if s1, c1, s24, c24 := w.aggregate(now); s1 != total || c1 != total || s24 != total || c24 != total {
+		t.Errorf("over the cap: got 1h %v/%d and 24h %v/%d, want %d everywhere", s1, c1, s24, c24, total)
+	}
+}
+
+// Many small actions must not push an amount out of the window, and a merged
+// amount must still leave it.
+func TestVelocityWindow_SumsOverTheCap(t *testing.T) {
+	w := &velocityWindow{}
+	start := time.Date(2026, 7, 2, 12, 0, 0, 0, time.UTC)
+	const perHour = 4 * velocityMaxEventsPerKey
+	at := func(i int) time.Time { return start.Add(time.Duration(i) * time.Hour / perHour) }
+
+	w.record(start, 5000)
+	for i := 1; i < perHour; i++ {
+		w.record(at(i), 0.5)
+	}
+	if s1, c1, _, _ := w.aggregate(at(perHour - 1)); s1 != 5000+0.5*(perHour-1) || c1 != perHour {
+		t.Errorf("after one hour: got %v in %d actions", s1, c1)
+	}
+
+	for i := perHour; i < 30*perHour; i++ {
+		w.record(at(i), 0.5)
+		if len(w.events) > velocityMaxEventsPerKey {
+			t.Fatalf("hard cap breached: %d", len(w.events))
+		}
+	}
+	s1, c1, s24, c24 := w.aggregate(at(30*perHour - 1))
+	for _, got := range []struct {
+		name  string
+		sum   float64
+		count int
+		hours int
+	}{{"1h", s1, c1, 1}, {"24h", s24, c24, 24}} {
+		want := got.hours * perHour
+		if got.count < want || got.count > want+want/100 || got.sum != 0.5*float64(got.count) {
+			t.Errorf("%s window: got %v in %d actions, want %d to %d actions of 0.5", got.name, got.sum, got.count, want, want+want/100)
+		}
+	}
 }
 
 func TestVelocityTracker_KeyingAndBound(t *testing.T) {

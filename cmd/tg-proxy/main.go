@@ -129,7 +129,7 @@ type proxy struct {
 	// no policy can turn it off. Empty = disabled.
 	protectPaths []string
 
-	eval *engine.Evaluator
+	eval *engine.Evaluator // guarded by mu, replaced together with policies
 
 	startedAt time.Time
 
@@ -180,10 +180,10 @@ func main() {
 		rateLimitRPS      = flag.Float64("rate-limit-rps", 0, "per-agent steady-state limit (req/s); 0 disables rate limiting")
 		rateLimitBurst    = flag.Float64("rate-limit-burst", 50, "per-agent burst capacity used when -rate-limit-rps > 0")
 		rateLimitKeyBy    = flag.String("rate-limit-key-by", "agent_id", "envelope field to key the limiter on: agent_id | session_id | org_id")
-		velocityTrack     = flag.Bool("velocity-track", false, "compute sliding-window monetary velocity (1h/24h sum+count) per key and authoritatively overwrite context.verified.agent_velocity — closes the amount-fragmentation bypass")
+		velocityTrack     = flag.Bool("velocity-track", false, "compute sliding-window monetary velocity (1h/24h sum+count) per key and authoritatively overwrite the monetary fields of context.verified.agent_velocity — closes the amount-fragmentation bypass")
 		velocityKeyBy     = flag.String("velocity-key-by", "agent_id", "envelope field to key velocity windows on: agent_id | session_id | org_id")
 		toolsYAML         = flag.String("tools-yaml", "", "path to a tools.yaml function classification registry (enables sql_classify {denied,allowed}_function_classes)")
-		approverToken     = flag.String("approver-token", "", "static bearer token required on POST /escalations/<id>/{approve,deny}; empty disables the endpoints")
+		approverToken     = flag.String("approver-token", "", "static bearer token required on POST /escalations/<id>/{approve,deny} and on POST /reload; empty disables the escalation endpoints and leaves /reload without a token")
 		approverTokenFile = flag.String("approver-token-file", "", "read the approver token from this file instead of the command line (keeps it out of /proc cmdline); mutually exclusive with -approver-token")
 		escalationTimeout = flag.Int("escalation-default-timeout-min", 15, "default timeout (minutes) for an escalation that doesn't specify one")
 		protectPaths      = flag.String("protect-paths", "", "comma list of path prefixes; a write-capable tool targeting one is denied BEFORE policy eval, unconditionally (self-protection that a policy cannot disable)")

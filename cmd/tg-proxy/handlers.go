@@ -246,12 +246,14 @@ func (p *proxy) evaluate(w http.ResponseWriter, r *http.Request) {
 		env.Timestamp = time.Now().UTC()
 	}
 
-	// Capture policies and their digest atomically. The same snapshot must
-	// drive both evaluation and audit provenance even if SIGHUP reloads the
-	// server before the trace is appended.
+	// Capture policies, their digest and their evaluator (it holds the judge
+	// key of the set) atomically. The same snapshot must drive both evaluation
+	// and audit provenance even if SIGHUP reloads the server before the trace
+	// is appended.
 	p.mu.RLock()
 	policies := p.policies
 	policySetHash := p.policySetHash
+	eval := p.eval
 	p.mu.RUnlock()
 
 	// Rate limit (per agent/session/org per -rate-limit-key-by). Over
@@ -347,9 +349,11 @@ func (p *proxy) evaluate(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		// Velocity injection. When -velocity-track is enabled, the server-side
-		// tracker is authoritative: ALWAYS compute and overwrite
-		// env.Context.Verified.AgentVelocity (never trusting caller-supplied
-		// velocity, which an attacker could otherwise zero out to bypass caps).
+		// tracker is authoritative: ALWAYS compute and overwrite the monetary
+		// fields of env.Context.Verified.AgentVelocity (never trusting
+		// caller-supplied totals, which an attacker could otherwise zero out to
+		// bypass caps). The token and LLM cost fields are not tracked here, so
+		// the caller's values stay for policies that read them.
 		// Hold per-key velWindow.opMu across aggregate -> evaluate -> record so
 		// concurrent requests for the same key cannot race past a cap.
 		if p.velocity != nil {
@@ -367,12 +371,12 @@ func (p *proxy) evaluate(w http.ResponseWriter, r *http.Request) {
 			if velHasAmount {
 				pCount = 1
 			}
-			env.Context.Verified.AgentVelocity = &domain.AgentVelocityContext{
-				MonetarySum1h:    s1 + velAmount,
-				MonetaryCount1h:  c1 + pCount,
-				MonetarySum24h:   s24 + velAmount,
-				MonetaryCount24h: c24 + pCount,
+			if env.Context.Verified.AgentVelocity == nil {
+				env.Context.Verified.AgentVelocity = &domain.AgentVelocityContext{}
 			}
+			v := env.Context.Verified.AgentVelocity
+			v.MonetarySum1h, v.MonetaryCount1h = s1+velAmount, c1+pCount
+			v.MonetarySum24h, v.MonetaryCount24h = s24+velAmount, c24+pCount
 		}
 
 		// safeEvaluate recovers a panic inside the deterministic engine (a bug
@@ -394,7 +398,7 @@ func (p *proxy) evaluate(w http.ResponseWriter, r *http.Request) {
 		// Always deny; always audit; always count. This is stricter than
 		// -fail-closed=false's stated posture, and that's intentional.
 		var evalErr error
-		result, evalErr = p.safeEvaluate(&env, policies, mode)
+		result, evalErr = safeEvaluate(eval, &env, policies, mode)
 		if evalErr != nil {
 			reason := fmt.Sprintf("policy evaluator error; failing closed (unconditional — see safeEvaluate): %v", evalErr)
 			receipt := p.emitBoundaryDeny(&env, reason, mode, policySetHash)
@@ -582,9 +586,9 @@ func (p *proxy) evaluate(w http.ResponseWriter, r *http.Request) {
 // pattern in cmd/tg/hook.go — the same engine backs both entry points, so
 // both need the same guarantee that a bug in the engine can never silently
 // skip the audit trail or crash the caller's connection.
-func (p *proxy) safeEvaluate(env *domain.ActionEnvelope, policies []domain.Policy, mode domain.PolicyMode) (*domain.EvaluationResult, error) {
+func safeEvaluate(eval *engine.Evaluator, env *domain.ActionEnvelope, policies []domain.Policy, mode domain.PolicyMode) (*domain.EvaluationResult, error) {
 	return recoverEvaluation(func() *domain.EvaluationResult {
-		return p.eval.Evaluate(env, policies, mode)
+		return eval.Evaluate(env, policies, mode)
 	})
 }
 

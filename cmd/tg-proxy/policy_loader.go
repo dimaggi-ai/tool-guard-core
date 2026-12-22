@@ -26,7 +26,8 @@ const (
 // ── policy loading ─────────────────────────────────────────────────────────
 // Reads YAML files from policyDir, validates them via engine.ValidatePolicy
 // (which refuses empty conditions, bad regex, type-mismatched operators,
-// and over-deep glob patterns), and atomically swaps the policy set.
+// and over-deep glob patterns), and atomically swaps the policy set together
+// with its hash and its evaluator.
 
 func (p *proxy) reload() error {
 	entries, err := os.ReadDir(p.policyDir)
@@ -66,17 +67,21 @@ func (p *proxy) reload() error {
 		return fmt.Errorf("hash loaded policy set: %w", err)
 	}
 
+	var judgeKey []byte
 	if p.auditPath != "" {
 		if secret, kerr := loadOrCreateProxyJudgeSecret(p.auditPath); kerr != nil {
 			log.Printf("tg-proxy: judge input key unavailable, judge records carry no input hash: %v", kerr)
 		} else {
-			engine.SetJudgeInputKey(deriveProxyJudgeInputKey(secret, policySetHash))
+			judgeKey = deriveProxyJudgeInputKey(secret, policySetHash)
 		}
 	}
 
+	// The key belongs to this policy set, so an evaluation in progress keeps
+	// the evaluator of the set it started with.
 	p.mu.Lock()
 	p.policies = loaded
 	p.policySetHash = policySetHash
+	p.eval = engine.NewEvaluatorWithJudgeKey(judgeKey)
 	p.mu.Unlock()
 	p.loadCount.Add(1)
 	return nil
