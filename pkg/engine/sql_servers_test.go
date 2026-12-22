@@ -392,3 +392,56 @@ func hasForeignSign(t *testing.T, dialect, sql string) bool {
 	t.Fatalf("no signs for dialect %q", dialect)
 	return false
 }
+
+// Every parser rejects a text with an open quote or comment. A client can still
+// run what stands before it, so the parsers have to judge that part.
+func TestSQLReversibilityOfRejectedText(t *testing.T) {
+	eachParserSet(t, func(t *testing.T) {
+		for _, open := range []string{"SELECT 'a", `SELECT "a`, "SELECT 1 /* a", "SELECT a FROM t WHERE b = 'it's'"} {
+			for _, tc := range []struct {
+				before string
+				want   ReversibilityClass
+			}{
+				{"", Reversible},
+				{"\t", Reversible},
+				{"-- a\n", Reversible},
+				{"/* a */ ", Reversible},
+				{"WITH x AS (SELECT 1) ", Reversible},
+				{"CALL p() \\g\n", Unknown},
+				{"CALL p()\\G ", Unknown},
+				{"KILL 5\\G ", Unknown},
+				{"SHUTDOWN \\g\n", Unknown},
+				{"VACUUM\n", Unknown},
+				{"EXEC p\n", Unknown},
+				{"p 1\n", Unknown},
+				{"DELIMITER //\nCALL p()//\n", Unknown},
+				{"SELECTED ", Unknown},
+				{"DROP TABLE t \\g\n", Irreversible},
+			} {
+				if got := sqlReversibility(tc.before + open); got != tc.want {
+					t.Errorf("sqlReversibility(%q) = %q, want %q", tc.before+open, got, tc.want)
+				}
+			}
+		}
+		for sql, want := range map[string]ReversibilityClass{
+			"SELECT* FROM t WHERE a = 'a":                      Reversible,
+			"SELECT'a":                                         Reversible,
+			"INSERT INTO t VALUES ('a":                         Recoverable,
+			"DELETE FROM t WHERE id = 1 /*":                    Recoverable,
+			"CALL p() \\g\nINSERT INTO t VALUES ('a":           Unknown,
+			"CALL p() \\g\nCREATE TABLE t (a int) \\g\n'":      Unknown,
+			"CALL p() \\g\nDELETE FROM t WHERE id = 1 \\g\n/*": Unknown,
+			"CALL p() \\g\nDELETE FROM t \\g\n/*":              Irreversible,
+			"WITH d AS (DELETE FROM t WHERE id = 1 RETURNING *) SELECT * FROM d \\g\nSELECT 'a":  Irreversible,
+			"WITH d AS (INSERT INTO t VALUES (1) RETURNING *) SELECT * FROM d \\g\n/*":           Irreversible,
+			"WITH d AS (UPDATE t SET a = 1) UPDATE u SET a = 2 WHERE id = 1 \\g\nSELECT 'a":      Irreversible,
+			"WITH d AS (DELETE FROM t RETURNING *) INSERT INTO u SELECT * FROM d \\g\nSELECT 'a": Irreversible,
+			"WITH d AS (DELETE FROM t RETURNING *) INSERT INTO u SELECT * FROM d \\g\nSELECT `a": Irreversible,
+			"WITH d AS (INSERT INTO t VALUES (1)) VALUES (1) \\g\nSELECT 'a":                     Irreversible,
+		} {
+			if got := sqlReversibility(sql); got != want {
+				t.Errorf("sqlReversibility(%q) = %q, want %q", sql, got, want)
+			}
+		}
+	})
+}

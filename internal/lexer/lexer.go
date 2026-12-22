@@ -223,7 +223,7 @@ func (t Token) IdentLower() string {
 // identifiers are unquoted into TokQuotedIdent / TokDoubleQuoted.
 // Any unclosed comment, string, or quoted identifier returns an UnclosedError.
 func Lex(s string, opts Options) ([]Token, error) {
-	tokens, err := lex(s, opts)
+	tokens, _, err := lex(s, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -235,15 +235,30 @@ func Lex(s string, opts Options) ([]Token, error) {
 // identifier becomes a TokUnclosed at the end, and an unclosed comment is a
 // comment up to the end.
 func LexOpen(s string, opts Options) []Token {
-	tokens, err := lex(s, opts)
+	tokens, _, err := lex(s, opts)
 	if err != nil && err != errUnclosedComment && err != errUnclosedExecComment {
 		tokens = append(tokens, Token{Kind: TokUnclosed})
 	}
 	return tokens
 }
 
-// lex returns the tokens before an unclosed construct along with the error.
-func lex(s string, opts Options) ([]Token, error) {
+// CloseText returns a text that Lex accepts for one with an unclosed construct:
+// an empty string literal stands for an unclosed string or identifier, and an
+// unclosed comment is left out. An unclosed executable comment stays.
+func CloseText(s string, opts Options) string {
+	_, end, err := lex(s, opts)
+	switch err {
+	case nil, errUnclosedExecComment:
+		return s
+	case errUnclosedComment:
+		return s[:end]
+	}
+	return s[:end] + "''"
+}
+
+// lex returns the tokens before an unclosed construct along with the offset of
+// the construct and the error.
+func lex(s string, opts Options) ([]Token, int, error) {
 	tokens := make([]Token, 0, min(len(s)/4+8, 1024))
 	unicodeNames := false
 	line := 0
@@ -251,7 +266,8 @@ func lex(s string, opts Options) ([]Token, error) {
 	asked := -1 // the statement whose first AS $ was checked, so that a second one is not
 	sc := scanner{s: s, opts: &opts}
 	var unclosed error
-	for i := 0; i < len(s); {
+	i := 0
+	for i < len(s) {
 		if opts.RoutineBodies && s[i] == '$' && len(tokens) > stmt && asked != stmt {
 			if tokens[len(tokens)-1].IsKeyword("AS") {
 				asked = stmt
@@ -315,7 +331,7 @@ func lex(s string, opts Options) ([]Token, error) {
 	if unicodeNames {
 		tokens = decodeUnicodeNames(tokens)
 	}
-	return tokens, unclosed
+	return tokens, i, unclosed
 }
 
 func symbolKind(text string) TokenKind {

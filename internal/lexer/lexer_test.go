@@ -188,3 +188,28 @@ func TestLex_PathologicalLargeInputsLinear(t *testing.T) {
 		}
 	}
 }
+
+func TestCloseText(t *testing.T) {
+	for _, tc := range []struct {
+		sql  string
+		opts Options
+		want string
+	}{
+		{"SELECT 1", PostgresOptions, "SELECT 1"},
+		{"SELECT 'a', 'b", PostgresOptions, "SELECT 'a', ''"},
+		{`SELECT "a`, PostgresOptions, "SELECT ''"},
+		{"SELECT $b$ a", PostgresOptions, "SELECT ''"},
+		{"SELECT 1 /* a /* b */", PostgresOptions, "SELECT 1 "},
+		{"SELECT 1 /* a /* b */", MySQLOptions, "SELECT 1 /* a /* b */"},
+		{"SELECT [a", MSSQLOptions, "SELECT ''"},
+		{"SELECT [a", MySQLOptions, "SELECT [a"},
+		{"SELECT `a", MySQLOptions, "SELECT ''"},
+		{`SELECT 'a\'`, MySQLOptions, "SELECT ''"},
+		{`SELECT 'a\'`, PostgresOptions, `SELECT 'a\'`},
+		{"SELECT 1 /*!50000 a", MySQLOptions, "SELECT 1 /*!50000 a"},
+	} {
+		if got := CloseText(tc.sql, tc.opts); got != tc.want {
+			t.Errorf("CloseText(%q) = %q, want %q", tc.sql, got, tc.want)
+		}
+	}
+}

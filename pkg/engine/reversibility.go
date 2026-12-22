@@ -456,18 +456,45 @@ func sqlStatementReversibility(stmt string) ReversibilityClass {
 	// valid SQL and its structural signals (top-level kind, MutatesViaCTE) are
 	// reliable. The length-preserving skeleton (used for the WHERE test) is a
 	// separate view; only the parser gets this non-length-preserving copy.
-	cl, ok := classifySQL(sqlForParser(stmt))
-	if !ok || len(cl.TopLevelKinds) == 0 {
-		return kwd
+	class := kwd
+	if cl, ok := classifySQL(sqlForParser(stmt)); ok {
+		class = worst(class, sqlParsedReversibility(cl, view))
 	}
+	// A client can run the start of a statement with an open quote or comment, as
+	// in CALL p() \g SELECT 'a. When no server reads the whole statement, it is
+	// judged once more without the open part.
+	closedClass := class
+	for _, dialect := range sqlDialects() {
+		opts, ok := lexerOptions(dialect)
+		if !ok {
+			continue
+		}
+		closed := lexer.CloseText(stmt, opts)
+		if closed == stmt {
+			if sqlRunsOn(dialect, stmt) {
+				return class
+			}
+			continue
+		}
+		closedClass = worst(closedClass, sqlReadingReversibility(closed, opts))
+		if cl, err := sqlguard.Classify(dialect, closed); err == nil {
+			closedClass = worst(closedClass, sqlParsedReversibility(cl, view))
+		}
+	}
+	return closedClass
+}
+
+// sqlParsedReversibility returns the worst class of what a parser found in a
+// statement with this skeleton.
+func sqlParsedReversibility(cl sqlguard.Classification, view string) ReversibilityClass {
 	class := Reversible
 	if cl.MutatesViaCTE {
-		class = worst(class, Irreversible)
+		class = Irreversible
 	}
 	for _, k := range cl.TopLevelKinds {
 		class = worst(class, sqlKindReversibility(k, view))
 	}
-	return worst(class, kwd)
+	return class
 }
 
 // sqlDialects lists the linked sqlguard dialects in a fixed order. The tests

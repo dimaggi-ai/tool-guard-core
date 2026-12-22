@@ -59,21 +59,24 @@ func sqlReadingReversibility(sql string, opts lexer.Options) ReversibilityClass 
 
 // sqlRunsOn reports whether the server of a sqlguard dialect can run sql.
 func sqlRunsOn(dialect, sql string) bool {
-	var opts lexer.Options
+	opts, ok := lexerOptions(dialect)
+	return !ok || !slices.ContainsFunc(lexer.SplitStatements(lexer.LexOpen(sql, opts), opts.SplitGO),
+		func(stmt []lexer.Token) bool { return sqlNeverRuns(stmt, opts) })
+}
+
+// lexerOptions returns the lexical rules of a sqlguard dialect.
+func lexerOptions(dialect string) (opts lexer.Options, ok bool) {
 	switch dialect {
 	case "mssql":
-		opts = lexer.MSSQLOptions
+		return lexer.MSSQLOptions, true
 	case "mysql":
-		opts = lexer.MySQLOptions
+		return lexer.MySQLOptions, true
 	case "postgres":
-		opts = lexer.PostgresOptions
+		return lexer.PostgresOptions, true
 	case "sqlite":
-		opts = lexer.SQLiteOptions
-	default:
-		return true
+		return lexer.SQLiteOptions, true
 	}
-	return !slices.ContainsFunc(lexer.SplitStatements(lexer.LexOpen(sql, opts), opts.SplitGO),
-		func(stmt []lexer.Token) bool { return sqlNeverRuns(stmt, opts) })
+	return lexer.Options{}, false
 }
 
 // sqlNeverRuns reports whether a statement is a syntax error on the server. A
