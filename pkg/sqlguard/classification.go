@@ -57,7 +57,9 @@ type Classification struct {
 	// UsesProgram is true when the statement reaches the shell via the
 	// database engine. Postgres: COPY ... FROM/TO PROGRAM. MSSQL:
 	// xp_cmdshell (treated as a function call, also captured here for
-	// convenience). MySQL: not directly reachable; always false.
+	// convenience). It is also set when a statement reaches a file or
+	// another server: MySQL LOAD DATA, INTO OUTFILE / DUMPFILE and load_file,
+	// SQLite ATTACH, MSSQL BULK INSERT, OPENROWSET and linked-server names.
 	UsesProgram bool `json:"uses_program,omitempty"`
 
 	// UsesDynamicSQL is true when the statement constructs and executes
@@ -80,8 +82,10 @@ type Classification struct {
 	// the common shape so policies are uniform.
 	MutatesViaCTE bool `json:"mutates_via_cte,omitempty"`
 
-	// Tables names every table referenced anywhere in the statement —
-	// from FROM, JOIN, INTO, USING, TABLE-shorthand, and DML targets.
+	// Tables names the tables referenced anywhere in the statement:
+	// from FROM, JOIN, INTO, USING, TABLE-shorthand, and DML targets. A
+	// name that only refers to a CTE is left out. The comment of package
+	// lite lists the statements whose names can be missing.
 	// Schema-qualified names appear as schema.table; unqualified just
 	// table. Use AllowedTables / DeniedTables in SQLRequire to gate.
 	// Catches `TABLE pg_authid` (a single-word SELECT shorthand that

@@ -3,15 +3,16 @@
 package sqlite
 
 import (
-	"strings"
+	"fmt"
 
 	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard"
+	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard/internal/lexer"
 )
 
 // preClassify is a tiny first-keyword check for SQLite statements that
 // rqlite/sql refuses to parse but which we still need to surface so
-// policies can route them. Returns (Classification, true) when it
-// recognises the input; (zero, false) otherwise → caller falls through
+// policies can route them. Returns (Classification, true, nil) when it
+// recognises the input; (zero, false, nil) otherwise → caller falls through
 // to the real parser.
 //
 // Statements handled:
@@ -19,74 +20,35 @@ import (
 //	VACUUM         → KindOther                (maintenance; could be DoS)
 //	ATTACH DB '…'  → KindOther + UsesProgram  (file read primitive)
 //	DETACH DB …    → KindOther                (DB management)
-//	SAVEPOINT n    → KindTransaction          (savepoint create)
-//	RELEASE n      → KindTransaction          (savepoint release)
-func preClassify(in string) (sqlguard.Classification, bool) {
-	first := firstWordUpper(in)
-	switch first {
-	case "VACUUM":
-		return sqlguard.Classification{
-			Dialect:       Dialect,
-			StmtCount:     1,
-			TopLevelKinds: []sqlguard.Kind{sqlguard.KindOther},
-		}, true
-	case "ATTACH":
-		// ATTACH DATABASE 'path' AS name — file read primitive.
-		// Treat as a "program/file-touching" statement so policies
-		// with no_program_exec deny it.
-		return sqlguard.Classification{
-			Dialect:       Dialect,
-			StmtCount:     1,
-			TopLevelKinds: []sqlguard.Kind{sqlguard.KindOther},
-			UsesProgram:   true,
-		}, true
-	case "DETACH":
-		return sqlguard.Classification{
-			Dialect:       Dialect,
-			StmtCount:     1,
-			TopLevelKinds: []sqlguard.Kind{sqlguard.KindOther},
-		}, true
-	case "SAVEPOINT", "RELEASE":
-		return sqlguard.Classification{
-			Dialect:       Dialect,
-			StmtCount:     1,
-			TopLevelKinds: []sqlguard.Kind{sqlguard.KindTransaction},
-		}, true
+//
+// Such a statement must be the only one in the input. Next to another
+// statement it is an error, because the parser cannot read that input.
+func preClassify(in string) (sqlguard.Classification, bool, error) {
+	tokens, err := lexer.Lex(in, lexer.SQLiteOptions)
+	if err != nil {
+		return sqlguard.Classification{}, false, fmt.Errorf("sqlite parse: %w", err)
 	}
-	return sqlguard.Classification{}, false
-}
-
-// firstWordUpper returns the first whitespace-separated token of s,
-// uppercased. Skips a leading "--" or "/*" comment if present at the
-// very start.
-func firstWordUpper(s string) string {
-	s = strings.TrimSpace(s)
-	// Skip a single leading comment so "/* ... */ VACUUM" still matches.
-	for {
-		if strings.HasPrefix(s, "--") {
-			if i := strings.IndexByte(s, '\n'); i >= 0 {
-				s = strings.TrimSpace(s[i+1:])
-				continue
-			}
-			return ""
+	stmts := lexer.SplitStatements(tokens, false)
+	for _, stmt := range stmts {
+		first := lexer.FirstKeyword(stmt)
+		switch first {
+		case "VACUUM", "ATTACH", "DETACH":
+		default:
+			continue
 		}
-		if strings.HasPrefix(s, "/*") {
-			if i := strings.Index(s, "*/"); i >= 0 {
-				s = strings.TrimSpace(s[i+2:])
-				continue
-			}
-			return ""
+		if len(stmts) > 1 {
+			return sqlguard.Classification{}, false,
+				fmt.Errorf("sqlite parse: %s together with another statement is not supported", first)
 		}
-		break
+		return sqlguard.Classification{
+			Dialect:       Dialect,
+			StmtCount:     1,
+			TopLevelKinds: []sqlguard.Kind{sqlguard.KindOther},
+			// ATTACH DATABASE 'path' AS name — file read primitive.
+			// Treat as a "program/file-touching" statement so policies
+			// with no_program_exec deny it.
+			UsesProgram: first == "ATTACH",
+		}, true, nil
 	}
-	// Take chars until whitespace.
-	end := 0
-	for end < len(s) && !isSpace(s[end]) {
-		end++
-	}
-	return strings.ToUpper(s[:end])
-}
-
-func isSpace(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v'
+	return sqlguard.Classification{}, false, nil
 }

@@ -14,7 +14,9 @@
 package sqlite
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 
@@ -33,20 +35,22 @@ type classifier struct{}
 
 func (classifier) Dialect() string { return Dialect }
 
-type tableRef struct {
-	name      string
-	qualified bool
-}
-
-func (c classifier) Classify(in string) (sqlguard.Classification, error) {
+func (c classifier) Classify(in string) (_ sqlguard.Classification, err error) {
+	// rqlite/sql panics on a few statements, for example
+	// CREATE TABLE t (CONSTRAINT c CHECK (a > 1), a). Report them as errors.
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("sqlite parse: the parser failed: %v", r)
+		}
+	}()
 	// Pre-classifier: rqlite/sql doesn't grammar-parse some SQLite
 	// statements that are nevertheless real (VACUUM, ATTACH DATABASE,
-	// DETACH DATABASE, SAVEPOINT — though savepoint is now supported).
+	// DETACH DATABASE).
 	// Detect their first keyword and surface them as explicit Kinds so
 	// policies can route them, rather than letting them fall through
 	// to a parse-error fail-closed.
-	if cl, hit := preClassify(in); hit {
-		return cl, nil
+	if cl, hit, err := preClassify(in); hit || err != nil {
+		return cl, err
 	}
 	stmts, err := parseAll(in)
 	if err != nil {
@@ -68,17 +72,12 @@ func (c classifier) Classify(in string) (sqlguard.Classification, error) {
 			cl.UsesDynamicSQL = true
 		}
 		w := &astWalker{
-			funcs:    funcSet,
-			cteNames: map[string]struct{}{},
+			funcs:  funcSet,
+			tables: tableSet,
+			ctes:   map[string]int{},
 		}
-		sql.Walk(w, stmt)
-		for _, tr := range w.tables {
-			if !tr.qualified {
-				if _, isCTE := w.cteNames[tr.name]; isCTE {
-					continue
-				}
-			}
-			tableSet[tr.name] = struct{}{}
+		if _, err := sql.Walk(w, stmt); err != nil {
+			return sqlguard.Classification{}, fmt.Errorf("sqlite walk: %w", err)
 		}
 	}
 	if len(funcSet) > 0 {
@@ -110,10 +109,10 @@ func parseAll(text string) ([]sql.Statement, error) {
 	var out []sql.Statement
 	for {
 		stmt, err := p.ParseStatement()
+		if errors.Is(err, io.EOF) {
+			return out, nil
+		}
 		if err != nil {
-			if err.Error() == "EOF" || strings.Contains(err.Error(), "EOF") {
-				return out, nil
-			}
 			return nil, err
 		}
 		if stmt == nil {
@@ -149,7 +148,9 @@ func topLevelKind(stmt sql.Statement) sqlguard.Kind {
 		return sqlguard.KindAlter
 	case *sql.BeginStatement,
 		*sql.CommitStatement,
-		*sql.RollbackStatement:
+		*sql.RollbackStatement,
+		*sql.SavepointStatement,
+		*sql.ReleaseStatement:
 		return sqlguard.KindTransaction
 	case *sql.PragmaStatement:
 		// PRAGMA is the SQLite "set" — flag as KindSet for policy
@@ -163,9 +164,10 @@ func topLevelKind(stmt sql.Statement) sqlguard.Kind {
 }
 
 type astWalker struct {
-	funcs    map[string]struct{}
-	cteNames map[string]struct{}
-	tables   []tableRef
+	funcs  map[string]struct{}
+	tables map[string]struct{}
+	ctes   map[string]int          // number of visible CTEs with a name
+	target *sql.QualifiedTableName // the table of UPDATE or DELETE, never a CTE
 }
 
 func (w *astWalker) addTable(schema, name *sql.Ident) {
@@ -174,16 +176,43 @@ func (w *astWalker) addTable(schema, name *sql.Ident) {
 	}
 	tbl := strings.ToLower(name.Name)
 	if schema != nil && schema.Name != "" {
-		w.tables = append(w.tables, tableRef{
-			name:      strings.ToLower(schema.Name) + "." + tbl,
-			qualified: true,
-		})
+		tbl = strings.ToLower(schema.Name) + "." + tbl
+	}
+	w.tables[tbl] = struct{}{}
+}
+
+// withClause returns the WITH clause of a statement.
+func withClause(node sql.Node) *sql.WithClause {
+	switch n := node.(type) {
+	case *sql.SelectStatement:
+		return n.WithClause
+	case *sql.InsertStatement:
+		return n.WithClause
+	case *sql.UpdateStatement:
+		return n.WithClause
+	case *sql.DeleteStatement:
+		return n.WithClause
+	}
+	return nil
+}
+
+// showCTEs changes how many CTEs with the names from the WITH clause of node are
+// visible. In SQLite the whole statement sees them, and so does each CTE of the
+// list.
+func (w *astWalker) showCTEs(node sql.Node, change int) {
+	with := withClause(node)
+	if with == nil {
 		return
 	}
-	w.tables = append(w.tables, tableRef{name: tbl, qualified: false})
+	for _, cte := range with.CTEs {
+		if cte != nil && cte.TableName != nil {
+			w.ctes[strings.ToLower(cte.TableName.Name)] += change
+		}
+	}
 }
 
 func (w *astWalker) Visit(node sql.Node) (sql.Visitor, sql.Node, error) {
+	w.showCTEs(node, 1)
 	switch n := node.(type) {
 	case *sql.Call:
 		if n.Name != nil && n.Name.Name != "" {
@@ -191,21 +220,25 @@ func (w *astWalker) Visit(node sql.Node) (sql.Visitor, sql.Node, error) {
 		}
 	case *sql.WithClause:
 		for _, cte := range n.CTEs {
-			if cte == nil {
-				continue
-			}
-			if cte.TableName != nil && cte.TableName.Name != "" {
-				w.cteNames[strings.ToLower(cte.TableName.Name)] = struct{}{}
-			}
 			// rqlite/sql's Walk does not descend into WithClause.CTEs,
 			// so walk each CTE query explicitly to collect both tables
 			// and functions referenced inside CTE bodies.
-			if cte.Select != nil {
-				sql.Walk(w, cte.Select)
+			if cte == nil || cte.Select == nil {
+				continue
+			}
+			if _, err := sql.Walk(w, cte.Select); err != nil {
+				return nil, nil, err
 			}
 		}
+	case *sql.UpdateStatement:
+		w.target = n.Table
+	case *sql.DeleteStatement:
+		w.target = n.Table
 	case *sql.QualifiedTableName:
-		w.addTable(n.Schema, n.Name)
+		isCTE := n.Schema == nil && n.Name != nil && w.ctes[strings.ToLower(n.Name.Name)] > 0
+		if !isCTE || n == w.target {
+			w.addTable(n.Schema, n.Name)
+		}
 	case *sql.InsertStatement:
 		w.addTable(n.Schema, n.Table)
 	case *sql.CreateTableStatement:
@@ -225,5 +258,6 @@ func (w *astWalker) Visit(node sql.Node) (sql.Visitor, sql.Node, error) {
 }
 
 func (w *astWalker) VisitEnd(node sql.Node) (sql.Node, error) {
+	w.showCTEs(node, -1)
 	return node, nil
 }

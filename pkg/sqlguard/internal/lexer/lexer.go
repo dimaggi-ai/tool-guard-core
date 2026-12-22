@@ -40,9 +40,10 @@ type Options struct {
 	// (PostgreSQL and MSSQL). When false (MySQL, SQLite), the first */
 	// closes the comment.
 	NestedBlockComments bool
-	// MySQLExecComments unwraps MySQL/MariaDB version-specific executable
-	// comments (/*!...*/, /*!50000 ...*/, /*M!...*/) so their inner SQL
-	// is lexed as live tokens.
+	// MySQLExecComments unwraps every MySQL/MariaDB executable comment
+	// (/*!...*/, /*!50000 ...*/, /*M!...*/) so its inner SQL is lexed as
+	// live tokens. That is one reading of the input: a server skips a
+	// comment for a newer version. MySQLServers gives all of them.
 	MySQLExecComments bool
 	// MySQLDashComment requires whitespace/control or EOF after "--" to
 	// start a line comment (MySQL rule; "--1" is double negation, not a comment).
@@ -51,6 +52,26 @@ type Options struct {
 	HashLineComments bool
 	// SplitGO treats standalone "GO" lines as T-SQL batch separators (MSSQL).
 	SplitGO bool
+	// CarriageReturnEndsLine makes "\r" end a line comment, like "\n"
+	// (PostgreSQL, MSSQL). In MySQL and SQLite the comment goes on.
+	CarriageReturnEndsLine bool
+	// UnicodeSpaces makes control characters and the space characters outside
+	// ASCII whitespace (MSSQL). Elsewhere U+00A0 is a letter.
+	UnicodeSpaces bool
+	// ByteOrderMark makes U+FEFF whitespace between two tokens (SQLite).
+	ByteOrderMark bool
+	// UnicodeIdentifiers enables PostgreSQL U&"..." identifiers.
+	UnicodeIdentifiers bool
+	// StringIdentifiers lets '...' stand for a name, as in FROM 'users'
+	// (SQLite). Such a string becomes a TokDoubleQuoted.
+	StringIdentifiers bool
+	// SQLiteVariables enables the variables $a::b(c), @a, :a and #a.
+	SQLiteVariables bool
+	// WordStart and WordInner hold the characters that can start and continue
+	// a word, besides letters, digits, "_" and everything outside ASCII.
+	WordStart, WordInner string
+	// Numbers selects where a numeric literal ends.
+	Numbers NumberRule
 }
 
 // Dialect presets.
@@ -60,6 +81,9 @@ var (
 		EscapeStrings:          true,
 		DoubleQuoteIdentifiers: true,
 		NestedBlockComments:    true,
+		CarriageReturnEndsLine: true,
+		UnicodeIdentifiers:     true,
+		WordInner:              "$",
 	}
 
 	MySQLOptions = Options{
@@ -69,6 +93,9 @@ var (
 		MySQLExecComments:    true,
 		MySQLDashComment:     true,
 		HashLineComments:     true,
+		WordStart:            "$@",
+		WordInner:            "$",
+		Numbers:              NumbersMySQL,
 	}
 
 	// MySQLANSIOptions models MySQL with ANSI_QUOTES enabled so the
@@ -80,11 +107,19 @@ var (
 		MySQLExecComments:      true,
 		MySQLDashComment:       true,
 		HashLineComments:       true,
+		WordStart:              "$@",
+		WordInner:              "$",
+		Numbers:                NumbersMySQL,
 	}
 
 	SQLiteOptions = Options{
 		DoubleQuoteIdentifiers: true,
+		BacktickIdentifiers:    true,
 		BracketIdentifiers:     true,
+		ByteOrderMark:          true,
+		StringIdentifiers:      true,
+		SQLiteVariables:        true,
+		WordInner:              "$",
 	}
 
 	MSSQLOptions = Options{
@@ -93,6 +128,11 @@ var (
 		BracketEscapeDoubled:   true,
 		NestedBlockComments:    true,
 		SplitGO:                true,
+		CarriageReturnEndsLine: true,
+		UnicodeSpaces:          true,
+		WordStart:              "@#",
+		WordInner:              "@#$",
+		Numbers:                NumbersTSQL,
 	}
 
 	// GenericOptions is used by standalone helper functions (CollectTables,
@@ -104,6 +144,9 @@ var (
 		BracketEscapeDoubled:   true,
 		DoubleQuoteIdentifiers: true,
 		NestedBlockComments:    true,
+		WordStart:              "@#",
+		WordInner:              "@#$",
+		Numbers:                NumbersTSQL,
 	}
 )
 
@@ -135,9 +178,11 @@ const (
 // Token represents a single lexed SQL token.
 type Token struct {
 	Kind  TokenKind
-	Val   string // unquoted text for identifiers; raw text for punctuation
+	Val   string // unquoted text for identifiers and strings; raw text for the rest
 	Upper string // uppercase Val for unquoted TokIdent ONLY; empty for quoted/other
 	Line  int    // 0-based line number
+
+	unicode bool // U&"..." whose Unicode escapes are not decoded yet
 }
 
 // IsKeyword reports whether t is an unquoted identifier matching upper-case kw.
@@ -167,282 +212,71 @@ func (t Token) IdentLower() string {
 // Any unclosed comment, string, or quoted identifier returns an UnclosedError.
 func Lex(s string, opts Options) ([]Token, error) {
 	tokens := make([]Token, 0, min(len(s)/4+8, 1024))
+	unicodeNames := false
 	line := 0
-	execCommentDepth := 0
-	i := 0
-	n := len(s)
-
-	for i < n {
-		c := s[i]
-
-		// 1. Whitespace
-		if isSpace(c) {
-			if c == '\n' {
-				line++
-			}
-			i++
-			continue
+	sc := scanner{s: s, opts: &opts}
+	for i := 0; i < len(s); {
+		el, err := sc.next(i)
+		if err != nil {
+			return nil, err
 		}
-
-		// 2. Line comment: --
-		if c == '-' && i+1 < n && s[i+1] == '-' {
-			if !opts.MySQLDashComment || i+2 == n || isMySQLCommentSpace(s[i+2]) {
-				i += 2
-				for i < n && s[i] != '\n' {
-					i++
-				}
-				continue
+		text := s[i:el.end]
+		tok := Token{Line: line}
+		switch el.kind {
+		case elemSpace, elemComment, elemMarker:
+			line += strings.Count(text, "\n")
+			i = el.end
+			continue
+		case elemString:
+			tok.Kind = TokString
+			if opts.StringIdentifiers {
+				tok.Kind = TokDoubleQuoted
 			}
+			tok.Val = el.name(s)
+		case elemQuoted:
+			tok.Kind = TokQuotedIdent
+			if opts.DoubleQuoteBackslash && text[0] == '"' {
+				tok.Kind = TokDoubleQuoted
+			}
+			tok.Val = el.name(s)
+			if el.unicode {
+				tok.unicode = true
+				unicodeNames = true
+			}
+		case elemNumber:
+			tok.Kind, tok.Val = TokNumber, text
+		case elemWord:
+			tok.Kind, tok.Val, tok.Upper = TokIdent, text, upperASCII(text)
+		case elemSymbol:
+			tok.Kind, tok.Val = symbolKind(text), text
 		}
-
-		// 3. MySQL # line comment
-		if opts.HashLineComments && c == '#' {
-			i++
-			for i < n && s[i] != '\n' {
-				i++
-			}
-			continue
-		}
-
-		// 4. Block comment /* ... */ or MySQL executable comment /*! ... */
-		if c == '/' && i+1 < n && s[i+1] == '*' {
-			if opts.MySQLExecComments {
-				if advance := mysqlExecCommentOpenerLen(s, i); advance > 0 {
-					execCommentDepth++
-					i += advance
-					continue
-				}
-			}
-			depth := 1
-			i += 2
-			for i < n && depth > 0 {
-				if opts.NestedBlockComments && i+1 < n && s[i] == '/' && s[i+1] == '*' {
-					depth++
-					i += 2
-					continue
-				}
-				if i+1 < n && s[i] == '*' && s[i+1] == '/' {
-					depth--
-					i += 2
-					continue
-				}
-				if s[i] == '\n' {
-					line++
-				}
-				i++
-			}
-			if depth > 0 {
-				return nil, UnclosedError("block comment")
-			}
-			continue
-		}
-
-		// 5. Closing */ of a MySQL executable comment
-		if execCommentDepth > 0 && c == '*' && i+1 < n && s[i+1] == '/' {
-			execCommentDepth--
-			i += 2
-			continue
-		}
-
-		// 6. Postgres E'...' / e'...' escape string
-		if opts.EscapeStrings && (c == 'E' || c == 'e') && i+1 < n && s[i+1] == '\'' {
-			startLine := line
-			i += 2
-			closed := false
-			for i < n {
-				ch := s[i]
-				if ch == '\\' {
-					if i+1 >= n {
-						return nil, UnclosedError("escape string literal")
-					}
-					if s[i+1] == '\n' {
-						line++
-					}
-					i += 2
-					continue
-				}
-				if ch == '\'' {
-					if i+1 < n && s[i+1] == '\'' {
-						i += 2
-						continue
-					}
-					i++
-					closed = true
-					break
-				}
-				if ch == '\n' {
-					line++
-				}
-				i++
-			}
-			if !closed {
-				return nil, UnclosedError("escape string literal")
-			}
-			tokens = append(tokens, Token{Kind: TokString, Line: startLine})
-			continue
-		}
-
-		// 7. Single-quoted string literal '...'
-		if c == '\'' {
-			startLine := line
-			i++
-			closed := false
-			for i < n {
-				ch := s[i]
-				if opts.BackslashStrings && ch == '\\' {
-					if i+1 >= n {
-						return nil, UnclosedError("string literal")
-					}
-					if s[i+1] == '\n' {
-						line++
-					}
-					i += 2
-					continue
-				}
-				if ch == '\'' {
-					if i+1 < n && s[i+1] == '\'' {
-						i += 2
-						continue
-					}
-					i++
-					closed = true
-					break
-				}
-				if ch == '\n' {
-					line++
-				}
-				i++
-			}
-			if !closed {
-				return nil, UnclosedError("string literal")
-			}
-			tokens = append(tokens, Token{Kind: TokString, Line: startLine})
-			continue
-		}
-
-		// 8. Postgres dollar-quoted string $tag$...$tag$
-		if opts.DollarQuotes && c == '$' {
-			if tag, tagEnd, ok := scanDollarTag(s, i); ok {
-				startLine := line
-				bodyStart := tagEnd
-				idx := strings.Index(s[bodyStart:], tag)
-				if idx < 0 {
-					return nil, UnclosedError("dollar-quoted string " + tag)
-				}
-				line += strings.Count(s[bodyStart:bodyStart+idx], "\n")
-				i = bodyStart + idx + len(tag)
-				tokens = append(tokens, Token{Kind: TokString, Line: startLine})
-				continue
-			}
-		}
-
-		// 9. Backtick identifier `...` (MySQL)
-		if opts.BacktickIdentifiers && c == '`' {
-			startLine := line
-			val, next, lines, ok := scanDelimitedIdent(s, i+1, '`', true, false)
-			if !ok {
-				return nil, UnclosedError("backtick identifier")
-			}
-			line += lines
-			i = next
-			tokens = append(tokens, Token{Kind: TokQuotedIdent, Val: val, Line: startLine})
-			continue
-		}
-
-		// 10. Bracket identifier [...] (MSSQL / SQLite)
-		if opts.BracketIdentifiers && c == '[' {
-			startLine := line
-			val, next, lines, ok := scanDelimitedIdent(s, i+1, ']', opts.BracketEscapeDoubled, false)
-			if !ok {
-				return nil, UnclosedError("bracket identifier")
-			}
-			line += lines
-			i = next
-			tokens = append(tokens, Token{Kind: TokQuotedIdent, Val: val, Line: startLine})
-			continue
-		}
-
-		// 11. Double-quoted identifier / literal "..."
-		if (opts.DoubleQuoteIdentifiers || opts.DoubleQuoteBackslash) && c == '"' {
-			startLine := line
-			val, next, lines, ok := scanDelimitedIdent(s, i+1, '"', true, opts.DoubleQuoteBackslash)
-			if !ok {
-				if opts.DoubleQuoteBackslash {
-					return nil, UnclosedError("double-quoted literal")
-				}
-				return nil, UnclosedError("double-quoted identifier")
-			}
-			line += lines
-			i = next
-			kind := TokQuotedIdent
-			if opts.DoubleQuoteBackslash {
-				kind = TokDoubleQuoted
-			}
-			tokens = append(tokens, Token{Kind: kind, Val: val, Line: startLine})
-			continue
-		}
-
-		// 12. Structural punctuation
-		switch c {
-		case '(':
-			tokens = append(tokens, Token{Kind: TokLParen, Val: "(", Line: line})
-			i++
-			continue
-		case ')':
-			tokens = append(tokens, Token{Kind: TokRParen, Val: ")", Line: line})
-			i++
-			continue
-		case ',':
-			tokens = append(tokens, Token{Kind: TokComma, Val: ",", Line: line})
-			i++
-			continue
-		case ';':
-			tokens = append(tokens, Token{Kind: TokSemicolon, Val: ";", Line: line})
-			i++
-			continue
-		case '.':
-			tokens = append(tokens, Token{Kind: TokDot, Val: ".", Line: line})
-			i++
-			continue
-		}
-
-		// 13. Numeric literal
-		if c >= '0' && c <= '9' {
-			j := i + 1
-			for j < n && ((s[j] >= '0' && s[j] <= '9') || s[j] == '_') {
-				j++
-			}
-			tokens = append(tokens, Token{Kind: TokNumber, Val: s[i:j], Line: line})
-			i = j
-			continue
-		}
-
-		// 14. Unquoted identifier or keyword
-		if isIdentStart(c) {
-			j := i + 1
-			for j < n && isIdentCont(s[j]) {
-				j++
-			}
-			raw := s[i:j]
-			tokens = append(tokens, Token{
-				Kind:  TokIdent,
-				Val:   raw,
-				Upper: strings.ToUpper(raw),
-				Line:  line,
-			})
-			i = j
-			continue
-		}
-
-		// 15. Any other single symbol/operator
-		tokens = append(tokens, Token{Kind: TokOther, Val: s[i : i+1], Line: line})
-		i++
+		tokens = append(tokens, tok)
+		line += strings.Count(text, "\n")
+		i = el.end
 	}
-
-	if execCommentDepth > 0 {
+	if sc.execDepth > 0 {
 		return nil, UnclosedError("executable comment")
 	}
+	if unicodeNames {
+		tokens = decodeUnicodeNames(tokens)
+	}
 	return tokens, nil
+}
+
+func symbolKind(text string) TokenKind {
+	switch text {
+	case "(":
+		return TokLParen
+	case ")":
+		return TokRParen
+	case ",":
+		return TokComma
+	case ";":
+		return TokSemicolon
+	case ".":
+		return TokDot
+	}
+	return TokOther
 }
 
 // StripCommentsAndStrings erases comments and string literals to spaces
@@ -453,220 +287,20 @@ func Lex(s string, opts Options) ([]Token, error) {
 // SQL body remains visible.
 func StripCommentsAndStrings(s string, opts Options) (string, error) {
 	out := []byte(s)
-	n := len(out)
-	execCommentDepth := 0
-	i := 0
-
-	for i < n {
-		c := out[i]
-
-		// -- line comment
-		if c == '-' && i+1 < n && out[i+1] == '-' {
-			if !opts.MySQLDashComment || i+2 == n || isMySQLCommentSpace(out[i+2]) {
-				for i < n && out[i] != '\n' {
-					out[i] = ' '
-					i++
-				}
-				continue
-			}
+	sc := scanner{s: s, opts: &opts}
+	for i := 0; i < len(s); {
+		el, err := sc.next(i)
+		if err != nil {
+			blankBytes(out[i:])
+			return string(out), err
 		}
-
-		// # line comment (MySQL)
-		if opts.HashLineComments && c == '#' {
-			for i < n && out[i] != '\n' {
-				out[i] = ' '
-				i++
-			}
-			continue
+		switch el.kind {
+		case elemComment, elemMarker, elemString:
+			blankBytes(out[i:el.end])
 		}
-
-		// /* block comment or /*! executable comment
-		if c == '/' && i+1 < n && out[i+1] == '*' {
-			if opts.MySQLExecComments {
-				if advance := mysqlExecCommentOpenerLen(s, i); advance > 0 {
-					for k := i; k < i+advance; k++ {
-						out[k] = ' '
-					}
-					execCommentDepth++
-					i += advance
-					continue
-				}
-			}
-			depth := 1
-			out[i] = ' '
-			out[i+1] = ' '
-			i += 2
-			for i < n && depth > 0 {
-				if opts.NestedBlockComments && i+1 < n && out[i] == '/' && out[i+1] == '*' {
-					depth++
-					out[i] = ' '
-					out[i+1] = ' '
-					i += 2
-					continue
-				}
-				if i+1 < n && out[i] == '*' && out[i+1] == '/' {
-					depth--
-					out[i] = ' '
-					out[i+1] = ' '
-					i += 2
-					continue
-				}
-				if out[i] != '\n' {
-					out[i] = ' '
-				}
-				i++
-			}
-			if depth > 0 {
-				return string(out), UnclosedError("block comment")
-			}
-			continue
-		}
-
-		// Closing */ of MySQL executable comment
-		if execCommentDepth > 0 && c == '*' && i+1 < n && out[i+1] == '/' {
-			out[i] = ' '
-			out[i+1] = ' '
-			execCommentDepth--
-			i += 2
-			continue
-		}
-
-		// Postgres E'...' / e'...' escape string (only at token boundary)
-		if opts.EscapeStrings && (c == 'E' || c == 'e') && i+1 < n && out[i+1] == '\'' &&
-			(i == 0 || !isIdentCont(s[i-1])) {
-			out[i] = ' '
-			out[i+1] = ' '
-			i += 2
-			closed := false
-			for i < n {
-				if out[i] == '\\' {
-					if i+1 >= n {
-						return string(out), UnclosedError("escape string literal")
-					}
-					out[i] = ' '
-					if out[i+1] != '\n' {
-						out[i+1] = ' '
-					}
-					i += 2
-					continue
-				}
-				if out[i] == '\'' {
-					if i+1 < n && out[i+1] == '\'' {
-						out[i] = ' '
-						out[i+1] = ' '
-						i += 2
-						continue
-					}
-					out[i] = ' '
-					i++
-					closed = true
-					break
-				}
-				if out[i] != '\n' {
-					out[i] = ' '
-				}
-				i++
-			}
-			if !closed {
-				return string(out), UnclosedError("escape string literal")
-			}
-			continue
-		}
-
-		// '...' string literal
-		if c == '\'' {
-			out[i] = ' '
-			i++
-			closed := false
-			for i < n {
-				if opts.BackslashStrings && out[i] == '\\' {
-					if i+1 >= n {
-						return string(out), UnclosedError("string literal")
-					}
-					out[i] = ' '
-					if out[i+1] != '\n' {
-						out[i+1] = ' '
-					}
-					i += 2
-					continue
-				}
-				if out[i] == '\'' {
-					if i+1 < n && out[i+1] == '\'' {
-						out[i] = ' '
-						out[i+1] = ' '
-						i += 2
-						continue
-					}
-					out[i] = ' '
-					i++
-					closed = true
-					break
-				}
-				if out[i] != '\n' {
-					out[i] = ' '
-				}
-				i++
-			}
-			if !closed {
-				return string(out), UnclosedError("string literal")
-			}
-			continue
-		}
-
-		// $tag$...$tag$ dollar-quoted string
-		if opts.DollarQuotes && c == '$' {
-			if tag, tagEnd, ok := scanDollarTag(s, i); ok {
-				for k := i; k < tagEnd; k++ {
-					out[k] = ' '
-				}
-				idx := strings.Index(s[tagEnd:], tag)
-				if idx < 0 {
-					return string(out), UnclosedError("dollar-quoted string " + tag)
-				}
-				end := tagEnd + idx + len(tag)
-				for k := tagEnd; k < end; k++ {
-					if out[k] != '\n' {
-						out[k] = ' '
-					}
-				}
-				i = end
-				continue
-			}
-		}
-
-		// Quoted identifiers: validate closing, PRESERVE intact!
-		if opts.BacktickIdentifiers && c == '`' {
-			_, next, _, ok := scanDelimitedIdent(s, i+1, '`', true, false)
-			if !ok {
-				return string(out), UnclosedError("backtick identifier")
-			}
-			i = next
-			continue
-		}
-		if opts.BracketIdentifiers && c == '[' {
-			_, next, _, ok := scanDelimitedIdent(s, i+1, ']', opts.BracketEscapeDoubled, false)
-			if !ok {
-				return string(out), UnclosedError("bracket identifier")
-			}
-			i = next
-			continue
-		}
-		if (opts.DoubleQuoteIdentifiers || opts.DoubleQuoteBackslash) && c == '"' {
-			_, next, _, ok := scanDelimitedIdent(s, i+1, '"', true, opts.DoubleQuoteBackslash)
-			if !ok {
-				if opts.DoubleQuoteBackslash {
-					return string(out), UnclosedError("double-quoted literal")
-				}
-				return string(out), UnclosedError("double-quoted identifier")
-			}
-			i = next
-			continue
-		}
-
-		i++
+		i = el.end
 	}
-
-	if execCommentDepth > 0 {
+	if sc.execDepth > 0 {
 		return string(out), UnclosedError("executable comment")
 	}
 	return string(out), nil
@@ -679,6 +313,9 @@ func SplitStatements(tokens []Token, splitGO bool) [][]Token {
 	start := 0
 	for i := 0; i < len(tokens); i++ {
 		if tokens[i].Kind == TokSemicolon {
+			if splitGO && betweenStrings(tokens, i) {
+				continue
+			}
 			if i > start {
 				out = append(out, tokens[start:i])
 			}
@@ -702,6 +339,20 @@ func SplitStatements(tokens []Token, splitGO bool) [][]Token {
 	return out
 }
 
+// betweenStrings reports whether the semicolon at i separates arguments, as in
+// OPENROWSET('provider', 'server';'user';'password', t). No T-SQL statement
+// starts with a string.
+func betweenStrings(tokens []Token, i int) bool {
+	if i == 0 || tokens[i-1].Kind != TokString {
+		return false
+	}
+	i++
+	if i < len(tokens) && tokens[i].IsKeyword("N") { // N'user'
+		i++
+	}
+	return i < len(tokens) && tokens[i].Kind == TokString
+}
+
 // FirstKeyword returns the upper-cased keyword of the first token in stmt
 // if it is an unquoted identifier, or "" otherwise.
 func FirstKeyword(stmt []Token) string {
@@ -714,13 +365,22 @@ func FirstKeyword(stmt []Token) string {
 	return ""
 }
 
-// KeywordPastWith walks past a WITH [RECURSIVE] CTE list and returns the
-// upper-cased top-level keyword of the main statement following the CTEs.
-// Returns ("", false) on any malformed, unbalanced, or ambiguous WITH
-// clause so callers fail closed instead of defaulting to SELECT.
+// KeywordPastWith returns the upper-cased keyword that MainKeyword finds.
 func KeywordPastWith(tokens []Token) (string, bool) {
-	if len(tokens) == 0 || !tokens[0].IsKeyword("WITH") {
+	i, ok := MainKeyword(tokens)
+	if !ok {
 		return "", false
+	}
+	return tokens[i].Upper, true
+}
+
+// MainKeyword walks past a WITH [RECURSIVE] CTE list and returns the index of
+// the keyword of the main statement following the CTEs. Returns (0, false) on
+// any malformed, unbalanced, or ambiguous WITH clause so callers fail closed
+// instead of defaulting to SELECT.
+func MainKeyword(tokens []Token) (int, bool) {
+	if len(tokens) == 0 || !tokens[0].IsKeyword("WITH") {
+		return 0, false
 	}
 	i := 0
 	// Allow bounded nested leading WITH clauses (e.g. WITH a AS (...) (WITH b AS (...) DELETE ...)).
@@ -736,20 +396,20 @@ func KeywordPastWith(tokens []Token) (string, bool) {
 		for i < len(tokens) {
 			// CTE name: any identifier (quoted or unquoted), except unquoted AS.
 			if !tokens[i].IsIdent() || tokens[i].IsKeyword("AS") {
-				return "", false
+				return 0, false
 			}
 			i++
 			// Optional column list: (col1, col2, ...)
 			if i < len(tokens) && tokens[i].Kind == TokLParen {
 				next, ok := skipBalancedParens(tokens, i)
 				if !ok {
-					return "", false
+					return 0, false
 				}
 				i = next
 			}
 			// Mandatory AS keyword.
 			if i >= len(tokens) || !tokens[i].IsKeyword("AS") {
-				return "", false
+				return 0, false
 			}
 			i++
 			// Optional [NOT] MATERIALIZED (Postgres / SQLite).
@@ -761,11 +421,11 @@ func KeywordPastWith(tokens []Token) (string, bool) {
 			}
 			// Mandatory balanced ( ... ) CTE query body.
 			if i >= len(tokens) || tokens[i].Kind != TokLParen {
-				return "", false
+				return 0, false
 			}
 			next, ok := skipBalancedParens(tokens, i)
 			if !ok {
-				return "", false
+				return 0, false
 			}
 			i = next
 			consumedCTE = true
@@ -777,14 +437,14 @@ func KeywordPastWith(tokens []Token) (string, bool) {
 			if i < len(tokens) && tokens[i].Kind == TokComma {
 				i++
 				if i >= len(tokens) {
-					return "", false
+					return 0, false
 				}
 				continue
 			}
 			break
 		}
 		if !consumedCTE {
-			return "", false
+			return 0, false
 		}
 		// Peel leading "(" for parenthesized SELECT after WITH, e.g.
 		// WITH x AS (SELECT 1) (SELECT * FROM x).
@@ -795,18 +455,27 @@ func KeywordPastWith(tokens []Token) (string, bool) {
 			continue
 		}
 		if i < len(tokens) && tokens[i].Kind == TokIdent {
-			return tokens[i].Upper, true
+			return i, true
 		}
-		return "", false
+		return 0, false
 	}
-	return "", false
+	return 0, false
 }
 
 // HasModifyingCTE reports whether tokens contain any CTE definition
-// (AS [[NOT] MATERIALIZED] (...)) whose body starts with DELETE, UPDATE,
-// INSERT, or MERGE.
+// (AS [[NOT] MATERIALIZED] (...)) that is a DELETE, UPDATE, INSERT, or MERGE.
+// A CTE can have its own WITH clause in front of that word:
+// WITH a AS (WITH b AS (SELECT 1) DELETE FROM t RETURNING i) SELECT * FROM a.
 func HasModifyingCTE(tokens []Token) bool {
+	closes := matchParens(tokens)
+	depth := 0
 	for i := 0; i < len(tokens); i++ {
+		switch {
+		case tokens[i].Kind == TokLParen:
+			depth++
+		case tokens[i].Kind == TokRParen:
+			depth--
+		}
 		if !tokens[i].IsKeyword("AS") {
 			continue
 		}
@@ -820,37 +489,62 @@ func HasModifyingCTE(tokens []Token) bool {
 		if j >= len(tokens) || tokens[j].Kind != TokLParen {
 			continue
 		}
-		k := j + 1
-		for k < len(tokens) && tokens[k].Kind == TokLParen {
-			k++
+		if startsWrite(tokens, j+1) {
+			return true
 		}
-		if k < len(tokens) && tokens[k].Kind == TokIdent {
-			switch tokens[k].Upper {
-			case "DELETE", "UPDATE", "INSERT", "MERGE":
-				return true
-			}
+		// Inside parentheses the word after the last CTE of a list belongs to
+		// a query that is itself a CTE or a subquery.
+		if depth > 0 && closes[j] >= 0 && startsWrite(tokens, skipCTESearchCycle(tokens, closes[j]+1)) {
+			return true
+		}
+	}
+	return false
+}
+
+// startsWrite reports whether the first word from index i on, after any "(",
+// starts a write.
+func startsWrite(tokens []Token, i int) bool {
+	for i < len(tokens) && tokens[i].Kind == TokLParen {
+		i++
+	}
+	if i < len(tokens) && tokens[i].Kind == TokIdent {
+		switch tokens[i].Upper {
+		case "DELETE", "UPDATE", "INSERT", "MERGE":
+			return true
 		}
 	}
 	return false
 }
 
 // CollectFunctions extracts all function-call names (ident followed by "(")
-// from tokens, returning sorted, deduplicated unqualified and qualified lists.
-// SQL keywords that precede "(" (IN, VALUES, EXISTS, etc.) and CTE definition
-// names with column lists (WITH x(a) AS (...)) are excluded.
-func CollectFunctions(tokens []Token) (unqualified []string, qualified []string) {
-	cteDefPos := collectCTEDefPositions(tokens)
+// from the statements, returning sorted, deduplicated unqualified and qualified
+// lists. SQL keywords that precede "(" (IN, VALUES, EXISTS, etc.) and CTE
+// definition names with column lists (WITH x(a) AS (...)) are excluded.
+func CollectFunctions(stmts [][]Token) (unqualified []string, qualified []string) {
 	unqualSet := make(map[string]struct{})
 	qualSet := make(map[string]struct{})
+	for _, stmt := range stmts {
+		collectFunctions(stmt, unqualSet, qualSet)
+	}
+	return sortedKeys(unqualSet), sortedKeys(qualSet)
+}
 
+func collectFunctions(tokens []Token, unqualSet, qualSet map[string]struct{}) {
+	closes := matchParens(tokens)
+	cteNames := make(map[int]struct{})
 	for i := 0; i+1 < len(tokens); i++ {
+		if tokens[i].IsKeyword("WITH") {
+			for _, def := range cteList(tokens, closes, i) {
+				cteNames[def.name] = struct{}{}
+			}
+		}
 		if tokens[i+1].Kind != TokLParen {
 			continue
 		}
 		if !tokens[i].IsIdent() {
 			continue
 		}
-		if _, isCTEDef := cteDefPos[i]; isCTEDef {
+		if _, isCTE := cteNames[i]; isCTE {
 			continue
 		}
 		// Skip unquoted SQL keywords before "(", e.g. IN (...), VALUES (...).
@@ -886,189 +580,6 @@ func CollectFunctions(tokens []Token) (unqualified []string, qualified []string)
 		unqualSet[last] = struct{}{}
 		qualSet[qual] = struct{}{}
 	}
-
-	return sortedKeys(unqualSet), sortedKeys(qualSet)
-}
-
-// CollectTables extracts referenced table names (unqualified or dotted
-// schema.table) from FROM, JOIN, INTO, UPDATE, TABLE, USING, TRUNCATE,
-// COPY, and MERGE clauses. CTE names declared in WITH clauses are excluded
-// when referenced unqualified.
-func CollectTables(tokens []Token) []string {
-	cteNames := collectCTENames(tokens)
-	seen := make(map[string]struct{})
-	var out []string
-
-	add := func(name string, quoted bool) {
-		if name == "" {
-			return
-		}
-		if !quoted && !strings.Contains(name, ".") && isTableNoiseToken(name) {
-			return
-		}
-		if !strings.Contains(name, ".") {
-			if _, isCTE := cteNames[name]; isCTE {
-				return
-			}
-		}
-		if _, dup := seen[name]; dup {
-			return
-		}
-		seen[name] = struct{}{}
-		out = append(out, name)
-	}
-
-	for i := 0; i < len(tokens); i++ {
-		t := tokens[i]
-		if t.Kind != TokIdent {
-			continue
-		}
-		switch t.Upper {
-		case "FROM":
-			if isExprFrom(tokens, i) {
-				continue
-			}
-			j := i + 1
-			for j < len(tokens) {
-				for j < len(tokens) && isTableModifier(tokens[j]) {
-					j++
-				}
-				if j >= len(tokens) {
-					break
-				}
-				if tokens[j].Kind == TokLParen {
-					// Subquery in FROM; skip past its balanced parens to check for comma-join.
-					next, ok := skipBalancedParens(tokens, j)
-					if !ok {
-						break
-					}
-					j = skipOptionalAlias(tokens, next)
-					if j < len(tokens) && tokens[j].Kind == TokComma {
-						j++
-						continue
-					}
-					break
-				}
-				if !tokens[j].IsIdent() {
-					break
-				}
-				name, quoted, next := readDottedIdent(tokens, j)
-				// Table-valued function in FROM (e.g. FROM dblink(...)) — not a table.
-				if next < len(tokens) && tokens[next].Kind == TokLParen {
-					afterCall, ok := skipBalancedParens(tokens, next)
-					if !ok {
-						break
-					}
-					j = skipOptionalAlias(tokens, afterCall)
-				} else {
-					add(name, quoted)
-					j = skipOptionalAlias(tokens, next)
-				}
-				if j < len(tokens) && tokens[j].Kind == TokComma {
-					j++
-					continue
-				}
-				break
-			}
-
-		case "JOIN":
-			j := i + 1
-			for j < len(tokens) && isTableModifier(tokens[j]) {
-				j++
-			}
-			if j < len(tokens) && tokens[j].IsIdent() {
-				name, quoted, next := readDottedIdent(tokens, j)
-				if next >= len(tokens) || tokens[next].Kind != TokLParen {
-					add(name, quoted)
-				}
-			}
-
-		case "INTO":
-			// Skip SELECT ... INTO OUTFILE / DUMPFILE (file paths, not tables).
-			j := i + 1
-			for j < len(tokens) && isIntoModifier(tokens[j]) {
-				j++
-			}
-			if j < len(tokens) && tokens[j].IsIdent() {
-				name, quoted, _ := readDottedIdent(tokens, j)
-				add(name, quoted)
-			}
-
-		case "UPDATE":
-			// Skip row-locking "FOR UPDATE" and upsert "DO UPDATE SET".
-			if i > 0 && (tokens[i-1].IsKeyword("FOR") || tokens[i-1].IsKeyword("DO")) {
-				continue
-			}
-			j := i + 1
-			for j < len(tokens) && isTableModifier(tokens[j]) {
-				j++
-			}
-			if j < len(tokens) && tokens[j].IsIdent() {
-				name, quoted, _ := readDottedIdent(tokens, j)
-				add(name, quoted)
-			}
-
-		case "TABLE":
-			// Handles TABLE pg_authid, DROP TABLE [IF EXISTS] t, CREATE TABLE [IF NOT EXISTS] t,
-			// TRUNCATE TABLE t, ALTER TABLE t.
-			j := skipIfExists(tokens, i+1)
-			for j < len(tokens) && isTableModifier(tokens[j]) {
-				j++
-			}
-			if j < len(tokens) && tokens[j].IsIdent() {
-				name, quoted, _ := readDottedIdent(tokens, j)
-				add(name, quoted)
-			}
-
-		case "USING":
-			// Handles MERGE ... USING src and DELETE ... USING src; skips JOIN ... USING (col).
-			j := i + 1
-			for j < len(tokens) && isTableModifier(tokens[j]) {
-				j++
-			}
-			if j < len(tokens) && tokens[j].IsIdent() {
-				name, quoted, next := readDottedIdent(tokens, j)
-				if next >= len(tokens) || tokens[next].Kind != TokLParen {
-					add(name, quoted)
-				}
-			}
-
-		case "TRUNCATE":
-			j := i + 1
-			if j < len(tokens) && tokens[j].IsKeyword("TABLE") {
-				j++
-			}
-			for j < len(tokens) && isTableModifier(tokens[j]) {
-				j++
-			}
-			if j < len(tokens) && tokens[j].IsIdent() {
-				name, quoted, _ := readDottedIdent(tokens, j)
-				add(name, quoted)
-			}
-
-		case "COPY":
-			j := i + 1
-			if j < len(tokens) && tokens[j].IsIdent() {
-				name, quoted, _ := readDottedIdent(tokens, j)
-				add(name, quoted)
-			}
-
-		case "MERGE":
-			j := i + 1
-			if j < len(tokens) && tokens[j].IsKeyword("INTO") {
-				j++
-			}
-			for j < len(tokens) && isTableModifier(tokens[j]) {
-				j++
-			}
-			if j < len(tokens) && tokens[j].IsIdent() {
-				name, quoted, _ := readDottedIdent(tokens, j)
-				add(name, quoted)
-			}
-		}
-	}
-
-	return out
 }
 
 // ContainsKeywordSeq reports whether tokens contain the consecutive unquoted
@@ -1149,121 +660,27 @@ func ContainsIdentCI(tokens []Token, names ...string) bool {
 
 // HasFourPartName reports whether tokens contain a 4-part dotted identifier
 // sequence (e.g. server.db.schema.table or [server].[db].[schema].[table]).
+// The database and the schema can be empty: server...table.
 func HasFourPartName(tokens []Token) bool {
-	for i := 0; i+6 < len(tokens); i++ {
-		if tokens[i].IsIdent() &&
-			tokens[i+1].Kind == TokDot &&
-			tokens[i+2].IsIdent() &&
-			tokens[i+3].Kind == TokDot &&
-			tokens[i+4].IsIdent() &&
-			tokens[i+5].Kind == TokDot &&
-			tokens[i+6].IsIdent() {
-			return true
+	dots := 0 // since the first part of the name
+	for i, t := range tokens {
+		switch {
+		case t.Kind == TokDot:
+			if dots > 0 || i > 0 && tokens[i-1].IsIdent() {
+				dots++
+			}
+		case t.IsIdent() && i > 0 && tokens[i-1].Kind == TokDot:
+			if dots >= 3 {
+				return true
+			}
+		default:
+			dots = 0
 		}
 	}
 	return false
 }
 
 // --- internal helpers ---
-
-func mysqlExecCommentOpenerLen(s string, i int) int {
-	// s[i] == '/' && s[i+1] == '*'
-	n := len(s)
-	j := i + 2
-	if j < n && s[j] == '!' {
-		j++
-	} else if j+1 < n && (s[j] == 'M' || s[j] == 'm') && s[j+1] == '!' {
-		// MariaDB executable comment /*M! ... */ or /*M!100500 ... */
-		j += 2
-	} else {
-		return 0
-	}
-	for j < n && s[j] >= '0' && s[j] <= '9' {
-		j++
-	}
-	return j - i
-}
-
-// scanDollarTag checks whether s[i:] starts a valid PostgreSQL dollar-quote
-// tag ($tag$ or $$). Per PG grammar, non-empty tags must start with
-// [A-Za-z_] (or non-ASCII >= 0x80) and continue with [A-Za-z0-9_] (or >= 0x80).
-// No dots, '@', '#', or leading digits ($1 is a positional parameter).
-func scanDollarTag(s string, i int) (tag string, end int, ok bool) {
-	n := len(s)
-	if i+1 >= n {
-		return "", 0, false
-	}
-	if s[i+1] == '$' {
-		return "$$", i + 2, true
-	}
-	if !isDollarTagStart(s[i+1]) {
-		return "", 0, false
-	}
-	j := i + 2
-	for j < n && isDollarTagCont(s[j]) {
-		j++
-	}
-	if j < n && s[j] == '$' {
-		return s[i : j+1], j + 1, true
-	}
-	return "", 0, false
-}
-
-// scanDelimitedIdent scans a quoted identifier/literal starting immediately
-// after the opening delimiter. Supports doubled-delimiter escapes (when
-// doubledEscape is true) and backslash escapes (when backslashEscape is true).
-func scanDelimitedIdent(s string, start int, closeChar byte, doubledEscape, backslashEscape bool) (val string, next int, lines int, ok bool) {
-	n := len(s)
-	i := start
-	hasEscape := false
-	for i < n {
-		c := s[i]
-		if backslashEscape && c == '\\' {
-			if i+1 >= n {
-				return "", 0, 0, false
-			}
-			hasEscape = true
-			if s[i+1] == '\n' {
-				lines++
-			}
-			i += 2
-			continue
-		}
-		if c == closeChar {
-			if doubledEscape && i+1 < n && s[i+1] == closeChar {
-				hasEscape = true
-				i += 2
-				continue
-			}
-			if !hasEscape {
-				return s[start:i], i + 1, lines, true
-			}
-			// Slow path: unescape into builder.
-			var b strings.Builder
-			b.Grow(i - start)
-			for k := start; k < i; {
-				if backslashEscape && s[k] == '\\' && k+1 < i {
-					b.WriteByte(s[k+1])
-					k += 2
-					continue
-				}
-				if doubledEscape && s[k] == closeChar && k+1 < i && s[k+1] == closeChar {
-					b.WriteByte(closeChar)
-					k += 2
-					continue
-				}
-				b.WriteByte(s[k])
-				k++
-			}
-			return b.String(), i + 1, lines, true
-		}
-		if c == '\n' {
-			lines++
-		}
-		i++
-	}
-	return "", 0, 0, false
-}
 
 func skipBalancedParens(tokens []Token, openIdx int) (int, bool) {
 	if openIdx >= len(tokens) || tokens[openIdx].Kind != TokLParen {
@@ -1292,231 +709,25 @@ func skipBalancedParens(tokens []Token, openIdx int) (int, bool) {
 //	CYCLE col [, ...] SET markcol [TO val DEFAULT val] USING pathcol
 func skipCTESearchCycle(tokens []Token, i int) int {
 	for i < len(tokens) {
-		if tokens[i].IsKeyword("SEARCH") {
-			j := i + 1
-			for j < len(tokens) && !tokens[j].IsKeyword("SET") {
-				j++
-			}
-			if j+1 < len(tokens) && tokens[j].IsKeyword("SET") && tokens[j+1].IsIdent() {
-				i = j + 2
-				continue
-			}
-			break
-		}
-		if tokens[i].IsKeyword("CYCLE") {
-			j := i + 1
-			for j < len(tokens) && !tokens[j].IsKeyword("USING") {
-				j++
-			}
-			if j+1 < len(tokens) && tokens[j].IsKeyword("USING") && tokens[j+1].IsIdent() {
-				i = j + 2
-				continue
-			}
-			break
-		}
-		break
-	}
-	return i
-}
-
-func collectCTENames(tokens []Token) map[string]struct{} {
-	out := make(map[string]struct{})
-	walkCTEDefs(tokens, func(nameIdx int) {
-		out[tokens[nameIdx].IdentLower()] = struct{}{}
-	})
-	return out
-}
-
-func collectCTEDefPositions(tokens []Token) map[int]struct{} {
-	out := make(map[int]struct{})
-	walkCTEDefs(tokens, func(nameIdx int) {
-		out[nameIdx] = struct{}{}
-	})
-	return out
-}
-
-func walkCTEDefs(tokens []Token, onName func(idx int)) {
-	for i := 0; i < len(tokens); i++ {
-		if !tokens[i].IsKeyword("WITH") {
-			continue
-		}
-		j := i + 1
-		if j < len(tokens) && tokens[j].IsKeyword("RECURSIVE") {
-			j++
-		}
-		for j < len(tokens) {
-			if !tokens[j].IsIdent() || tokens[j].IsKeyword("AS") {
-				break
-			}
-			nameIdx := j
-			j++
-			if j < len(tokens) && tokens[j].Kind == TokLParen {
-				next, ok := skipBalancedParens(tokens, j)
-				if !ok {
-					break
-				}
-				j = next
-			}
-			if j >= len(tokens) || !tokens[j].IsKeyword("AS") {
-				break
-			}
-			onName(nameIdx)
-			j++
-			if j < len(tokens) && tokens[j].IsKeyword("NOT") {
-				j++
-			}
-			if j < len(tokens) && tokens[j].IsKeyword("MATERIALIZED") {
-				j++
-			}
-			if j >= len(tokens) || tokens[j].Kind != TokLParen {
-				break
-			}
-			next, ok := skipBalancedParens(tokens, j)
-			if !ok {
-				break
-			}
-			j = skipCTESearchCycle(tokens, next)
-			if j < len(tokens) && tokens[j].Kind == TokComma {
-				j++
-				continue
-			}
-			break
-		}
-	}
-}
-
-func readDottedIdent(tokens []Token, idx int) (name string, quoted bool, next int) {
-	if idx >= len(tokens) || !tokens[idx].IsIdent() {
-		return "", false, idx
-	}
-	quoted = tokens[idx].IsQuoted()
-	if idx+2 >= len(tokens) || tokens[idx+1].Kind != TokDot || !tokens[idx+2].IsIdent() {
-		return tokens[idx].IdentLower(), quoted, idx + 1
-	}
-	var b strings.Builder
-	b.WriteString(tokens[idx].IdentLower())
-	i := idx + 1
-	for i+1 < len(tokens) && tokens[i].Kind == TokDot && tokens[i+1].IsIdent() {
-		b.WriteByte('.')
-		b.WriteString(tokens[i+1].IdentLower())
-		if tokens[i+1].IsQuoted() {
-			quoted = true
-		}
-		i += 2
-	}
-	return b.String(), quoted, i
-}
-
-// skipOptionalAlias advances past an optional table alias ([AS] alias [(cols)])
-// after a FROM table item so comma-separated table lists can be parsed.
-func skipOptionalAlias(tokens []Token, i int) int {
-	if i >= len(tokens) {
-		return i
-	}
-	if tokens[i].IsKeyword("AS") {
-		if i+1 < len(tokens) && tokens[i+1].IsIdent() {
-			i += 2
-			if i < len(tokens) && tokens[i].Kind == TokLParen {
-				if next, ok := skipBalancedParens(tokens, i); ok {
-					i = next
-				}
-			}
-		}
-		return i
-	}
-	if tokens[i].IsIdent() && !isClauseBoundary(tokens[i]) {
-		i++
-		if i < len(tokens) && tokens[i].Kind == TokLParen {
-			if next, ok := skipBalancedParens(tokens, i); ok {
-				i = next
-			}
-		}
-	}
-	return i
-}
-
-func skipIfExists(tokens []Token, i int) int {
-	if i < len(tokens) && tokens[i].IsKeyword("IF") {
-		j := i + 1
-		if j < len(tokens) && tokens[j].IsKeyword("NOT") {
-			j++
-		}
-		if j < len(tokens) && tokens[j].IsKeyword("EXISTS") {
-			return j + 1
-		}
-	}
-	return i
-}
-
-// isExprFrom reports whether tokens[fromIdx] ("FROM") is the expression-level
-// FROM inside EXTRACT(field FROM expr), TRIM(... FROM expr), SUBSTRING(s FROM n),
-// or OVERLAY(s PLACING ... FROM n) rather than a table-introducing FROM clause.
-func isExprFrom(tokens []Token, fromIdx int) bool {
-	depth := 0
-	limit := fromIdx - 16
-	if limit < 0 {
-		limit = 0
-	}
-	for k := fromIdx - 1; k >= limit; k-- {
-		switch tokens[k].Kind {
-		case TokRParen:
-			depth++
-		case TokLParen:
-			if depth == 0 {
-				if k > 0 && tokens[k-1].Kind == TokIdent {
-					switch tokens[k-1].Upper {
-					case "EXTRACT", "TRIM", "SUBSTRING", "OVERLAY":
-						return true
-					}
-				}
-				return false
-			}
-			depth--
+		end := ""
+		switch {
+		case tokens[i].IsKeyword("SEARCH"):
+			end = "SET"
+		case tokens[i].IsKeyword("CYCLE"):
+			end = "USING"
 		default:
-			if depth == 0 && (tokens[k].IsKeyword("SELECT") || tokens[k].IsKeyword("DELETE")) {
-				return false
-			}
+			return i
 		}
+		j := i + 1
+		for j < len(tokens) && !tokens[j].IsKeyword(end) && tokens[j].Kind != TokLParen {
+			j++
+		}
+		if j+1 >= len(tokens) || !tokens[j].IsKeyword(end) || !tokens[j+1].IsIdent() {
+			return i
+		}
+		i = j + 2
 	}
-	return false
-}
-
-func isClauseBoundary(t Token) bool {
-	if t.Kind != TokIdent {
-		return false
-	}
-	switch t.Upper {
-	case "WHERE", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "NATURAL",
-		"OUTER", "STRAIGHT_JOIN", "ON", "USING", "GROUP", "ORDER", "HAVING",
-		"LIMIT", "OFFSET", "FETCH", "FOR", "UNION", "INTERSECT", "EXCEPT",
-		"SET", "VALUES", "RETURNING", "WINDOW", "INTO", "WITH", "QUALIFY",
-		"PREWHERE", "SETTINGS":
-		return true
-	}
-	return false
-}
-
-func isTableModifier(t Token) bool {
-	if t.Kind != TokIdent {
-		return false
-	}
-	switch t.Upper {
-	case "LATERAL", "ONLY", "OUTER", "INNER", "CROSS", "FULL", "LEFT", "RIGHT",
-		"NATURAL", "TEMP", "TEMPORARY", "UNLOGGED", "GLOBAL", "LOCAL":
-		return true
-	}
-	return false
-}
-
-func isIntoModifier(t Token) bool {
-	if t.Kind != TokIdent {
-		return false
-	}
-	switch t.Upper {
-	case "TEMP", "TEMPORARY", "UNLOGGED", "TABLE", "ONLY":
-		return true
-	}
-	return false
+	return i
 }
 
 func isSQLKeywordBeforeParen(s string) bool {
@@ -1532,18 +743,6 @@ func isSQLKeywordBeforeParen(s string) bool {
 	return false
 }
 
-func isTableNoiseToken(tok string) bool {
-	switch tok {
-	case "select", "with", "values", "case", "when", "exists", "null",
-		"true", "false", "where", "having", "group", "order", "limit",
-		"by", "as", "on", "using", "set", "default", "return",
-		"returning", "fetch", "for", "update", "into", "program",
-		"outfile", "dumpfile", "stdin", "stdout":
-		return true
-	}
-	return false
-}
-
 func sortedKeys(m map[string]struct{}) []string {
 	if len(m) == 0 {
 		return nil
@@ -1554,32 +753,4 @@ func sortedKeys(m map[string]struct{}) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-func isSpace(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v'
-}
-
-func isMySQLCommentSpace(b byte) bool {
-	return isSpace(b) || b == 0
-}
-
-func isAlpha(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
-}
-
-func isIdentStart(b byte) bool {
-	return isAlpha(b) || b == '_' || b == '@' || b == '#' || b >= 0x80
-}
-
-func isIdentCont(b byte) bool {
-	return isAlpha(b) || (b >= '0' && b <= '9') || b == '_' || b == '@' || b == '#' || b >= 0x80
-}
-
-func isDollarTagStart(b byte) bool {
-	return isAlpha(b) || b == '_' || b >= 0x80
-}
-
-func isDollarTagCont(b byte) bool {
-	return isAlpha(b) || (b >= '0' && b <= '9') || b == '_' || b >= 0x80
 }

@@ -1,11 +1,13 @@
 package lite
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard"
 	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard/internal/lexer"
+	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard/internal/mysqlread"
 )
 
 const dialectMySQL = "mysql"
@@ -22,38 +24,48 @@ func (m mysqlClassifier) Classify(in string) (sqlguard.Classification, error) {
 	if strings.TrimSpace(in) == "" {
 		return sqlguard.Classification{}, fmt.Errorf("mysql parse: empty input")
 	}
-	tokens, err := lexer.Lex(in, lexer.MySQLOptions)
+	// A version comment (/*!80013 ... */) is SQL for one server and a comment
+	// for another, so the input is classified as each of them reads it.
+	cl, err := mysqlread.Classify(in, lexer.MySQLOptions, func(reading string) (sqlguard.Classification, error) {
+		return classifyMySQLReading(reading, lexer.MySQLOptions)
+	})
 	if err != nil {
 		return sqlguard.Classification{}, fmt.Errorf("mysql parse: %w", mapLexerErr(err))
 	}
-	cl, err := classifyMySQLTokens(tokens)
+	if cl.StmtCount == 0 {
+		return sqlguard.Classification{}, fmt.Errorf("mysql parse: no statements")
+	}
+
+	// With ANSI_QUOTES a server reads "..." without backslash escapes, so
+	// `SELECT "a\"; DELETE FROM users -- "` is two statements there. The
+	// readings differ only when the input contains `\"`. One that does not
+	// lex is a syntax error on such a server and adds nothing.
+	if strings.Contains(in, `\"`) {
+		ansi, err := mysqlread.ClassifyLexed(in, lexer.MySQLANSIOptions, func(reading string) (sqlguard.Classification, error) {
+			return classifyMySQLReading(reading, lexer.MySQLANSIOptions)
+		})
+		if err != nil {
+			return sqlguard.Classification{}, fmt.Errorf("mysql parse: %w", mapLexerErr(err))
+		}
+		cl = mysqlread.Strictest(cl, ansi)
+	}
+	return cl, nil
+}
+
+var errMalformedWith = errors.New("malformed WITH clause")
+
+// classifyMySQLReading classifies one server's reading. A reading without
+// statements has StmtCount 0.
+func classifyMySQLReading(reading string, opts lexer.Options) (sqlguard.Classification, error) {
+	tokens, err := lexer.Lex(reading, opts)
 	if err != nil {
 		return sqlguard.Classification{}, err
 	}
-
-	// Defense-in-depth for MySQL ANSI_QUOTES parser differential:
-	// when the input contains `\"` and default-mode MySQL sees a benign
-	// pure SELECT, also check under ANSI_QUOTES ("..." without backslash
-	// escapes) so `SELECT "a\"; DELETE FROM users -- "` cannot bypass
-	// servers running with ANSI_QUOTES enabled.
-	if strings.Contains(in, `\"`) && cl.ReadOnly {
-		if ansiTokens, ansiErr := lexer.Lex(in, lexer.MySQLANSIOptions); ansiErr == nil {
-			if ansiCl, ansiClsErr := classifyMySQLTokens(ansiTokens); ansiClsErr != nil {
-				return sqlguard.Classification{}, ansiClsErr
-			} else if !ansiCl.ReadOnly {
-				return ansiCl, nil
-			}
-		}
-	}
-
-	return cl, nil
+	return classifyMySQLTokens(tokens)
 }
 
 func classifyMySQLTokens(tokens []lexer.Token) (sqlguard.Classification, error) {
 	stmts := lexer.SplitStatements(tokens, false)
-	if len(stmts) == 0 {
-		return sqlguard.Classification{}, fmt.Errorf("mysql parse: no statements")
-	}
 	cl := sqlguard.Classification{Dialect: dialectMySQL, StmtCount: len(stmts)}
 
 	for _, stmt := range stmts {
@@ -62,7 +74,7 @@ func classifyMySQLTokens(tokens []lexer.Token) (sqlguard.Classification, error) 
 		if first == "WITH" {
 			past, ok := lexer.KeywordPastWith(stmt)
 			if !ok {
-				return sqlguard.Classification{}, fmt.Errorf("mysql parse: malformed WITH clause")
+				return sqlguard.Classification{}, errMalformedWith
 			}
 			first = past
 		}
@@ -96,14 +108,14 @@ func classifyMySQLTokens(tokens []lexer.Token) (sqlguard.Classification, error) 
 		}
 	}
 
-	cl.Functions, cl.FunctionsQualified = lexer.CollectFunctions(tokens)
+	cl.Functions, cl.FunctionsQualified = lexer.CollectFunctions(stmts)
 	for _, fn := range cl.Functions {
 		if fn == "load_file" {
 			cl.UsesProgram = true
 			break
 		}
 	}
-	cl.Tables = lexer.CollectTables(tokens)
+	cl.Tables = lexer.CollectTables(stmts, lexer.MySQLTables)
 
 	cl.ReadOnly = cl.IsPureSelect() && !cl.UsesDynamicSQL && !cl.UsesProgram && !cl.MutatesViaCTE
 	return cl, nil

@@ -75,8 +75,8 @@ func (p pgClassifier) Classify(in string) (sqlguard.Classification, error) {
 		}
 	}
 
-	cl.Functions, cl.FunctionsQualified = lexer.CollectFunctions(tokens)
-	cl.Tables = lexer.CollectTables(tokens)
+	cl.Functions, cl.FunctionsQualified = lexer.CollectFunctions(stmts)
+	cl.Tables = lexer.CollectTables(stmts, lexer.PostgresTables)
 
 	cl.ReadOnly = cl.IsPureSelect() && !cl.UsesDynamicSQL && !cl.UsesProgram && !cl.MutatesViaCTE
 	return cl, nil

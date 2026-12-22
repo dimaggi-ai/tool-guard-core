@@ -4,10 +4,11 @@
 // It lexes T-SQL using pkg/sqlguard/internal/lexer (handling -- and
 // nested /* */ comments, '...' strings with ” escapes, [...] identifiers
 // with ]] escapes, and ANSI "..." identifiers with "" escapes), splits
-// statements on top-level semicolons and standalone GO batch separators,
-// resolves WITH ... CTE clauses fail-closed, extracts referenced tables
-// and function calls (preserving quoted identifiers), and flags MSSQL
-// dynamic-SQL / shell / file / linked-server primitives.
+// statements on semicolons, on standalone GO batch separators and where one
+// follows another without a semicolon, resolves WITH ... CTE clauses
+// fail-closed, extracts referenced tables and function calls (preserving quoted
+// identifiers), and flags MSSQL dynamic-SQL / shell / file / linked-server
+// primitives.
 package mssql
 
 import (
@@ -36,7 +37,13 @@ func (c classifier) Classify(in string) (sqlguard.Classification, error) {
 	if err != nil {
 		return sqlguard.Classification{}, fmt.Errorf("mssql parse: %w", err)
 	}
-	stmts := lexer.SplitStatements(tokens, true)
+	var stmts [][]lexer.Token
+	for _, part := range lexer.SplitStatements(tokens, true) {
+		if !balanced(part) {
+			return sqlguard.Classification{}, fmt.Errorf("mssql parse: unbalanced parentheses")
+		}
+		stmts = append(stmts, splitBatch(part)...)
+	}
 	if len(stmts) == 0 {
 		return sqlguard.Classification{}, fmt.Errorf("mssql parse: no statements")
 	}
@@ -44,7 +51,11 @@ func (c classifier) Classify(in string) (sqlguard.Classification, error) {
 	cl := sqlguard.Classification{Dialect: Dialect, StmtCount: len(stmts)}
 
 	for _, stmt := range stmts {
-		first := lexer.FirstKeyword(stmt)
+		query := stmt
+		for len(query) > 1 && query[0].Kind == lexer.TokLParen { // (SELECT ...)
+			query = query[1:]
+		}
+		first := lexer.FirstKeyword(query)
 		// Resolve WITH ... AS (...) <main_stmt>; fail closed if malformed.
 		if first == "WITH" {
 			past, ok := lexer.KeywordPastWith(stmt)
@@ -54,9 +65,13 @@ func (c classifier) Classify(in string) (sqlguard.Classification, error) {
 			first = past
 		}
 		kind := keywordToKind(first)
-		// SELECT ... INTO newtable creates a new table in T-SQL.
-		if kind == sqlguard.KindSelect && lexer.HasTopLevelKeyword(stmt, "INTO") {
+		// SELECT ... INTO newtable creates a new table in T-SQL. INTO is a
+		// reserved word, so it has no other use in a query, at any depth.
+		if kind == sqlguard.KindSelect && lexer.ContainsKeyword(stmt, "INTO") {
 			kind = sqlguard.KindCreate
+		}
+		if kind == sqlguard.KindOther && callsProcedure(stmt) {
+			kind = sqlguard.KindExecute
 		}
 		cl.TopLevelKinds = append(cl.TopLevelKinds, kind)
 
@@ -113,14 +128,15 @@ func (c classifier) Classify(in string) (sqlguard.Classification, error) {
 			cl.MutatesViaCTE = true
 		}
 
-		// CREATE [OR ALTER] PROCEDURE / PROC / TRIGGER / FUNCTION carries an arbitrary body.
-		if kind == sqlguard.KindCreate && isMSSQLCreateRoutine(stmt) {
+		// CREATE and ALTER of a procedure, trigger or function carry an arbitrary body.
+		switch (&statement{tokens: stmt}).module() {
+		case "PROCEDURE", "TRIGGER", "FUNCTION":
 			cl.UsesDynamicSQL = true
 		}
 	}
 
-	cl.Functions, cl.FunctionsQualified = lexer.CollectFunctions(tokens)
-	cl.Tables = lexer.CollectTables(tokens)
+	cl.Functions, cl.FunctionsQualified = lexer.CollectFunctions(stmts)
+	cl.Tables = lexer.CollectTables(stmts, lexer.MSSQLTables)
 	cl.ReadOnly = cl.IsPureSelect() && !cl.UsesDynamicSQL && !cl.UsesProgram && !cl.MutatesViaCTE
 	return cl, nil
 }

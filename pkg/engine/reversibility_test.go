@@ -321,6 +321,51 @@ func TestSQLSkeletonEdgeCases(t *testing.T) {
 	}
 }
 
+// A comment can end at a different place on another server, and MySQL executes
+// the content of a version comment. The worst reading counts.
+func TestSQLReversibilityReadings(t *testing.T) {
+	for _, tc := range []struct {
+		sql  string
+		want ReversibilityClass
+	}{
+		{"SELECT 1 -- x\rDROP TABLE t", Irreversible},
+		{"SELECT 1; -- x\rDROP TABLE t", Irreversible},
+		{"DELETE FROM t -- x\rWHERE id = 1", Irreversible},
+		{"DELETE FROM t WHERE id = 1 -- x\rOR 1 = 1", Irreversible},
+		{"DELETE FROM t WHERE id = 1 # x\rOR 1 = 1", Irreversible},
+		{"SELECT 1 -- x\r\nFROM t", Reversible},
+		{"SELECT a\rFROM t", Reversible},
+		{"DELETE FROM t\r\nWHERE id = 1", Recoverable},
+
+		{"DELETE FROM t WHERE id = 1 /*! OR 1 = 1 */", Irreversible},
+		{"DELETE FROM t WHERE id = 1 /*!50000 OR 1 = 1 */", Irreversible},
+		{"DELETE FROM t WHERE id = 1 /*M!100100 OR 1 = 1 */", Irreversible},
+		{"DELETE FROM t WHERE id = 1 /* c */ /*! OR 1 = 1 */ /* d */", Irreversible},
+		{"DELETE FROM t WHERE id = 1 /*! /* c */ OR 1 = 1 */", Irreversible},
+		{"DELETE FROM t WHERE id = 1 -- x\r/*! OR 1 = 1 */", Irreversible},
+		{"DELETE FROM t /*! WHERE id = 1 */", Irreversible},
+		{"SELECT 1 /*!; DROP TABLE t */", Irreversible},
+		{"DELETE FROM t WHERE id = 1 /*! AND b = 2 */", Recoverable},
+		{"DELETE FROM t WHERE id = 1 /* OR 1 = 1 */", Recoverable},
+		{"SELECT /*!40001 SQL_NO_CACHE */ a FROM t", Reversible},
+		{"SELECT a FROM t WHERE b = '/*! DROP TABLE t */'", Reversible},
+	} {
+		if got := sqlReversibility(tc.sql); got != tc.want {
+			t.Errorf("sqlReversibility(%q) = %q, want %q", tc.sql, got, tc.want)
+		}
+	}
+}
+
+func TestOpenVersionCommentsKeepsLength(t *testing.T) {
+	for _, sql := range []string{
+		"/*!", "/*M!", "/*!*/", "/*!/*", "/*!1", "/*!!*/", "/*M", "/* /*! */", "/*!a*/*/", "*/ /*! */ */",
+	} {
+		if got := openVersionComments(sql); len(got) != len(sql) {
+			t.Errorf("openVersionComments(%q) = %q changes the length", sql, got)
+		}
+	}
+}
+
 // TestSQLSkeletonInvariants asserts the two safety invariants of sqlSkeleton
 // (byte-length preservation, so downstream offsets never go out of range; and
 // no panic on adversarial/malformed input) and that sqlReversibility itself

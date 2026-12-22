@@ -345,7 +345,64 @@ func lowerTokens(s string) []string {
 // parses in no linked dialect, it falls back to a conservative keyword scan.
 // Either way, an unrecognized statement returns Unknown (caution), never
 // Reversible.
+//
+// The dialect of the server is not known here, so a text that dialects read
+// differently gets the worst class of its readings.
 func sqlReversibility(sql string) ReversibilityClass {
+	class := sqlTextReversibility(sql)
+	// PostgreSQL and SQL Server end a line comment at a carriage return, MySQL
+	// and SQLite do not.
+	if strings.Contains(sql, "\r") {
+		sql = strings.ReplaceAll(sql, "\r", "\n")
+		class = worst(class, sqlTextReversibility(sql))
+	}
+	if opened := openVersionComments(sql); opened != sql {
+		class = worst(class, sqlTextReversibility(opened))
+	}
+	return class
+}
+
+// openVersionComments removes the comment signs of MySQL version comments,
+// /*!80000 ... */ and /*M! ... */, whose content a server can execute. It keeps
+// the length of the text.
+func openVersionComments(sql string) string {
+	if !strings.Contains(sql, "/*!") && !strings.Contains(sql, "/*M!") {
+		return sql
+	}
+	b := []byte(sql)
+	open := false
+	for i := 0; i < len(b); {
+		rest := sql[i:]
+		switch {
+		case strings.HasPrefix(rest, "/*!"), strings.HasPrefix(rest, "/*M!"):
+			for sign := true; sign; i++ {
+				sign = b[i] != '!'
+				b[i] = ' '
+			}
+			for i < len(b) && b[i] >= '0' && b[i] <= '9' {
+				b[i] = ' '
+				i++
+			}
+			open = true
+		case strings.HasPrefix(rest, "/*"): // an ordinary comment
+			end := strings.Index(rest[2:], "*/")
+			if end < 0 {
+				return string(b)
+			}
+			i += end + 4
+		case open && strings.HasPrefix(rest, "*/"):
+			b[i], b[i+1] = ' ', ' '
+			i += 2
+			open = false
+		default:
+			i++
+		}
+	}
+	return string(b)
+}
+
+// sqlTextReversibility classifies one reading of the text.
+func sqlTextReversibility(sql string) ReversibilityClass {
 	// Analyse each statement INDEPENDENTLY, splitting only on `;` that is real
 	// code (not inside a string, a quoted identifier, a dollar-quoted body, or a
 	// comment). Per-statement analysis is what keeps a sibling statement's WHERE

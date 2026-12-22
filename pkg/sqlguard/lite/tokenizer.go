@@ -16,7 +16,9 @@ type DialectQuirks struct {
 	BacktickIdentifiers bool
 	// BracketIdentifiers enables MSSQL's [id] quoting.
 	BracketIdentifiers bool
-	// DoubleQuoteIdentifiers enables ANSI "id" quoting (PG/SQLite).
+	// DoubleQuoteIdentifiers enables ANSI "id" quoting (PG/SQLite). With
+	// BacktickIdentifiers also set, "..." is read as MySQL reads it by
+	// default: as a string in which a backslash escapes the next character.
 	DoubleQuoteIdentifiers bool
 }
 
@@ -44,6 +46,17 @@ func quirksToLexerOptions(q DialectQuirks) lexer.Options {
 		MySQLExecComments:      q.BacktickIdentifiers,
 		MySQLDashComment:       q.BacktickIdentifiers,
 		HashLineComments:       q.BacktickIdentifiers,
+		CarriageReturnEndsLine: q.DollarQuotes || (q.BracketIdentifiers && !q.BacktickIdentifiers),
+	}
+	switch {
+	case q.BacktickIdentifiers:
+		opts.WordStart, opts.WordInner = lexer.MySQLOptions.WordStart, lexer.MySQLOptions.WordInner
+		opts.Numbers = lexer.MySQLOptions.Numbers
+	case q.BracketIdentifiers:
+		opts.WordStart, opts.WordInner = lexer.MSSQLOptions.WordStart, lexer.MSSQLOptions.WordInner
+		opts.Numbers, opts.UnicodeSpaces = lexer.MSSQLOptions.Numbers, true
+	default:
+		opts.WordInner = lexer.PostgresOptions.WordInner
 	}
 	return opts
 }
@@ -212,21 +225,20 @@ func CollectFunctions(s string) []string {
 	if err != nil {
 		return nil
 	}
-	unqual, _ := lexer.CollectFunctions(tokens)
+	unqual, _ := lexer.CollectFunctions(lexer.SplitStatements(tokens, false))
 	return unqual
 }
 
-// CollectTables walks the token stream for table-introducing keywords
-// (FROM, JOIN, INTO, UPDATE, TABLE, USING, TRUNCATE, COPY, MERGE) and
-// collects referenced table names (unqualified or schema.table),
-// preserving quoted identifiers and excluding CTE names declared in
-// WITH ... AS (...) blocks.
+// CollectTables returns the tables that the statements in stripped name, as
+// "table" or "schema.table" in lower case. The name of a CTE is left out where
+// the CTE is visible. The dialect is unknown here, so rules that differ between
+// dialects are read in the way that gives more tables.
 func CollectTables(stripped string) []string {
 	tokens, err := lexer.Lex(stripped, lexer.GenericOptions)
 	if err != nil {
 		return nil
 	}
-	return lexer.CollectTables(tokens)
+	return lexer.CollectTables(lexer.SplitStatements(tokens, false), lexer.GenericTables)
 }
 
 // HasModifyingCTE returns true when the stripped SQL contains a CTE

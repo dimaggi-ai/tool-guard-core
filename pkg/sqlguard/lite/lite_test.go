@@ -542,6 +542,44 @@ func TestLite_WithCTEResolutionAllDialects(t *testing.T) {
 	}
 }
 
+// A CTE can have its own WITH clause before the word that writes.
+func TestLite_ModifyingCTEBehindAnotherWith(t *testing.T) {
+	for _, sql := range []string{
+		"WITH a AS (WITH b AS (SELECT 1) DELETE FROM users RETURNING i) SELECT * FROM a",
+		"WITH a AS (WITH b AS (SELECT 1), c (i) AS (SELECT 2) UPDATE users SET i = 1 RETURNING i) SELECT * FROM a",
+		"WITH a AS (WITH b AS (SELECT 1) (INSERT INTO users VALUES (1) RETURNING i)) SELECT * FROM a",
+		"WITH a AS ((WITH b AS NOT MATERIALIZED (SELECT 1) DELETE FROM users RETURNING i)) SELECT * FROM a",
+		"WITH RECURSIVE a (i) AS (WITH b AS (SELECT 1 AS i) SEARCH DEPTH FIRST BY i SET o DELETE FROM users RETURNING i) SELECT * FROM a",
+		"WITH a AS (WITH b AS (WITH c AS (SELECT 1) SELECT * FROM c) MERGE INTO users USING b ON true WHEN MATCHED THEN DELETE RETURNING 1) SELECT * FROM a",
+	} {
+		cl, err := sqlguard.Classify("postgres", sql)
+		if err != nil {
+			t.Errorf("%q: %v", sql, err)
+			continue
+		}
+		if !cl.MutatesViaCTE || cl.ReadOnly {
+			t.Errorf("BYPASS: %q: %+v", sql, cl)
+		}
+		if !lite.HasModifyingCTE(sql) {
+			t.Errorf("HasModifyingCTE(%q) = false", sql)
+		}
+	}
+	for _, sql := range []string{
+		"WITH a AS (WITH b AS (SELECT 1) SELECT * FROM b) SELECT * FROM a",
+		"SELECT * FROM (WITH b AS (SELECT 1 AS i) SELECT * FROM b) x FOR UPDATE",
+		"SELECT * FROM (SELECT * FROM f() AS (i int) FOR UPDATE) x",
+	} {
+		cl, err := sqlguard.Classify("postgres", sql)
+		if err != nil || cl.MutatesViaCTE || !cl.IsPureSelect() {
+			t.Errorf("%q: %+v, %v, want a plain SELECT", sql, cl, err)
+		}
+	}
+	// Here the main statement writes, and no CTE does.
+	if sql := "WITH b AS (SELECT 1) DELETE FROM users"; lite.HasModifyingCTE(sql) {
+		t.Errorf("HasModifyingCTE(%q) = true", sql)
+	}
+}
+
 func TestLite_UnclosedConstructsFailClosed(t *testing.T) {
 	cases := []struct {
 		dialect string

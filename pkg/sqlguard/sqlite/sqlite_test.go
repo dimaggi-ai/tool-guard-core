@@ -3,6 +3,7 @@
 package sqlite_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -134,6 +135,55 @@ func TestPreClassifierHandlesUnsupportedStatements(t *testing.T) {
 	}
 }
 
+// A statement after one that the pre-classifier knows must not be lost.
+func TestPreClassifierReadsTheWholeInput(t *testing.T) {
+	for _, in := range []string{
+		"VACUUM; DELETE FROM users",
+		"VACUUM;DELETE FROM users",
+		"ATTACH DATABASE 'x.db' AS x; DELETE FROM x.users",
+		"DETACH DATABASE x; SELECT 1",
+		"SELECT 1; VACUUM",
+		"/* a */ -- b\r\nVACUUM; DROP TABLE users",
+		"VACUUM; SELECT 'unclosed",
+	} {
+		if cl, err := sqlguard.Classify("sqlite", in); err == nil {
+			t.Errorf("%q: classified as %+v, want an error", in, cl)
+		}
+	}
+	for in, want := range map[string]sqlguard.Kind{
+		"VACUUM;":                     sqlguard.KindOther,
+		"/* a */ -- b\nVACUUM main ;": sqlguard.KindOther,
+		"-- a\nATTACH 'x.db' AS x;":   sqlguard.KindOther,
+		"SAVEPOINT a;":                sqlguard.KindTransaction,
+		"RELEASE SAVEPOINT a;":        sqlguard.KindTransaction,
+	} {
+		cl, err := sqlguard.Classify("sqlite", in)
+		if err != nil || cl.StmtCount != 1 || cl.TopLevelKinds[0] != want {
+			t.Errorf("%q: %+v, %v, want one %s statement", in, cl, err, want)
+		}
+	}
+	cl, err := sqlguard.Classify("sqlite", "SAVEPOINT a; DELETE FROM users; RELEASE a")
+	want := []sqlguard.Kind{sqlguard.KindTransaction, sqlguard.KindDelete, sqlguard.KindTransaction}
+	if err != nil || !slices.Equal(cl.TopLevelKinds, want) || !slices.Equal(cl.Tables, []string{"users"}) {
+		t.Errorf("savepoint batch: %+v, %v, want kinds %v and table users", cl, err, want)
+	}
+}
+
+// The parser panics on these valid statements. That must be an error for the
+// caller and not the end of the process.
+func TestParserPanicIsAnError(t *testing.T) {
+	for _, in := range []string{
+		"CREATE TABLE t (CONSTRAINT c CHECK (b != a), a, b)",
+		"CREATE TABLE t (a, CONSTRAINT one CONSTRAINT two CHECK (a > 1))",
+		"SELECT 1; CREATE TABLE t (CONSTRAINT c CHECK (b != a), a, b)",
+	} {
+		cl, err := sqlguard.Classify("sqlite", in)
+		if err == nil || cl.ReadOnly || cl.StmtCount != 0 {
+			t.Errorf("%q: %+v, %v, want an error and no classification", in, cl, err)
+		}
+	}
+}
+
 func TestFunctionsCollected(t *testing.T) {
 	cases := []struct {
 		sql       string
@@ -223,4 +273,50 @@ func short(s string) string {
 		s = s[:47] + "..."
 	}
 	return strings.ReplaceAll(s, "\n", " ")
+}
+
+// TestCTEScopes checks that a CTE hides a table of the same name only where the
+// CTE is visible, and never the target of a write.
+func TestCTEScopes(t *testing.T) {
+	for _, tc := range []struct{ sql, tables string }{
+		{"WITH x AS (SELECT * FROM users) SELECT * FROM x", "users"},
+		{"WITH users AS (SELECT 1 AS i) SELECT * FROM users", ""},
+		{"WITH users AS (SELECT 1 AS i), a AS (SELECT * FROM users) SELECT * FROM a", ""},
+		{"WITH RECURSIVE users AS (SELECT 1 AS i UNION ALL SELECT i FROM users) SELECT * FROM users", ""},
+		{"WITH users AS (SELECT 1 AS i) SELECT * FROM users; SELECT * FROM users", "users"},
+		{"WITH users AS (SELECT 1 AS i) SELECT * FROM a WHERE i IN (SELECT i FROM users)", "a"},
+		{"WITH users AS (SELECT * FROM users) SELECT * FROM users", ""},
+		{"WITH a AS (SELECT * FROM users), users AS (SELECT 1 AS i) SELECT * FROM a", ""},
+		{"WITH users AS (SELECT 1 AS i) SELECT * FROM main.users", "main.users"},
+		{"WITH users AS (SELECT 1 AS i) INSERT INTO users SELECT * FROM users", "users"},
+		{"WITH users AS (SELECT 1 AS i) UPDATE users SET a = 1", "users"},
+		{"WITH users AS (SELECT 1 AS i) DELETE FROM users", "users"},
+	} {
+		cl, err := sqlguard.Classify("sqlite", tc.sql)
+		if err != nil {
+			t.Errorf("%q: %v", tc.sql, err)
+		} else if got := strings.Join(cl.Tables, " "); got != tc.tables {
+			t.Errorf("%q: tables %q, want %q", tc.sql, got, tc.tables)
+		}
+	}
+}
+
+// TestUnfinishedStatement checks that text the parser cannot finish is an error
+// and not the end of the input.
+func TestUnfinishedStatement(t *testing.T) {
+	for _, in := range []string{
+		"SELECT 1; DELETE FROM",
+		"SELECT 1; DELETE",
+		"SELECT 1; INSERT INTO t (a",
+		"SELECT",
+	} {
+		if cl, err := sqlguard.Classify("sqlite", in); err == nil {
+			t.Errorf("%q: classified as %+v, want an error", in, cl)
+		}
+	}
+	for _, in := range []string{"SELECT 1", "SELECT 1;", "SELECT 1; -- done"} {
+		if cl, err := sqlguard.Classify("sqlite", in); err != nil || !cl.IsPureSelect() {
+			t.Errorf("%q: %+v, %v, want a read-only statement", in, cl, err)
+		}
+	}
 }

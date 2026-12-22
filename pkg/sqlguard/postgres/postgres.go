@@ -25,11 +25,6 @@ type classifier struct{}
 
 func (classifier) Dialect() string { return Dialect }
 
-type tableRef struct {
-	name      string
-	qualified bool
-}
-
 func (c classifier) Classify(sql string) (sqlguard.Classification, error) {
 	res, err := pg_query.Parse(sql)
 	if err != nil {
@@ -40,6 +35,7 @@ func (c classifier) Classify(sql string) (sqlguard.Classification, error) {
 	funcSet := map[string]struct{}{}
 	qualSet := map[string]struct{}{}
 	tableSet := map[string]struct{}{}
+	addTable := func(name string) { tableSet[name] = struct{}{} }
 	addFunc := func(qualified, last string) {
 		if last != "" {
 			funcSet[last] = struct{}{}
@@ -81,37 +77,28 @@ func (c classifier) Classify(sql string) (sqlguard.Classification, error) {
 		// Walk every protobuf message in the statement tree to collect:
 		//  - FuncCall nodes (all function invocations)
 		//  - RangeVar nodes (including direct fields like InsertStmt.Relation,
-		//    UpdateStmt.Relation, DeleteStmt.Relation, IntoClause.Rel)
+		//    UpdateStmt.Relation, DeleteStmt.Relation, IntoClause.Rel), except
+		//    those that refer to a CTE
 		//  - DropStmt table targets
-		//  - CommonTableExpr names (excluded when referenced unqualified)
 		//  - SelectStmt.IntoClause (SELECT ... INTO newtable creates a table)
 		//  - Nested DML inside a top-level SELECT (modifying CTEs)
 		isReadTop := kind == sqlguard.KindSelect
 		var seenMutating bool
 		var seenSelectInto bool
-		cteNames := map[string]struct{}{}
-		var stmtTables []tableRef
 
-		walkMessages(raw.Stmt, func(msg any) {
+		w := treeWalker{table: addTable, ctes: map[string]int{}}
+		w.visit = func(msg any) {
 			switch m := msg.(type) {
 			case *pg_query.FuncCall:
 				if m != nil {
 					qualified, last := funcName(m)
 					addFunc(qualified, last)
 				}
-			case *pg_query.CommonTableExpr:
-				if m != nil && m.Ctename != "" {
-					cteNames[strings.ToLower(m.Ctename)] = struct{}{}
-				}
-			case *pg_query.RangeVar:
-				if name, qualified := rangeVarName(m); name != "" {
-					stmtTables = append(stmtTables, tableRef{name: name, qualified: qualified})
-				}
 			case *pg_query.DropStmt:
 				if m != nil && isTableObjectType(m.RemoveType) {
 					for _, obj := range m.Objects {
-						if name, qualified := objectNameList(obj); name != "" {
-							stmtTables = append(stmtTables, tableRef{name: name, qualified: qualified})
+						if name := objectNameList(obj); name != "" {
+							addTable(name)
 						}
 					}
 				}
@@ -127,7 +114,8 @@ func (c classifier) Classify(sql string) (sqlguard.Classification, error) {
 					seenMutating = true
 				}
 			}
-		})
+		}
+		w.walk(raw.Stmt.ProtoReflect(), nil)
 
 		// SELECT ... INTO newtable creates a new table in Postgres (equivalent
 		// to CREATE TABLE AS) — classify as KindCreate so it is never treated
@@ -139,14 +127,6 @@ func (c classifier) Classify(sql string) (sqlguard.Classification, error) {
 
 		if seenMutating {
 			cl.MutatesViaCTE = true
-		}
-		for _, tr := range stmtTables {
-			if !tr.qualified {
-				if _, isCTE := cteNames[tr.name]; isCTE {
-					continue
-				}
-			}
-			tableSet[tr.name] = struct{}{}
 		}
 	}
 
@@ -299,13 +279,10 @@ func isTableObjectType(ot pg_query.ObjectType) bool {
 	return false
 }
 
-func objectNameList(n *pg_query.Node) (name string, qualified bool) {
-	if n == nil {
-		return "", false
-	}
+func objectNameList(n *pg_query.Node) string {
 	lst := n.GetList()
-	if lst == nil || len(lst.Items) == 0 {
-		return "", false
+	if lst == nil {
+		return ""
 	}
 	parts := make([]string, 0, len(lst.Items))
 	for _, item := range lst.Items {
@@ -313,10 +290,7 @@ func objectNameList(n *pg_query.Node) (name string, qualified bool) {
 			parts = append(parts, strings.ToLower(s.Sval))
 		}
 	}
-	if len(parts) == 0 {
-		return "", false
-	}
-	return strings.Join(parts, "."), len(parts) > 1
+	return strings.Join(parts, ".")
 }
 
 // funcName extracts the qualified and unqualified name from a FuncCall
