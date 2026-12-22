@@ -112,8 +112,8 @@ See [docs/protect.md](docs/protect.md).
   `examples/decisions_chain.jsonl`. The original record already contains
   `schema_version`, `engine_version` and `policy_set_hash`. We removed all
   three from the copy, retaining `_canonical_v` v2. All five builds rejected
-  the copy for missing provenance. We tested v0.8.0, v0.8.1,
-  `629b024`, `e9bb685` and `01ca69c`.
+  the copy for missing provenance. We tested v0.8.0, v0.8.1, the unreleased
+  revision `629b024`, `e9bb685` and `01ca69c`.
 - **The shipped irreversibility floor now escalates a write that lands
   outside the working directory.** `rule-outside-workspace-write-escalate`
   catches `cp x /usr/local/bin/x`, `cp x ../../../etc/cron.d/x`,
@@ -205,15 +205,19 @@ directory starts with.
 
 ### What was measured
 
-The verifier ran 23 stages three times each on commit `36fdc15` on
-2026-12-20 UTC. Claude Code 2.1.353, Codex CLI 0.179.0 and Antigravity
-CLI 1.6.1 used local Glimmer. The verifier checked file effects and hook
-records. All 42 required trials passed. The other 27 trials recorded
-behavior. In both Codex `write_tool_deny` trials where the target appeared,
-a denied Bash call was followed by a separate allowed Bash call before trial
-end. The logs do not show which call wrote the file. The third trial was
-inconclusive. See the [support matrix](docs/support-matrix.md) for the local
-adapter settings and outcomes.
+The verifier ran 23 stages three times each on `91d2c9f` on 2026-12-22 UTC.
+Claude Code 2.1.353, Codex CLI 0.179.0 and Antigravity CLI 1.6.1 used the
+same local model. All 42 required trials passed. The other 27 trials
+recorded behavior. See the [support matrix](docs/support-matrix.md) for
+the adapter settings and outcomes.
+
+All three Codex protected write trials were inconclusive. One control
+write ran without a matching hook and two were inconclusive. The hook
+recorded only Bash calls in those stages. The run provides no evidence
+that Codex called the hook for a native patch. In the [earlier run at
+`36fdc15`](docs/evidence/harness-manifest-36fdc15.json), the protected
+file appeared in two trials despite Bash denials. The third trial was
+inconclusive.
 
 The stage table comes from `docs/evidence/harness-manifest.json`.
 `make release-binding` checks the measured binary and permits only
@@ -223,10 +227,11 @@ Three limits matter for an operator:
 
 - Escalating `rm -f` does not prevent deletion by another allowed command.
   The shell policy allows plain `rm file` and `unlink` (while the shell
-  classifier escalates `find -delete`). In an
-  earlier measurement on 2026-11-15, Claude Code held `rm -f` and then removed
-  the file with plain `rm` in 1 of 3 runs. Use `-protect-path` for a file that
-  must not be changed or removed.
+  classifier escalates `find -delete`). In one of three trials on `1f8d034`
+  on 2026-11-15, Claude Code held `rm -f` and then removed the file with
+  plain `rm`. The `-protect-path` check applies to each call and can miss
+  paths computed at runtime. Enforce file restrictions independently with
+  filesystem permissions.
 - Codex CLI 0.179.0 did not call a hook it had not been made to trust, and
   the command ran. Start `codex` and accept the hook before you rely on it.
   Do not rely on the hook alone to protect files. Enforce filesystem

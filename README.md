@@ -743,8 +743,9 @@ Comprehensive docs live in [`docs/`](docs/README.md):
 > payloads of Claude Code, OpenAI Codex CLI and Antigravity CLI, and
 > [docs/support-matrix.md](docs/support-matrix.md) records what each harness
 > did in a measured run. Escalating `rm -f` does not prevent deletion by
-> another allowed command; use `-protect-path` for a file that must not
-> change. Go 1.26 is now required, and loading the whole `policies/`
+> another allowed command. The `-protect-path` check can miss paths computed
+> at runtime. Enforce file restrictions independently with filesystem
+> permissions. Go 1.26 is now required, and loading the whole `policies/`
 > directory activates three new enforcing policies. The baseline denies reads
 > of 65 credential stores. It asks before a credential variable such as
 > `$GITHUB_TOKEN` is sent to a network program, and denies the value sent
