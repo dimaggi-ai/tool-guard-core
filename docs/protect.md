@@ -187,7 +187,8 @@ looks like a path:
   an unbalanced quote. A write through such a name is judged unresolved and
   refused.
 
-Two interruptions remain measured and accepted. `tr '[:alpha:]' '[:digit:]' < f`
+Besides [a star in the text of a shell command](#a-star-in-the-text-of-a-shell-command),
+two other interruptions remain measured and accepted. `tr '[:alpha:]' '[:digit:]' < f`
 and a pattern that holds quotes inside a bracket, such as
 `rg -o "model[\"']?[:=] ?[\"']?gpt-[a-z0-9.-]+" review.log`, are read as
 file-name patterns, because the text of a word is read without tracking quotes —
@@ -250,13 +251,15 @@ no shell expands it, for example in a here-document or in a quoted argument of
 directory that the check reads, such as:
 
 - the working directory;
-- an existing directory that a word of the command names;
+- a directory that a word of the command names, even if it does not exist;
 - the home directory, when the command contains a `~` or a `cd` without an
   argument, and in some commands that contain `$HOME`.
 
 The pattern `**`, as in `python3 -c 'print(2 ** 3)'`, can also match a protected
 path in a subdirectory. A longer pattern, such as `*.yaml` or `src/*`, can match
-too.
+too. A `?` stands for one character of a file name, so
+`git commit -m 'why ????'` is denied with a protected `.env` in the working
+directory.
 
 These examples were denied with a protected `.env` in the working directory:
 

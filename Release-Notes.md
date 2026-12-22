@@ -244,9 +244,10 @@ Four limits matter for an operator:
 - The path check can deny a harmless shell command that holds a standalone
   star, such as `python3 -c 'print(2 * 3)'`. It reads the star as a file-name
   pattern, which can match a protected path in the working directory, in a
-  directory that the command names, or in the home directory. With
-  `tg protect claude` or the example wrapper, `git commit -m '* fix HEAD~1'` is
-  denied in any directory. The path check of 0.8.1 did not deny these commands.
+  directory that the command names, or in the home directory. By default,
+  `tg protect claude` and the example wrapper deny
+  `git commit -m '* fix HEAD~1'` in any directory. The path check of 0.8.1 did
+  not deny these commands.
   To avoid the refusal, keep the star out of the shell command. See the
   [examples and workarounds](docs/protect.md#a-star-in-the-text-of-a-shell-command).
 

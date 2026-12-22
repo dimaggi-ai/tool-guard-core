@@ -2215,9 +2215,10 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `codex_apply_patch_private_key_denied` pin this.
   **Release candidate `36d7502`.** No harness run has measured the new reading:
   the hook recorded only Bash calls in the two Codex write stages.
-  The support matrix at `e9bb685` records the earlier
-  run on `0d933c3`. Of three trials each, `apply_patch` allowed two control
-  writes and blocked two protected writes.
+  An earlier revision, `0d933c3`, was measured with three trials in each
+  stage: two control writes with `apply_patch` ran, two protected writes were
+  blocked, and one trial of each stage was not measured. The support matrix at
+  `e9bb685` records that run.
 - The config templates in `examples/coding-agent-guard/config/` carry a
   `_comment` key. Codex CLI 0.166.0 rejects a `hooks.json` that has it: on
   start it warns `unknown field _comment` and loads no hook. Observed once on
@@ -2393,7 +2394,8 @@ They reported the same set independently. Each fix carries a test.
   in `examples/coding-agent-guard/opencode/` raises on its own instead. Setting
   `-fail-closed` is how an operator says an unanswered call must not become an
   approval.
-- Two quoted shapes are still read as file-name patterns and interrupt:
+- Two quoted shapes with brackets are still read as file-name patterns and
+  interrupt:
   `tr '[:alpha:]' '[:digit:]' < f`, and a pattern that holds quotes inside a
   bracket, `rg -o "model[\"']?[:=] ?[\"']?gpt-[a-z0-9.-]+" review.log`. Both come
   from reading a word's text without tracking quotes, and that quote-blind
@@ -2404,11 +2406,11 @@ They reported the same set independently. Each fix carries a test.
   here-document with a Markdown bullet or a patch. The check reads the star as
   a file-name pattern. The star can match a protected path in the working
   directory, in a directory that the command names, or in the home directory.
-  With `tg protect claude` or the example wrapper,
-  `git commit -m '* fix HEAD~1'` is denied in any directory. The path check of
-  0.8.1 did not deny these commands. To avoid the refusal, keep the star out of
-  the shell command, as `docs/protect.md` shows. The same reading denies
-  `sh -c 'rm *'`, so the refusal stays in 0.9.0.
+  By default, `tg protect claude` and the example wrapper deny
+  `git commit -m '* fix HEAD~1'` in any directory. The path check of 0.8.1 did
+  not deny these commands. To avoid the refusal, keep the star out of the shell
+  command, as `docs/protect.md` shows. The same reading denies `sh -c 'rm *'`,
+  so the refusal stays in 0.9.0.
 
 ## [0.8.1] — 2026-10-17
 
