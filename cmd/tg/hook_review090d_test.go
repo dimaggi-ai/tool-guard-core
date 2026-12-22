@@ -53,6 +53,14 @@ func review090dRun(t *testing.T, ev map[string]interface{}, file, hookDir string
 	if strings.Contains(reason, "the policy did not load") || strings.Contains(reason, "no policy loaded") || strings.Contains(reason, "the policy set could not be hashed") {
 		t.Fatal(reason)
 	}
+	// Only the protected-path check, or the documented apply_patch nesting
+	// limit, may count as protection. Any other denial hides a failed check.
+	if strings.Contains(reason, "could not check this call") || strings.Contains(reason, "failing closed") || strings.Contains(reason, "internal error:") {
+		t.Fatal(reason)
+	}
+	if got == "deny" && !strings.HasPrefix(reason, "protected path:") && !strings.Contains(reason, "apply_patch holds a patch nested deeper than 16 levels") {
+		t.Fatalf("denied for another reason: %s", reason)
+	}
 	return got, reason
 }
 
@@ -279,7 +287,7 @@ func TestReview090dNoFalsePositives(t *testing.T) {
 			}
 		})
 	}
-	for _, hookDir := range []string{home, "/tmp"} {
+	for _, hookDir := range []string{home, t.TempDir()} {
 		hookDir := hookDir
 		t.Run("70 directories hook in "+filepath.Base(hookDir), func(t *testing.T) {
 			if got, reason := review090dRun(t, bashEv("ls "+strings.Join(dirs, " "), home), file, hookDir); got == "deny" {
