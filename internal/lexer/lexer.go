@@ -20,9 +20,9 @@ import (
 type Options struct {
 	// DollarQuotes enables PostgreSQL $tag$...$tag$ string literals.
 	DollarQuotes bool
-	// RoutineBodies reads $tag$...$tag$ as a string only where a routine body
-	// can stand: after AS in a CREATE statement and in a DO statement. It is
-	// for a text whose server is not known, and only pkg/engine sets it.
+	// RoutineBodies reads $tag$...$tag$ as a string only where the body of a
+	// PostgreSQL routine can stand, in CREATE FUNCTION and DO. It is for a text
+	// whose server is not known, and only pkg/engine sets it.
 	RoutineBodies bool
 	// EscapeStrings enables PostgreSQL E'...' / e'...' escape strings
 	// where \' and \\ are backslash escapes (in addition to '').
@@ -246,13 +246,18 @@ func lex(s string, opts Options) ([]Token, error) {
 	tokens := make([]Token, 0, min(len(s)/4+8, 1024))
 	unicodeNames := false
 	line := 0
-	stmt := 0 // index of the first token of the statement
+	stmt := 0   // index of the first token of the statement
+	asked := -1 // the statement whose first AS $ was checked, so that a second one is not
 	sc := scanner{s: s, opts: &opts}
 	var unclosed error
 	for i := 0; i < len(s); {
-		if opts.RoutineBodies && s[i] == '$' && beforeRoutineBody(tokens[stmt:]) {
-			if tag, body, ok := scanDollarTag(s, i); ok {
-				if n := strings.Index(s[body:], tag); n >= 0 {
+		if opts.RoutineBodies && s[i] == '$' && len(tokens) > stmt && asked != stmt {
+			if tokens[len(tokens)-1].IsKeyword("AS") {
+				asked = stmt
+			}
+			if tag, body, ok := scanDollarTag(s, i); ok && beforeRoutineBody(tokens[stmt:]) {
+				n := strings.Index(s[body:], tag)
+				if n >= 0 && !(opts.SplitGO && goLine.MatchString(s[body:body+n])) {
 					tokens = append(tokens, Token{Kind: TokString, Val: s[body : body+n], Line: line})
 					end := body + n + len(tag)
 					line += strings.Count(s[i:end], "\n")
@@ -310,21 +315,6 @@ func lex(s string, opts Options) ([]Token, error) {
 		tokens = decodeUnicodeNames(tokens)
 	}
 	return tokens, unclosed
-}
-
-// beforeRoutineBody reports whether a routine body can follow the tokens of a
-// statement: CREATE FUNCTION f() ... AS, or DO, or DO LANGUAGE plpgsql.
-func beforeRoutineBody(stmt []Token) bool {
-	n := len(stmt)
-	switch {
-	case n == 0:
-		return false
-	case stmt[0].IsKeyword("CREATE"):
-		return stmt[n-1].IsKeyword("AS")
-	case stmt[0].IsKeyword("DO"):
-		return n == 1 || n == 3 && stmt[1].IsKeyword("LANGUAGE")
-	}
-	return false
 }
 
 func symbolKind(text string) TokenKind {
@@ -387,13 +377,16 @@ func SplitStatements(tokens []Token, splitGO bool) [][]Token {
 			continue
 		}
 		if splitGO && tokens[i].IsKeyword("GO") {
-			prevSameLine := i > 0 && tokens[i-1].Line == tokens[i].Line
-			nextSameLine := i+1 < len(tokens) && tokens[i+1].Line == tokens[i].Line
-			if !prevSameLine && !nextSameLine {
+			onLine := func(j int) bool { return j >= 0 && j < len(tokens) && tokens[j].Line == tokens[i].Line }
+			next := i + 1
+			if onLine(next) && tokens[next].Kind == TokNumber { // GO 5 runs the batch five times
+				next++
+			}
+			if !onLine(i-1) && !onLine(next) {
 				if i > start {
 					out = append(out, tokens[start:i])
 				}
-				start = i + 1
+				start, i = next, next-1
 			}
 		}
 	}

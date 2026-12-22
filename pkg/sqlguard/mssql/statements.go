@@ -50,7 +50,7 @@ func statementEnd(tokens []lexer.Token) int {
 	for st.main+1 < len(tokens) && st.openParen(st.main) { // (SELECT ...)
 		st.main++
 	}
-	depth := 0
+	depth, cases := 0, 0
 	for i := st.main - 1; i >= 0 && st.openParen(i); i-- {
 		depth++
 	}
@@ -66,6 +66,15 @@ func statementEnd(tokens []lexer.Token) int {
 		case lexer.TokRParen:
 			depth--
 		case lexer.TokIdent:
+			// No statement can start in CASE ... END.
+			if tokens[i].Upper == "CASE" {
+				cases++
+			} else if cases > 0 {
+				if tokens[i].Upper == "END" {
+					cases--
+				}
+				continue
+			}
 			if depth == 0 && st.startsStatement(i) {
 				return i
 			}
@@ -161,6 +170,9 @@ func (st *statement) startsStatement(i int) bool {
 		}
 	}
 
+	if st.wantsMore(i) || st.isName(i) {
+		return false
+	}
 	switch word {
 	case "SELECT":
 		if main == "INSERT" && !st.source {
@@ -168,7 +180,7 @@ func (st *statement) startsStatement(i int) bool {
 			return false
 		}
 		switch prev {
-		case "UNION", "EXCEPT", "INTERSECT", "AS", "FOR":
+		case "UNION", "EXCEPT", "INTERSECT", "FOR":
 			return false
 		}
 		return prev != "ALL" || st.word(i-2) != "UNION"
@@ -207,17 +219,15 @@ func (st *statement) startsStatement(i int) bool {
 	case "GRANT":
 		return prev != "WITH" // WITH GRANT OPTION
 	case "ROLLBACK":
-		return prev != "WITH" && prev != "OR" // WITH ROLLBACK IMMEDIATE, INSERT OR ROLLBACK
+		return prev != "WITH" // WITH ROLLBACK IMMEDIATE
 	case "COMMIT":
 		return !st.isCommitAction(i)
-	case "EXEC", "EXECUTE":
-		return prev != "AS" // CREATE TABLE t AS EXECUTE p
 	case "LINENO":
 		return st.is(i+1, lexer.TokNumber) // ORDER BY lineno
 	case "USE":
 		return next != "INDEX" && next != "KEY" // FROM t USE INDEX (i)
 	case "IF":
-		return !st.isExistsClause(i) && !st.isFunctionIf(i)
+		return !st.isExistsClause(i)
 	case "ALTER":
 		return main != "ALTER" || !st.isAlterClause(i)
 	case "DROP":
@@ -239,7 +249,7 @@ func (st *statement) startsStatement(i int) bool {
 	case "ENABLE", "DISABLE": // but ALTER TABLE t DISABLE TRIGGER a, b
 		return next == "TRIGGER" && (main != "ALTER" || st.word(st.skipNames(i+2)) == "ON")
 	case "RECEIVE":
-		return next == "TOP" && st.openParen(i+2) || st.word(i+2) == "FROM" && st.tokens[i+1].Val == "*"
+		return next == "TOP" && st.openParen(i+2) || st.isVariable(i+1) || st.word(i+2) == "FROM" && st.tokens[i+1].Val == "*"
 	case "SEND":
 		return next == "ON" && st.word(i+2) == "CONVERSATION" && (st.openParen(i+3) || st.isVariable(i+3))
 	case "GET":
@@ -259,8 +269,8 @@ func (st *statement) startsStatement(i int) bool {
 		return next == "INTO" && main != "SELECT"
 
 	case "BACKUP", "BEGIN", "BREAK", "CHECKPOINT", "CLOSE", "CONTINUE",
-		"CREATE", "DBCC", "DEALLOCATE", "DECLARE", "DENY", "DUMP", "GOTO",
-		"KILL", "LOAD", "OPEN", "PRINT", "RAISERROR", "READTEXT", "RESTORE",
+		"CREATE", "DBCC", "DEALLOCATE", "DECLARE", "DENY", "DUMP", "EXEC",
+		"EXECUTE", "GOTO", "KILL", "LOAD", "OPEN", "PRINT", "RAISERROR", "READTEXT", "RESTORE",
 		"RETURN", "REVOKE", "SAVE", "SETUSER", "SHUTDOWN", "TRUNCATE",
 		"UPDATETEXT", "WAITFOR", "WHILE", "WRITETEXT":
 		return true
@@ -268,9 +278,113 @@ func (st *statement) startsStatement(i int) bool {
 	return false
 }
 
-// The reversibility check also gives this package the SQL of other servers.
-// The next four functions recognize their clauses. T-SQL rejects these words
-// in that place, so no T-SQL statement is overlooked.
+// The reversibility check also gives this package the SQL of other servers. The
+// functions from here to isExistsClause recognize their clauses, and names such
+// as open that are reserved words only in T-SQL. T-SQL rejects these words in
+// that place, so no T-SQL statement is overlooked.
+
+// wantsMore reports whether the tokens before index i cannot end a statement:
+// SELECT open, UPDATE t SET a = IF(b, 1, 2), JOIN backup, CREATE INDEX load.
+// T-SQL reserves the words listed here and in isName. Any other word could be
+// the name at the end of a statement: SELECT a FROM partition OPEN c.
+func (st *statement) wantsMore(i int) bool {
+	prev, main, object := st.tokens[i-1], st.word(st.main), st.word(st.main+1)
+	switch prev.Kind {
+	case lexer.TokComma, lexer.TokDot:
+		return true
+	case lexer.TokOther:
+		return strings.Contains("+-/%&|^~<>=", prev.Val) || prev.Val == "*" && st.isProduct(i-1) ||
+			prev.Val == ":" && i > 1 && st.tokens[i-2].Val == ":" // a::open, but a label ends with one :
+	}
+	switch prev.Upper {
+	case "SELECT", "DISTINCT", "FROM", "INTO", "AND", "OR", "NOT", "BY", "HAVING", "WHEN", "SET", "AS", "IN", "IS",
+		"LIKE", "BETWEEN", "COLLATE", "EXISTS", "OVER", "OF", "TO", "ADD", "ALTER", "REFERENCES", "COLUMN",
+		"CONSTRAINT", "DECLARE", "FUNCTION", "GROUP", "PROCEDURE", "SCHEMA", "TABLE", "TRIGGER", "VIEW":
+		return true
+	case "INDEX":
+		return main != "UPDATE" // UPDATE STATISTICS t WITH INDEX
+	case "JOIN", "WHERE":
+		return main != "ALTER" // AVAILABILITY GROUP g JOIN, SERVER AUDIT a REMOVE WHERE
+	case "ON":
+		switch main { // but SET NOCOUNT ON
+		case "SELECT", "DELETE", "INSERT", "DROP":
+			return true
+		case "UPDATE":
+			return object != "STATISTICS" // ... WITH PERSIST_SAMPLE_PERCENT = ON
+		}
+		return object == "INDEX" || object == "UNIQUE" || object == "POLICY" // CREATE INDEX i ON backup
+	case "DELETE", "INSERT", "UPDATE":
+		return i-1 == st.main // FOR UPDATE ends a cursor
+	}
+	return i == st.main+2 && (main == "CREATE" || main == "ALTER" || main == "DROP") // CREATE ROLE backup
+}
+
+// isName reports whether the token after index i cannot follow a word that
+// starts a statement: t.open = 1, FROM t open WHERE, CREATE INDEX i ON load (a).
+func (st *statement) isName(i int) bool {
+	word, next := st.word(i), lexer.Token{}
+	if i+1 < len(st.tokens) {
+		next = st.tokens[i+1]
+	}
+	switch next.Kind {
+	case lexer.TokComma, lexer.TokRParen:
+		return true
+	case lexer.TokOther:
+		return strings.Contains("/%&|^<>=!", next.Val) || next.Val == "*" && word != "SELECT" && word != "RECEIVE"
+	}
+	if word == "GRANT" || word == "DENY" || word == "REVOKE" {
+		return i+1 == len(st.tokens) // any word can be a permission
+	}
+	switch next.Upper {
+	case "WHERE", "JOIN", "INNER", "CROSS", "GROUP", "ORDER", "HAVING", "UNION", "EXCEPT", "INTERSECT", "IS", "IN", "LIKE",
+		"BETWEEN", "AND", "OR", "TO":
+		return true
+	case "LEFT", "RIGHT", "FULL":
+		return !st.openParen(i + 2)
+	case "FROM":
+		return word != "DELETE" && word != "FETCH" && word != "SELECT"
+	case "ON":
+		return word != "SEND"
+	case "AS":
+		return word != "EXEC" && word != "EXECUTE"
+	}
+	switch word {
+	case "BACKUP", "CLOSE", "CREATE", "DBCC", "DEALLOCATE", "DECLARE", "DUMP", "GOTO", "KILL", "LOAD", "OPEN",
+		"RESTORE", "SAVE", "TRUNCATE":
+		return i+1 == len(st.tokens) || next.Kind == lexer.TokLParen || next.Kind == lexer.TokDot
+	case "READTEXT", "UPDATETEXT", "WRITETEXT":
+		return i+1 == len(st.tokens) || next.Kind == lexer.TokLParen // READTEXT .t.c is a statement
+	case "EXEC", "EXECUTE", "PRINT", "RAISERROR", "WAITFOR", "WHILE":
+		return i+1 == len(st.tokens)
+	}
+	return false
+}
+
+// isProduct reports whether the * at index i multiplies. It can also be the
+// select list: SELECT *, SELECT TOP (5) * and SELECT TOP 5 WITH TIES *.
+func (st *statement) isProduct(i int) bool {
+	i--
+	switch {
+	case st.is(i, lexer.TokNumber), st.is(i, lexer.TokQuotedIdent):
+	case st.is(i, lexer.TokRParen):
+		for depth := 1; depth > 0 && i > 0; {
+			i--
+			if st.is(i, lexer.TokRParen) {
+				depth++
+			} else if st.openParen(i) {
+				depth--
+			}
+		}
+	case st.is(i, lexer.TokIdent):
+		switch st.word(i) {
+		case "SELECT", "ALL", "DISTINCT", "PERCENT", "RECEIVE", "OUTPUT":
+			return false
+		}
+	default:
+		return false
+	}
+	return st.word(i-1) != "TOP" && st.word(i-1) != "WITH"
+}
 
 // isRowLimit reports whether the FETCH at index i limits the rows of a SELECT:
 // FETCH FIRST ROW ONLY, FETCH NEXT 5 ROWS ONLY. A cursor name follows in the
@@ -279,8 +393,18 @@ func (st *statement) isRowLimit(i int) bool {
 	if w := st.word(i + 1); w != "FIRST" && w != "NEXT" || i+2 >= len(st.tokens) {
 		return false
 	}
-	w := st.word(i + 2)
-	return w == "ROW" || w == "ROWS" || !st.tokens[i+2].IsIdent() && !st.openParen(i+2)
+	i += 2
+	if !st.tokens[i].IsIdent() && !st.openParen(i) {
+		return true
+	}
+	for depth := 0; st.openParen(i) || depth > 0 && i < len(st.tokens); i++ { // FETCH FIRST (5) ROWS ONLY
+		if st.openParen(i) {
+			depth++
+		} else if st.is(i, lexer.TokRParen) {
+			depth--
+		}
+	}
+	return st.word(i) == "ROW" || st.word(i) == "ROWS"
 }
 
 // isCommitAction reports whether the COMMIT at index i says what happens to a
@@ -306,20 +430,6 @@ func (st *statement) isExistsClause(i int) bool {
 		i++
 	}
 	return st.word(i) == "EXISTS" && !st.openParen(i+1)
-}
-
-// isFunctionIf reports whether the IF at index i is a function in an
-// expression: SELECT IF(a > 1, b, c). The words here cannot end a T-SQL
-// statement.
-func (st *statement) isFunctionIf(i int) bool {
-	if !st.openParen(i + 1) {
-		return false
-	}
-	switch st.word(i - 1) {
-	case "SELECT", "DISTINCT", "WHERE", "AND", "OR", "BY":
-		return true
-	}
-	return st.is(i-1, lexer.TokComma)
 }
 
 // hasSetClause reports whether the statement can have a SET of its own.

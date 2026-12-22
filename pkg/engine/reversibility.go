@@ -458,17 +458,28 @@ func sqlStatementReversibility(stmt string) ReversibilityClass {
 	return worst(class, kwd)
 }
 
-// classifySQL runs the SQL through every linked sqlguard dialect (the list is
-// returned sorted, so the result is deterministic) and returns the first
-// classification that parses. Returns ok=false when no dialect is linked or
-// none parses the statement.
-func classifySQL(sql string) (sqlguard.Classification, bool) {
-	for _, dialect := range sqlguard.Dialects() {
-		if cl, err := sqlguard.Classify(dialect, sql); err == nil {
+// sqlDialects lists the linked sqlguard dialects in a fixed order. The tests
+// replace it.
+var sqlDialects = sqlguard.Dialects
+
+// classifySQL runs a statement through the linked sqlguard dialects and returns
+// the first classification that parses, or ok=false when there is none. A
+// dialect whose server finds a syntax error in the statement comes last: the
+// parsers accept such a text, but the words in it say nothing.
+func classifySQL(sql string) (first sqlguard.Classification, ok bool) {
+	for _, dialect := range sqlDialects() {
+		cl, err := sqlguard.Classify(dialect, sql)
+		if err != nil {
+			continue
+		}
+		if sqlRunsOn(dialect, sql) {
 			return cl, true
 		}
+		if !ok {
+			first, ok = cl, true
+		}
 	}
-	return sqlguard.Classification{}, false
+	return first, ok
 }
 
 // sqlKindReversibility maps a parsed top-level statement kind to a class.

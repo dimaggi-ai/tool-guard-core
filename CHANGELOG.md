@@ -910,6 +910,12 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   in MySQL and MySQL drops the table. A MySQL `#` comment can now count as
   destructive because of a word such as `DROP` in it: the other servers do not
   read it as a comment.
+- The reversibility classifier reports `SELECT ... INTO`, which creates a table
+  or a file, as `recoverable`. 0.8.1 reported `reversible`. In T-SQL, an
+  `INSERT` can take its rows from a `DELETE`, `UPDATE` or `MERGE` in
+  parentheses. When that write changes a whole table, the statement is now
+  `irreversible`: `INSERT INTO log SELECT a FROM (DELETE FROM users OUTPUT
+  DELETED.a) d` was `recoverable`.
 - The image fetch of `llm_classify` connects only to global addresses. 0.8.1
   accepted 6to4, NAT64 and Teredo addresses, which can carry a private IPv4
   address, and reserved ranges such as 198.18.0.0/15 and 240.0.0.0/4.

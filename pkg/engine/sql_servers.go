@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/dimaggi-ai/tool-guard-core/internal/lexer"
@@ -56,6 +57,25 @@ func sqlReadingReversibility(sql string, opts lexer.Options) ReversibilityClass 
 	return class
 }
 
+// sqlRunsOn reports whether the server of a sqlguard dialect can run sql.
+func sqlRunsOn(dialect, sql string) bool {
+	var opts lexer.Options
+	switch dialect {
+	case "mssql":
+		opts = lexer.MSSQLOptions
+	case "mysql":
+		opts = lexer.MySQLOptions
+	case "postgres":
+		opts = lexer.PostgresOptions
+	case "sqlite":
+		opts = lexer.SQLiteOptions
+	default:
+		return true
+	}
+	return !slices.ContainsFunc(lexer.SplitStatements(lexer.LexOpen(sql, opts), opts.SplitGO),
+		func(stmt []lexer.Token) bool { return sqlNeverRuns(stmt, opts) })
+}
+
 // sqlNeverRuns reports whether a statement is a syntax error on the server. A
 // text for another server often reads like that, and its words say nothing.
 func sqlNeverRuns(stmt []lexer.Token, opts lexer.Options) bool {
@@ -88,8 +108,10 @@ func sqlNeverRuns(stmt []lexer.Token, opts lexer.Options) bool {
 			case "`":
 				return true // also in PostgreSQL, which ships no such operator
 			case `\`:
-				if next.Kind == lexer.TokString || next.IsQuoted() {
-					return true // 'it\'s' without backslash escapes
+				// 'don\'t' OR a = 'it\'s' without backslash escapes. SQL Server could
+				// also read a \ as a currency sign, with the string as its alias.
+				if (next.Kind == lexer.TokString || next.IsQuoted()) && !(opts.SplitGO && startsItem(stmt[:i])) {
+					return true
 				}
 			case "$":
 				if next.Kind == lexer.TokOther && next.Val == "$" {
@@ -142,7 +164,7 @@ func sqlTokensReversibility(stmt []lexer.Token, opts lexer.Options) Reversibilit
 		return Irreversible
 	}
 	if opts.SplitGO {
-		return sqlKeywordFallback(sqlCode(stmt))
+		return worst(sqlWordsReversibility(stmt), sqlNestedWriteReversibility(stmt))
 	}
 	for stmt[0].Kind == lexer.TokLParen {
 		stmt = stmt[1:]
@@ -150,12 +172,15 @@ func sqlTokensReversibility(stmt []lexer.Token, opts lexer.Options) Reversibilit
 	if stmt[0].IsKeyword("WITH") {
 		main, ok := lexer.MainKeyword(stmt)
 		if !ok {
-			return worst(Unknown, sqlKeywordFallback(sqlCode(stmt)))
+			return worst(Unknown, sqlWordsReversibility(stmt))
 		}
 		stmt = stmt[main:]
 	}
 	switch stmt[0].Upper {
 	case "SELECT":
+		if lexer.HasSelectInto(stmt) {
+			return Recoverable
+		}
 		return Reversible
 	case "INSERT":
 		return Recoverable
@@ -171,7 +196,63 @@ func sqlTokensReversibility(stmt []lexer.Token, opts lexer.Options) Reversibilit
 		}
 		return Irreversible
 	}
-	return sqlKeywordFallback(sqlCode(stmt))
+	return sqlWordsReversibility(stmt)
+}
+
+// sqlNestedWriteReversibility classifies the writes that T-SQL allows as the
+// source of an INSERT: INSERT INTO t SELECT a FROM (DELETE FROM u OUTPUT ...) x.
+func sqlNestedWriteReversibility(stmt []lexer.Token) ReversibilityClass {
+	class := Reversible
+	for i := 2; i < len(stmt); i++ {
+		if stmt[i-1].Kind != lexer.TokLParen || !stmt[i-2].IsKeyword("FROM") {
+			continue
+		}
+		switch stmt[i].Upper {
+		case "DELETE", "INSERT", "MERGE", "UPDATE":
+			end := i
+			for depth := 1; end < len(stmt); end++ {
+				if stmt[end].Kind == lexer.TokLParen {
+					depth++
+				} else if stmt[end].Kind == lexer.TokRParen {
+					depth--
+				}
+				if depth == 0 {
+					break
+				}
+			}
+			class = worst(class, sqlWordsReversibility(stmt[i:end]))
+			i = end
+		}
+	}
+	return class
+}
+
+// startsItem reports whether an item of a select list can follow the tokens. It
+// can after SELECT, SELECT TOP 5, a comma or an operator, but not after a name.
+func startsItem(stmt []lexer.Token) bool {
+	n := len(stmt)
+	if n == 0 {
+		return true
+	}
+	switch stmt[n-1].Kind {
+	case lexer.TokOther, lexer.TokComma, lexer.TokLParen, lexer.TokRParen:
+		return true
+	}
+	switch stmt[n-1].Upper {
+	case "SELECT", "DISTINCT", "ALL", "PERCENT", "TIES", "OUTPUT":
+		return true
+	}
+	return n > 1 && stmt[n-2].IsKeyword("TOP")
+}
+
+// sqlWordsReversibility classifies a statement by all its words. SELECT ... INTO
+// creates a table, or a file in MySQL.
+func sqlWordsReversibility(stmt []lexer.Token) ReversibilityClass {
+	class := sqlKeywordFallback(sqlCode(stmt))
+	if lexer.HasSelectInto(stmt) {
+		class = worst(class, Recoverable)
+	}
+	return class
 }
 
 // sqlCode writes the tokens with one space between them, like sqlSkeleton

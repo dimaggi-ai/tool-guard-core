@@ -9,11 +9,31 @@ import (
 	"github.com/dimaggi-ai/tool-guard-core/internal/lexer"
 	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard"
 	_ "github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard/lite"
+	_ "github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard/mssql"
 )
+
+// eachParserSet runs a test with the parsers that tg links and without the one
+// for T-SQL, which comes first there.
+func eachParserSet(t *testing.T, test func(t *testing.T)) {
+	linked := sqlDialects
+	defer func() { sqlDialects = linked }()
+	if !slices.Contains(linked(), "mssql") {
+		t.Fatal("the parser for T-SQL is not linked")
+	}
+	t.Run("tg", test)
+	sqlDialects = func() []string {
+		return slices.DeleteFunc(linked(), func(dialect string) bool { return dialect == "mssql" })
+	}
+	t.Run("without T-SQL", test)
+}
 
 // Servers disagree on where a comment or a quoted text ends. A statement that
 // only one of them sees must count.
 func TestSQLReversibilityOnEachServer(t *testing.T) {
+	eachParserSet(t, testSQLReversibilityOnEachServer)
+}
+
+func testSQLReversibilityOnEachServer(t *testing.T) {
 	for _, tc := range []struct {
 		name, sql string
 		want      ReversibilityClass
@@ -24,8 +44,14 @@ func TestSQLReversibilityOnEachServer(t *testing.T) {
 		{"MySQL: one version comment runs, the other does not",
 			"DELETE FROM t WHERE id = 1 /*!50000 OR 1 = 1 */ /*!99999 AND id = 2 */", Irreversible},
 		{"MySQL: a name of dollar signs", "SELECT 1 AS $$; DROP TABLE users; SELECT 1 AS $$", Irreversible},
+		{"MySQL: a name of dollar signs in a view", "CREATE VIEW v AS SELECT 1 AS $$; DROP TABLE users; SELECT 1 AS $$", Irreversible},
+		{"MySQL: a name of dollar signs in a new table", "CREATE TABLE v AS SELECT 1 AS $x$; DELETE FROM users; SELECT 1 AS $x$", Irreversible},
+		{"MySQL: a name of dollar signs in a procedure", "CREATE PROCEDURE p() SELECT 1 AS $$; DROP TABLE users; SELECT 1 AS $$", Irreversible},
+		{"MySQL: a file", "SELECT 1--1 INTO OUTFILE '/tmp/x'", Recoverable},
+		{"MySQL: a file after an escape", `SELECT 'it\'s' INTO OUTFILE '/tmp/x'`, Recoverable},
 		{"MySQL: the statement before an unclosed string runs", "SELECT 1--1; DROP TABLE users; SELECT 'a", Irreversible},
 		{"MySQL: ANSI_QUOTES", `SELECT "a\"; DROP TABLE users; -- "`, Irreversible},
+		{"MySQL: ANSI_QUOTES and two minus signs", `SELECT 1--1, "a\"; UPDATE t SET a = 1; -- "`, Irreversible},
 		{"MySQL: a scoped delete", "SELECT 1--1; DELETE FROM users WHERE id = 1", Recoverable},
 		{"MySQL: a delete of all rows", "SELECT 1--1; DELETE FROM users WHERE id = id", Irreversible},
 		{"MySQL: a delete with a CTE", "SELECT 1--1; WITH a AS (SELECT 1) DELETE FROM users", Irreversible},
@@ -35,6 +61,9 @@ func TestSQLReversibilityOnEachServer(t *testing.T) {
 		{"PostgreSQL: a backslash in a string", `SELECT '\'; DROP TABLE users; --'`, Irreversible},
 		{"PostgreSQL: # is an operator", "SELECT 1 # 2; DROP TABLE users", Irreversible},
 		{"PostgreSQL: a subscript", "SELECT a[']']; DROP TABLE users; --']", Irreversible},
+		{"PostgreSQL: an array in an array", "SELECT 1 # '['; UPDATE t SET a = ARRAY[[1],[2]]", Irreversible},
+		{"PostgreSQL: a new table", `SELECT E'it\'s' AS a INTO t FROM x`, Recoverable},
+		{"PostgreSQL: a new table after a condition", `SELECT a FROM t WHERE b = E'\'' INTO x`, Recoverable},
 		{"PostgreSQL: a CTE that writes",
 			"SELECT 1 # 2; WITH a AS (DELETE FROM users RETURNING id) SELECT id FROM a", Irreversible},
 		{"PostgreSQL: a rule", "SELECT 1 # 2; CREATE RULE r AS ON INSERT TO t DO ALSO (INSERT INTO a VALUES (1); INSERT INTO b VALUES (1))", Recoverable},
@@ -42,6 +71,9 @@ func TestSQLReversibilityOnEachServer(t *testing.T) {
 		{"SQL Server: # starts a name", "SELECT a FROM #t DROP TABLE users", Irreversible},
 		{"SQL Server: a word right after a number", "SELECT 1DROP TABLE users", Irreversible},
 		{"SQL Server: GO ends the statement", "SELECT 1 AS #\nDROP TABLE users\nGO\n'a", Irreversible},
+		{"SQL Server: GO in the body of a function", "CREATE FUNCTION f() RETURNS int AS $$\nGO\nDROP TABLE users\nGO\n$$", Irreversible},
+		{"SQL Server: a batch that runs twice", "CREATE FUNCTION f() RETURNS int AS $$\n;DROP TABLE users\nGO 2\n$$", Irreversible},
+		{"SQL Server: a batch after one that runs twice", "SELECT 1\nGO 2\nDROP TABLE users", Irreversible},
 		{"SQL Server: a semicolon between strings",
 			"SELECT a FROM #t; DELETE FROM OPENROWSET('p', 's';'u';'w', t)", Irreversible},
 
@@ -99,9 +131,50 @@ func versionComments(n int) string {
 	return b.String()
 }
 
+// Only the parser for T-SQL finds a statement that has no semicolon before it.
+func TestSQLReversibilityFindsStatementsWithoutSemicolon(t *testing.T) {
+	for _, sql := range []string{
+		"SELECT 1 SHUTDOWN",
+		"SELECT * SHUTDOWN",
+		"SELECT TOP (10) * SHUTDOWN",
+		"SELECT TOP 10 WITH TIES * SHUTDOWN",
+		"SELECT CASE WHEN 1 = 1 THEN 1 END SHUTDOWN",
+		`SELECT \'a' SHUTDOWN`,
+		"SELECT 1 KILL 5",
+		"SELECT a FROM t BACKUP DATABASE d TO DISK = 'x'",
+		"SET NOCOUNT ON OPEN c",
+	} {
+		if got := sqlReversibility(sql); got != Unknown {
+			t.Errorf("sqlReversibility(%q) = %q, want %q", sql, got, Unknown)
+		}
+	}
+}
+
 // Text written for one server must not count as a write because another server,
 // which cannot run it, finds a destructive word in it.
+func TestSQLReversibilityOfNestedWrites(t *testing.T) {
+	eachParserSet(t, func(t *testing.T) {
+		for sql, want := range map[string]ReversibilityClass{
+			"INSERT INTO t SELECT a FROM (DELETE FROM u OUTPUT DELETED.a) AS x":                                         Irreversible,
+			"INSERT INTO t SELECT a FROM (DELETE FROM u OUTPUT DELETED.a WHERE b IN (SELECT 1)) AS x":                   Recoverable,
+			"INSERT INTO t SELECT a FROM (DELETE FROM u OUTPUT DELETED.a) AS x WHERE a = 1":                             Irreversible,
+			"INSERT INTO t SELECT a FROM (UPDATE u SET a = (SELECT b FROM v WHERE c = 1) OUTPUT DELETED.a) AS x":        Irreversible,
+			"INSERT INTO t SELECT a FROM (MERGE INTO u USING v ON u.a = v.a WHEN MATCHED THEN DELETE OUTPUT $action) x": Irreversible,
+			"INSERT INTO t SELECT a FROM (SELECT a FROM u) AS x":                                                        Recoverable,
+			"INSERT INTO t SELECT a FROM ([DELETE]) AS x":                                                               Recoverable,
+		} {
+			if got := sqlReversibility(sql); got != want {
+				t.Errorf("sqlReversibility(%q) = %q, want %q", sql, got, want)
+			}
+		}
+	})
+}
+
 func TestSQLReversibilityOfTextForOneServer(t *testing.T) {
+	eachParserSet(t, testSQLReversibilityOfTextForOneServer)
+}
+
+func testSQLReversibilityOfTextForOneServer(t *testing.T) {
 	for _, tc := range []struct {
 		name, sql string
 		want      ReversibilityClass
@@ -118,18 +191,46 @@ func TestSQLReversibilityOfTextForOneServer(t *testing.T) {
 		{"a comment without a space in a read", "SELECT a FROM t --drop later", Reversible},
 		{"a comment without a space in an update", "UPDATE t SET a = 1 WHERE id = 1 --update once", Recoverable},
 		{"a comment between statements", "INSERT INTO t VALUES (1);\n-- drop later\nSELECT 1", Recoverable},
-		// The parser that classifies this text is the one for MySQL, where
-		// --drop is no comment, so the second statement is not known.
-		{"a comment without a space between statements", "INSERT INTO t VALUES (1);\n--drop later\nSELECT 1", Unknown},
+		{"a comment without a space between statements", "INSERT INTO t VALUES (1);\n--drop later\nSELECT 1", Recoverable},
 		{"IF NOT EXISTS", "CREATE SCHEMA IF NOT EXISTS s", Recoverable},
 		{"IF NOT EXISTS for a column", "ALTER TABLE t ADD COLUMN IF NOT EXISTS a int", Recoverable},
 		{"a row limit", "SELECT a FROM t ORDER BY a FETCH FIRST 5 ROWS ONLY", Reversible},
+		{"a row limit in parentheses", "SELECT a FROM t FETCH FIRST (5 + 1) ROWS ONLY", Reversible},
 		{"the function if", "SELECT if(a > 1, 'x', 'y') FROM t", Reversible},
+		{"the function if after an operator", "SELECT 100 * IF(a, 1, 2) FROM t WHERE b = IF(c, 1, 2) AND NOT IF(d, 1, 2)", Reversible},
+		{"the function if in a case", "SELECT CASE WHEN IF(a, 1, 2) THEN 1 END FROM t", Reversible},
+		{"the function if after HAVING", "SELECT a FROM t GROUP BY a HAVING IF(a, 1, 2)", Reversible},
+		{"the function if in an update", "UPDATE t SET a = IF(b, 1, 2) WHERE id = 1", Recoverable},
+		{"columns called open and close", "SELECT open, close, t.open FROM prices WHERE open = true ORDER BY open", Reversible},
+		{"columns called open and close in a case", "SELECT CASE WHEN a THEN open ELSE close END AS open FROM t", Reversible},
+		{"a column called close in an update", "UPDATE prices SET close = 2 WHERE id = 1", Recoverable},
+		{"a new column called open", "ALTER TABLE t ADD COLUMN open boolean", Recoverable},
+		{"columns with other names", "SELECT load, print, dump, backup, begin, checkpoint, kill, return FROM t", Reversible},
+		{"a table called load", "SELECT * FROM load JOIN backup ON load.id = backup.id", Reversible},
+		{"tables with other names", "SELECT a FROM open o LEFT JOIN close ON o.id = close.id AND kill = 1", Reversible},
+		{"a type cast to a name", "SELECT a::open FROM t", Reversible},
+		{"a window called open", "SELECT sum(a) OVER open FROM t WINDOW open AS (ORDER BY a)", Reversible},
+		{"an index called dump", "CREATE UNIQUE INDEX dump ON backup (open)", Recoverable},
+		{"a schema called backup", "CREATE SCHEMA backup", Recoverable},
+		{"a role called backup", "CREATE ROLE backup", Recoverable},
+		{"a new name", "ALTER TABLE t RENAME open TO close", Recoverable},
+		{"a cursor called load", "DELETE FROM t WHERE CURRENT OF load", Recoverable},
+		{"an update of a table called backup", "UPDATE backup SET a = 1 WHERE b = 2", Recoverable},
+		{"an insert into a table called backup", "INSERT INTO backup (a) SELECT 1", Recoverable},
+		{"a delete from a table called backup", "DELETE FROM backup WHERE a = 1", Recoverable},
+		{"a new table called backup", "CREATE TABLE IF NOT EXISTS backup (a int)", Recoverable},
 		{"a column called lineno", "SELECT a FROM t ORDER BY lineno", Reversible},
 		{"an index hint", "SELECT a FROM t USE INDEX (i) WHERE a = 1", Reversible},
 		{"a write after a row limit", "SELECT a FROM t FETCH FIRST ROW ONLY; DROP TABLE t", Irreversible},
 		{"PostgreSQL function", "CREATE FUNCTION f() RETURNS trigger AS $$ BEGIN DELETE FROM t; RETURN NEW; END $$ LANGUAGE plpgsql", Recoverable},
 		{"PostgreSQL function with a tag", "CREATE OR REPLACE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $body$ BEGIN DROP TABLE x; END $body$", Recoverable},
+		{"PostgreSQL function with options", `CREATE FUNCTION s."f g"(a int DEFAULT CAST('1' AS int), OUT b text[]) RETURNS SETOF numeric(10, 2)[] ` +
+			"LANGUAGE 'plpgsql' COST 5 ROWS 10 NOT LEAKPROOF RETURNS NULL ON NULL INPUT PARALLEL SAFE EXTERNAL SECURITY DEFINER " +
+			"SET search_path = a, 'b' SET x.y FROM CURRENT AS $$ BEGIN DELETE FROM t; END $$", Recoverable},
+		{"PostgreSQL function that returns a table", "CREATE FUNCTION f() RETURNS TABLE (a int, b numeric(1, 2)) AS $$ BEGIN DELETE FROM t; END $$", Recoverable},
+		{"PostgreSQL function that returns a time", "CREATE FUNCTION f() RETURNS timestamp(3) with time zone AS $$ BEGIN DELETE FROM t; END $$", Recoverable},
+		{"PostgreSQL function that returns the type of a column", "CREATE FUNCTION f() RETURNS t.a%TYPE AS $$ BEGIN DELETE FROM t; END $$", Recoverable},
+		{"PostgreSQL procedure", "CREATE OR REPLACE PROCEDURE p(a int) LANGUAGE plpgsql AS $$ BEGIN DELETE FROM t; COMMIT; END $$", Recoverable},
 		{"PostgreSQL block", "DO $$ BEGIN DROP TABLE x; END $$", Unknown},
 		{"PostgreSQL block with a language", "DO LANGUAGE plpgsql $$ BEGIN DROP TABLE x; END $$", Unknown},
 		{"PostgreSQL dollar quotes in a read", "SELECT $$drop me$$", Reversible},
@@ -146,14 +247,19 @@ func TestSQLReversibilityOfTextForOneServer(t *testing.T) {
 // the class leaves such a statement out. So parentheses come in pairs here, and
 // a sign that is not in the server's grammar is not compared.
 func TestSQLReversibilityCoversEachDialect(t *testing.T) {
+	eachParserSet(t, testSQLReversibilityCoversEachDialect)
+}
+
+func testSQLReversibilityCoversEachDialect(t *testing.T) {
 	pieces := []string{
 		"SELECT 1", "SELECT 'a'", ";", "DROP TABLE t", "DELETE FROM t", "WHERE id = 1", " AS ", "1",
 		"/*", "*/", "/*!", "/*!50000 ", "/*!99999 ", "/*M!", "--", "-- ", "#", "\n", "\r", " ",
 		"'", `\'`, `"`, `\"`, "`", "[", "]", "$$", "$a$", "(SELECT 1)", " (1)", "E'",
+		"CREATE VIEW v AS ", "CREATE PROCEDURE p() ", "CREATE FUNCTION f() RETURNS int AS ", "\nGO\n",
 	}
 	checked, wrong := map[sqlguard.Kind]int{}, 0
 	check := func(sql string) {
-		for _, dialect := range sqlguard.Dialects() {
+		for _, dialect := range sqlDialects() {
 			cl, err := sqlguard.Classify(dialect, sql)
 			if err != nil {
 				continue
@@ -218,6 +324,12 @@ func hasForeignSign(t *testing.T, dialect, sql string) bool {
 		return has(sql, lexer.PostgresOptions, "`", `\`)
 	case "sqlite":
 		return has(sql, lexer.SQLiteOptions, `\`)
+	case "mssql":
+		// A batch with a statement that starts with no word, as in 1DROP TABLE t, does not run.
+		return has(sql, lexer.MSSQLOptions, "`", `\`, "$") ||
+			slices.ContainsFunc(lexer.SplitStatements(lexer.LexOpen(sql, lexer.MSSQLOptions), true), func(stmt []lexer.Token) bool {
+				return !stmt[0].IsIdent() && stmt[0].Kind != lexer.TokLParen
+			})
 	case "mysql":
 		servers, err := lexer.MySQLServers(sql)
 		if err != nil {

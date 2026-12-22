@@ -72,13 +72,17 @@ func TestMultiStatement(t *testing.T) {
 
 func TestGoBatchSeparator(t *testing.T) {
 	// T-SQL: GO is a batch separator, not a statement
-	sqlStr := "SELECT 1\nGO\nDROP TABLE users\nGO"
-	cl, err := sqlguard.Classify("mssql", sqlStr)
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	if cl.StmtCount != 2 {
-		t.Fatalf("expected 2 statements (split by GO), got %d", cl.StmtCount)
+	for _, sqlStr := range []string{
+		"SELECT 1\nGO\nDROP TABLE users\nGO",
+		"SELECT 1\nGO 5\nDROP TABLE users\nGO 2",
+	} {
+		cl, err := sqlguard.Classify("mssql", sqlStr)
+		if err != nil {
+			t.Fatalf("%q: parse: %v", sqlStr, err)
+		}
+		if cl.StmtCount != 2 {
+			t.Errorf("%q: expected 2 statements (split by GO), got %d", sqlStr, cl.StmtCount)
+		}
 	}
 }
 
