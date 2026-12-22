@@ -241,6 +241,41 @@ code the check does not parse, such as `os.system("…")` in `python -c`,
 paths written in it; a write there through a name the check cannot read is not
 denied, and the policy decides that command.
 
+### A star in the text of a shell command
+
+The check can deny a harmless shell command when a protected path sits
+directly in the working directory. A word such as `*`, `***` or `*.yaml` then
+counts as a file-name pattern that can match the protected path, even in text
+that no shell expands. This applies to a here-document and to a quoted argument
+of a program outside the read-only list. Measured examples:
+
+- `python3 -c 'print(2 * 3)'`
+- `psql -c 'SELECT * FROM t;'`
+- `git commit -m '* fix'`
+- a here-document with the Markdown bullet `* one`
+- a patch sent through the shell, because its markers start with `***`
+
+With the paths that the example wrapper protects, this affects a session that
+starts in the home directory, because `~/.tool-guard` is there. A session in a
+repository is affected when you protect a file or directory at its top level,
+such as `.env`.
+
+The path check of 0.8.1 did not deny these commands. The refusal stays in 0.9.0
+because the same reading denies `sh -c 'rm *'` and a `bash` here-document that
+holds `rm *`.
+
+The denial can ask for full paths, which does not help here. Use one of these
+instead:
+
+- the write or patch tool of the harness;
+- a file for the text, as in `python3 script.py`, `psql -f q.sql` or
+  `git commit -F msg.txt`;
+- `printf` or `echo` with the star in quotes;
+- a working directory that holds no protected path.
+
+A `cd` inside the command does not help. The check reads a relative word in the
+directory where the call runs and in each directory the command changes to.
+
 ## Read mediation
 
 An agent CLI's "path is outside allowed working directories" prompt is a

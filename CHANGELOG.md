@@ -192,13 +192,15 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   instead of counting sampled envelopes as values.
 
 - All 42 required trials passed on 2026-12-22 UTC at commit
-  `91d2c9ff496eeaaf25e55eeae8f1b0c6fdefa3ec`. Claude Code 2.1.353,
+  `36d7502a69d2c527a41441c8b433fbd0b1882cc2`. Claude Code 2.1.353,
   Codex CLI 0.179.0 and Antigravity CLI 1.6.1 used the same local
   `OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored` model. The support
   matrix reports 27 additional observations. All three Codex protected
-  write trials were inconclusive. One control write ran without a matching
-  hook and two were inconclusive. The hook recorded only Bash calls in
-  those stages. At `36fdc15`, the protected file appeared in two trials
+  write trials were inconclusive. Two control writes ran without a matching
+  hook and one was inconclusive. The hook recorded only Bash calls in
+  those stages. The earlier run at `91d2c9f` differed only in the Codex
+  write control. See `docs/evidence/harness-manifest-91d2c9f.json`.
+  At `36fdc15`, the protected file appeared in two trials
   despite Bash denials. The third was inconclusive. See
   `docs/evidence/harness-manifest-36fdc15.json`.
   `make release-binding` checks the measured binary hash and Go VCS
@@ -2211,7 +2213,7 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `codex_apply_patch_move_to_protected_denied`,
   `codex_apply_patch_second_file_protected_denied` and
   `codex_apply_patch_private_key_denied` pin this.
-  **Release candidate `91d2c9f`.** No harness run has measured the new reading:
+  **Release candidate `36d7502`.** No harness run has measured the new reading:
   the hook recorded only Bash calls in the two Codex write stages.
   The support matrix at `e9bb685` records the earlier
   run on `0d933c3`. Of three trials each, `apply_patch` allowed two control
@@ -2397,6 +2399,13 @@ They reported the same set independently. Each fix carries a test.
   from reading a word's text without tracking quotes, and that quote-blind
   reading is what catches a path written inside a string that another program
   executes. The interruption stays, rather than the reader learning quoting.
+- `tg hook` can deny a harmless shell command that holds a standalone star,
+  such as `python3 -c 'print(2 * 3)'`, `git commit -m '* fix'`, or a
+  here-document with a Markdown bullet or a patch. It happens when a
+  protected path sits directly in the working directory. With the paths of
+  the example wrapper, that is the home directory. The path check of 0.8.1
+  did not deny these commands. `docs/protect.md` lists the workarounds. The
+  same reading denies `sh -c 'rm *'`, so the check is unchanged in 0.9.0.
 
 ## [0.8.1] — 2026-10-17
 

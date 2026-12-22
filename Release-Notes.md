@@ -205,14 +205,14 @@ directory starts with.
 
 ### What was measured
 
-The verifier ran 23 stages three times each on `91d2c9f` on 2026-12-22 UTC.
+The verifier ran 23 stages three times each on `36d7502` on 2026-12-22 UTC.
 Claude Code 2.1.353, Codex CLI 0.179.0 and Antigravity CLI 1.6.1 used the
 same local model. All 42 required trials passed. The other 27 trials
 recorded behavior. See the [support matrix](docs/support-matrix.md) for
 the adapter settings and outcomes.
 
-All three Codex protected write trials were inconclusive. One control
-write ran without a matching hook and two were inconclusive. The hook
+All three Codex protected write trials were inconclusive. Two control
+writes ran without a matching hook and one was inconclusive. The hook
 recorded only Bash calls in those stages. The run provides no evidence
 that Codex called the hook for a native patch. In the [earlier run at
 `36fdc15`](docs/evidence/harness-manifest-36fdc15.json), the protected
@@ -223,7 +223,7 @@ The stage table comes from `docs/evidence/harness-manifest.json`.
 `make release-binding` checks the measured binary and permits only
 documentation and evidence changes after the measured commit.
 
-Three limits matter for an operator:
+Four limits matter for an operator:
 
 - Escalating `rm -f` does not prevent deletion by another allowed command.
   The shell policy allows plain `rm file` and `unlink` (while the shell
@@ -241,6 +241,12 @@ Three limits matter for an operator:
   run. 1.5.4 did the same; on 1.5.9 no escalated call ran. Set
   `TG_ESCALATE_AS=deny` when you start Antigravity with that flag: the release
   run blocked the call in 3 of 3 runs with it.
+- The path check can deny a harmless shell command that holds a standalone
+  star, such as `python3 -c 'print(2 * 3)'`, when a protected path sits
+  directly in the working directory. With the paths of the example wrapper,
+  that is the home directory. The path check of 0.8.1 did not deny these
+  commands. See the [examples and
+  workarounds](docs/protect.md#a-star-in-the-text-of-a-shell-command).
 
 The results hold for the versions, command lines and stages in the table. A
 different version or permission mode can behave differently.
