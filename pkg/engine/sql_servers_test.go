@@ -191,6 +191,71 @@ func TestSQLReversibilityOfBatches(t *testing.T) {
 	})
 }
 
+// A command-line client sends what stands before a command such as \g. One
+// server can read all of a text as a harmless SELECT with a quoted value, while
+// the client of another one sends a statement from inside it.
+func TestSQLReversibilityOfSentStatements(t *testing.T) {
+	eachParserSet(t, func(t *testing.T) {
+		for _, tc := range []struct {
+			before, send, after string
+		}{
+			{`SELECT 'a\'; `, " \\g\n", "SELECT 'a"},
+			{`SELECT 'a\'; `, " \\gx\n", "SELECT 'a"},
+			{"SELECT 'a\\' \\g\n", " \\g\n", "SELECT 'a"},
+			{`SELECT * FROM f WHERE p = 'C:\'; `, " \\g\n", "SELECT 'a"},
+			{"SELECT 1 # c; ", ` \g x `, "'a"},
+			{"SELECT 1 # c; ", " \\g\n", "SELECT 'a"},
+			{"SELECT 1--1; ", ` \G `, "SELECT 'a"},
+			{"SELECT 1 /* /* */; ", " \\G\n", "SELECT '*/"},
+			{"SELECT 1 AS $$; ", " \\G\n", "SELECT 'a $$"},
+			{"SELECT 'a\\'; ", "\n/\n", "SELECT '*/"},
+			{"SELECT 1 AS [a]]\nGO\n", "\nGO\n", "'a"},
+			{`SELECT 'a\'; `, `\G `, "'a"},
+			{`SELECT 'a\'; `, ` \echo `, "'a"},
+			{`SELECT 'a\'; `, " \\x\n\\zzz ", "'a"},
+			{`SELECT 'a\'; `, ` \! `, `x \\ 'a`},
+			{`SELECT 'a\'; `, ` \echo '\\ ' `, `\\ ; SELECT 'a`},
+			{`SELECT 'a\'; `, " \\'a", ""},
+			{"SELECT 'a\\' \\x\n\\g\n", " \\g\n", "SELECT 'a"},
+			{"SELECT 'a\\' \\r\n", " \\g\n", "SELECT 'a"},
+			{"SELECT 1 AS $$; ", ` \! `, "'a"},
+			{"SELECT 1 AS $$ \\c ", ` \g`, "SELECT 'a $$"},
+		} {
+			for statement, want := range map[string]ReversibilityClass{
+				"DROP TABLE t":               Irreversible,
+				"TRUNCATE t":                 Irreversible,
+				"DELETE FROM t":              Irreversible,
+				"DELETE FROM t WHERE id = 1": Recoverable,
+				"INSERT INTO t VALUES (1)":   Recoverable,
+				"CALL p()":                   Unknown,
+				"SELECT 1":                   Reversible,
+				"WITH d AS (DELETE FROM t WHERE id = 1 RETURNING *) SELECT * FROM d": Irreversible,
+			} {
+				sql := tc.before + statement + tc.send + tc.after
+				if got := sqlReversibility(sql); got != want {
+					t.Errorf("sqlReversibility(%q) = %q, want %q", sql, got, want)
+				}
+			}
+		}
+		for sql, want := range map[string]ReversibilityClass{
+			"SELECT 1 \\g\nCALL p()":                               Unknown,
+			`SELECT * FROM t\G`:                                    Reversible,
+			"SELECT 1 \\gset\nSELECT 2 \\gx":                       Reversible,
+			`SELECT * FROM t WHERE a = 'don\'t; drop it'`:          Reversible,
+			`SELECT * FROM t WHERE a = '\g DROP TABLE t'`:          Reversible,
+			`UPDATE t SET a = 'don\'t\nstop' WHERE id = 1`:         Recoverable,
+			`UPDATE t SET a = 'the dogs\' bowl\r\n' WHERE id = 1`:  Recoverable,
+			`UPDATE t SET a = "say \"hi\" now\n" WHERE id = 1`:     Recoverable,
+			`UPDATE t SET a = \N WHERE id = 1`:                     Recoverable,
+			"SELECT a FROM t WHERE b = 'x' -- \\g DELETE FROM t\n": Reversible,
+		} {
+			if got := sqlReversibility(sql); got != want {
+				t.Errorf("sqlReversibility(%q) = %q, want %q", sql, got, want)
+			}
+		}
+	})
+}
+
 func TestSQLReversibilityOfNestedWrites(t *testing.T) {
 	eachParserSet(t, func(t *testing.T) {
 		for sql, want := range map[string]ReversibilityClass{

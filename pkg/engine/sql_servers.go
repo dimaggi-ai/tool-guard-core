@@ -19,6 +19,11 @@ func sqlServerReversibility(sql string) ReversibilityClass {
 	for _, opts := range []lexer.Options{lexer.PostgresOptions, lexer.MSSQLOptions, lexer.SQLiteOptions} {
 		class = worst(class, sqlReadingReversibility(sql, opts))
 	}
+	if strings.Contains(sql, `\\`) {
+		opts := lexer.PostgresOptions
+		opts.WholeLineCommands = true
+		class = worst(class, sqlReadingReversibility(sql, opts))
+	}
 
 	// A version comment is SQL for one MySQL server and a comment for another.
 	servers, err := lexer.MySQLServers(sql)
@@ -45,11 +50,21 @@ func sqlServerReversibility(sql string) ReversibilityClass {
 }
 
 // sqlReadingReversibility returns the worst class of the statements that a
-// server with these lexical rules finds in sql and can run.
+// server with these lexical rules finds in sql and can run, whether an
+// application or the command-line client of the server sends it.
 func sqlReadingReversibility(sql string, opts lexer.Options) ReversibilityClass {
 	opts.RoutineBodies = !opts.DollarQuotes
+	opts.ClientCommands = opts.DollarQuotes || opts.HashLineComments
+	stmts := lexer.SplitStatements(lexer.LexOpen(sql, opts), opts.SplitGO)
+	if opts.SQLiteVariables {
+		var parts [][]lexer.Token
+		for _, stmt := range stmts {
+			parts = append(parts, lexer.SplitSQLiteLines(stmt)...)
+		}
+		stmts = parts
+	}
 	class := Reversible
-	for _, stmt := range lexer.SplitStatements(lexer.LexOpen(sql, opts), opts.SplitGO) {
+	for _, stmt := range stmts {
 		if !sqlNeverRuns(stmt, opts) {
 			class = worst(class, sqlTokensReversibility(stmt, opts))
 		}
@@ -134,6 +149,11 @@ func sqlNeverRuns(stmt []lexer.Token, opts lexer.Options) bool {
 				brackets--
 			}
 		}
+	}
+	// No statement ends with =. In psql, UPDATE t SET a = \N WHERE id = 1 ends
+	// there, because an unknown command takes the rest of its line.
+	if last := stmt[len(stmt)-1]; last.Kind == lexer.TokOther && last.Val == "=" {
+		return true
 	}
 	// In PostgreSQL a semicolon can stand in parentheses: CREATE RULE ... DO
 	// (INSERT ...; DELETE ...).

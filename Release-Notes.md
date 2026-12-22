@@ -301,6 +301,10 @@ the maintainers with AI models, not an independent audit.
   Among the cases are MySQL version comments (`/*!50000 DROP TABLE t */`),
   T-SQL statements without a semicolon (`SELECT 1 DROP TABLE users`) and a
   PostgreSQL line comment that ends at a carriage return.
+- The irreversibility floor judges each statement that a command-line client
+  sends on its own. A T-SQL script in a `sql` parameter that starts with `SET
+  NOCOUNT ON` or `USE db` and a `GO` line now needs approval, because the
+  classifier does not know what these statements change.
 - The image fetch of `llm_classify` no longer connects to 6to4, NAT64, Teredo
   and reserved addresses.
 - A numeric limit on a parameter now fires when the value is `NaN`, infinite

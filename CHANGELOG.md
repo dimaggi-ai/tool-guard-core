@@ -915,6 +915,15 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   in MySQL and MySQL drops the table. A MySQL `#` comment can now count as
   destructive because of a word such as `DROP` in it: the other servers do not
   read it as a comment.
+- The reversibility classifier also ends a statement where a command-line
+  client ends it: at a backslash command that sends, such as `\g` in `psql` and
+  `mysql`, at a line with only `/` or `go` in `sqlite3` before 3.55, and at a
+  `GO` line in T-SQL. Any other `psql` command hides the rest of its line from
+  the server. `SELECT 'a\'; DROP TABLE t \zzz 'a` is therefore
+  `irreversible`: `psql` drops the table. The SQL that `\gexec`, `\copy` or
+  `\i` would run is not read. A setting before a `GO` line is now judged alone,
+  so `SET NOCOUNT ON`, a `GO` line and `SELECT 1` are `unknown`, and the
+  shipped floor escalates them. 0.8.1 reported `recoverable`.
 - The reversibility classifier reports `SELECT ... INTO`, which creates a table
   or a file, as `recoverable`. 0.8.1 reported `reversible`. In T-SQL, an
   `INSERT` can take its rows from a `DELETE`, `UPDATE` or `MERGE` in

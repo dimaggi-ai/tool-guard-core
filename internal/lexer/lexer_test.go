@@ -169,6 +169,82 @@ func TestSplitBatches(t *testing.T) {
 	}
 }
 
+func TestClientCommands(t *testing.T) {
+	client := func(opts Options, wholeLine bool) Options {
+		opts.ClientCommands, opts.WholeLineCommands = true, wholeLine
+		return opts
+	}
+	psql, psqlLine := client(PostgresOptions, false), client(PostgresOptions, true)
+	mysql, ansi := client(MySQLOptions, false), client(MySQLANSIOptions, false)
+	for _, tc := range []struct {
+		opts Options
+		sql  string
+		want []string
+	}{
+		{psql, "", nil},
+		{psql, `SELECT 1 \g`, []string{"SELECT 1"}},
+		{psql, "SELECT 1 \\g\nSELECT 2 \\gx\nSELECT 3", []string{"SELECT 1", "SELECT 2", "SELECT 3"}},
+		{psql, "SELECT 1 \\gset x y\n\\g\nSELECT 2", []string{"SELECT 1", "SELECT 2"}},
+		{psql, "DROP TABLE t \\r\nSELECT 1", []string{"DROP TABLE t", "SELECT 1"}},
+		{psql, `SELECT 1 \g DROP TABLE t`, []string{"SELECT 1"}},
+		{psql, `SELECT 1 \g x \\ SELECT 2 \watch 5`, []string{"SELECT 1", "SELECT 2"}},
+		{psqlLine, `SELECT 1 \g x \\ SELECT 2 \watch 5`, []string{"SELECT 1"}},
+		{psql, `SELECT 1 \g '\\' "\\" \\ SELECT 2`, []string{"SELECT 1", "SELECT 2"}},
+		{psql, `SELECT 1 \g 'it\'s \\' \\ SELECT 2`, []string{"SELECT 1", "SELECT 2"}},
+		{psql, "SELECT 1 \\g 'a \\\\ x\nSELECT 2 \\g \"a\\\nSELECT 3", []string{"SELECT 1", "SELECT 2", "SELECT 3"}},
+		{psql, "DROP \\x\nTABLE \\zzz 'a\nt", []string{"DROP TABLE t"}},
+		{psql, `DROP TABLE t \G 'a`, []string{"DROP TABLE t"}},
+		{psql, `DROP TABLE t \ g 'a`, []string{"DROP TABLE t"}},
+		{psql, `DROP TABLE t \'a`, []string{"DROP TABLE t"}},
+		{psql, `DROP TABLE t \`, []string{"DROP TABLE t"}},
+		{psql, `SELECT 1 \; SELECT 2 \: 3`, []string{"SELECT 1", `SELECT 2 \ : 3`}},
+		{psql, `SELECT '\g', "\g", $$\g$$ /* \g */ -- \g`, []string{`SELECT \g , \g , \g`}},
+		{mysql, `SELECT 1 \g SELECT 2\GSELECT 3`, []string{"SELECT 1", "SELECT 2", "SELECT 3"}},
+		{mysql, `SELECT 1 \p SELECT \N \c DROP TABLE t`, []string{`SELECT 1 SELECT \ N`, "DROP TABLE t"}},
+		{mysql, "DROP TABLE t \\! it's; SELECT 1 \\P it's\n, 2", []string{"DROP TABLE t", "SELECT 1 , 2"}},
+		{mysql, `SELECT '\g', "\g" # \g`, []string{`SELECT g , g`}},
+		{mysql, `SELECT 1 \`, []string{`SELECT 1 \`}},
+		{ansi, `SELECT 1 \G SELECT 2`, []string{"SELECT 1", "SELECT 2"}},
+		{PostgresOptions, `SELECT 1 \g SELECT 2`, []string{`SELECT 1 \ g SELECT 2`}},
+	} {
+		tokens, err := Lex(tc.sql, tc.opts)
+		if err != nil {
+			t.Fatalf("Lex(%q): %v", tc.sql, err)
+		}
+		if got := statementTexts(SplitStatements(tokens, false)); !slices.Equal(got, tc.want) {
+			t.Errorf("statements of %q = %q, want %q", tc.sql, got, tc.want)
+		}
+	}
+}
+
+func TestSplitSQLiteLines(t *testing.T) {
+	for sql, want := range map[string][]string{
+		"": nil,
+		"SELECT 1\n/\nSELECT 2 / 3\nGO -- c\n / /* c */\nSELECT 4": {"SELECT 1", "SELECT 2 / 3", "SELECT 4"},
+		"SELECT 1\ngo 5\nSELECT 2\n/ 2\n":                          {"SELECT 1 go 5 SELECT 2 / 2"},
+	} {
+		tokens, err := Lex(sql, SQLiteOptions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := statementTexts(SplitSQLiteLines(tokens)); !slices.Equal(got, want) {
+			t.Errorf("SplitSQLiteLines(%q) = %q, want %q", sql, got, want)
+		}
+	}
+}
+
+func statementTexts(stmts [][]Token) []string {
+	var out []string
+	for _, stmt := range stmts {
+		var words []string
+		for _, tok := range stmt {
+			words = append(words, tok.Val)
+		}
+		out = append(out, strings.Join(words, " "))
+	}
+	return out
+}
+
 func TestLex_PathologicalLargeInputsLinear(t *testing.T) {
 	r := strings.Repeat
 	cases := []string{
