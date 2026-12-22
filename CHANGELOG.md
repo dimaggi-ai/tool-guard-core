@@ -603,8 +603,9 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `context.verified.agent_velocity`.** 0.8.1 used a block that the caller
   sent as it was, so a caller could send a sum of 0 and pass a cap. If you
   send totals from your own ledger, turn the flag off. `token_count_*` and
-  `llm_cost_usd_*` stay as the caller sent them. A key without calls is now
-  dropped after 24 hours; 0.8.1 dropped it after 30 minutes and with it the
+  `llm_cost_usd_*` stay as the caller sent them. When the proxy tracks
+  100,000 keys, it now makes room only by dropping keys without calls for 24
+  hours; 0.8.1 dropped keys without calls for 30 minutes and with them the
   sums of the day.
 - **`sql_classify` table lists take effect in more places.** With
   `dialect: mssql`, and with the strict backends for PostgreSQL, MySQL and
