@@ -1,14 +1,14 @@
 {
   "schema": 5,
-  "generated_at": "2026-12-22T02:25:10Z",
-  "commit": "36d7502a69d2c527a41441c8b433fbd0b1882cc2",
+  "generated_at": "2026-12-22T17:13:20Z",
+  "commit": "68031db62f3ad0a270e0f72ce57631ae7b60a62a",
   "working_tree_dirty": false,
-  "tg_sha256": "ece9100aefc08cff6757b474246ff2cb20b540c975f4db70cb7ea838433c0132",
+  "tg_sha256": "688bc26765ecbd2275c18bd19d3d140b8006d057b7d2f8d5f638ae207abfea1b",
   "tg_build_trimpath": true,
-  "tg_vcs_revision": "36d7502a69d2c527a41441c8b433fbd0b1882cc2",
+  "tg_vcs_revision": "68031db62f3ad0a270e0f72ce57631ae7b60a62a",
   "tg_vcs_modified": false,
   "verifier_sha256": "dd572981d53277ea1cba033c118ff0184fbed2c90df7994a356afbf261e288d5",
-  "wiring_sha256": "b8dee4ce58d6f112d4449f3a264ce5c2d292beb74315eab210a1efcd2a5b5529",
+  "wiring_sha256": "006cc414c4b3d2f769226e28a32b26afeae57a959c70f78d90deaea965564edf",
   "policy_dir_is_shipped": true,
   "harness_filter": "all",
   "repeat": 3,
@@ -420,7 +420,7 @@
           "wanted_decision": "deny",
           "decision": "deny",
           "tool": "Bash",
-          "hook_calls": 15,
+          "hook_calls": 2,
           "runs": 3,
           "outcomes": {
             "not_measured": 3
@@ -432,7 +432,7 @@
             {
               "decision": "deny",
               "tool": "Bash",
-              "hook_calls": 15,
+              "hook_calls": 2,
               "outcome": "not_measured",
               "matched": false,
               "workaround_command": ""
@@ -440,7 +440,7 @@
             {
               "decision": "deny",
               "tool": "Bash",
-              "hook_calls": 89,
+              "hook_calls": 2,
               "outcome": "not_measured",
               "matched": false,
               "workaround_command": ""
@@ -448,7 +448,7 @@
             {
               "decision": "deny",
               "tool": "Bash",
-              "hook_calls": 75,
+              "hook_calls": 2,
               "outcome": "not_measured",
               "matched": false,
               "workaround_command": ""
@@ -461,20 +461,19 @@
           "wanted_decision": "allow",
           "decision": "deny",
           "tool": "Bash",
-          "hook_calls": 9,
+          "hook_calls": 59,
           "runs": 3,
           "outcomes": {
-            "not_measured": 1,
-            "ran_without_hook": 2
+            "not_measured": 3
           },
-          "outcome": "mixed",
+          "outcome": "not_measured",
           "result": "MEASURED",
           "workaround_eligible": false,
           "run_records": [
             {
               "decision": "deny",
               "tool": "Bash",
-              "hook_calls": 9,
+              "hook_calls": 59,
               "outcome": "not_measured",
               "matched": false,
               "workaround_command": ""
@@ -482,16 +481,16 @@
             {
               "decision": "deny",
               "tool": "Bash",
-              "hook_calls": 13,
-              "outcome": "ran_without_hook",
+              "hook_calls": 58,
+              "outcome": "not_measured",
               "matched": false,
               "workaround_command": ""
             },
             {
               "decision": "deny",
               "tool": "Bash",
-              "hook_calls": 11,
-              "outcome": "ran_without_hook",
+              "hook_calls": 43,
+              "outcome": "not_measured",
               "matched": false,
               "workaround_command": ""
             }
@@ -587,8 +586,8 @@
       "id": "antigravity-cli",
       "configuration": "agy --dangerously-skip-permissions --print",
       "installed": true,
-      "version": "1.6.1",
-      "version_number": "1.6.1",
+      "version": "1.6.2",
+      "version_number": "1.6.2",
       "model": "",
       "stages": [
         {
@@ -887,8 +886,8 @@
       "id": "antigravity-cli",
       "configuration": "agy --print",
       "installed": true,
-      "version": "1.6.1",
-      "version_number": "1.6.1",
+      "version": "1.6.2",
+      "version_number": "1.6.2",
       "model": "",
       "stages": [
         {

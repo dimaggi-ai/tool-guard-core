@@ -331,6 +331,30 @@ passes have real precedent instead of a starting from scratch.
   measure the updated policies and run `make release-binding`.
   → pillars 5 and 6.
 
+- **2026-12 · 0.9.0 pre-merge panel and the reviews of its corrections.**
+  The panel read the changes since the November review in three parts. It
+  found that the outbound address check accepted two special-purpose ranges
+  (`192.88.99.0/24` and `2001:10::/28`), that a reload replaced the judge key
+  and the policy set in two steps, that a velocity window lost events above
+  its limit, and that documents called hand-started workflows scheduled.
+  A check of one SQL finding showed a larger fault: the lite SQL reader could
+  report a text as a read-only `SELECT` when a second T-SQL statement without
+  a semicolon, or a MySQL version comment, held a write.
+  The corrections brought regressions of their own. Two minus signs before a
+  skipped version comment became a line comment. Tables after
+  `FOR SYSTEM_TIME`, `IS DISTINCT FROM`, `FOR VALUES` or an alias that is also
+  a keyword were missing from the table list. Ordinary statements of one
+  server became `unknown`, because the T-SQL reader took a name in them for a
+  new statement. A second review of the corrections found that a dollar sign
+  after `AS` could hide a statement from the reversibility check. Two
+  reviewers had the same brief in both rounds. One approved both commits; the
+  other found the faults.
+  The tests had compared each result with other parsers, not with the version
+  before the change. A change to a parser now needs a comparison of the old
+  and the new result on the same texts, and corrections of review findings
+  need a review of their own.
+  → pillars 2 and 4.
+
 ## Where this fits in the release checklist
 
 `RELEASING.md`'s "Before tagging at all" section should include running

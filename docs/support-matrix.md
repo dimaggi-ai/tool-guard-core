@@ -12,7 +12,7 @@ that has the word CLI, IDE or Copilot or a three-part version
 harness in another form is not caught.
 
 The verifier tested commit
-`36d7502a69d2c527a41441c8b433fbd0b1882cc2`, measured on 2026-12-22 UTC.
+`68031db62f3ad0a270e0f72ce57631ae7b60a62a`, measured on 2026-12-22 UTC.
 `make release-binding` checks that the binary, the verifier and the source
 match that commit. Only documentation and evidence files may differ from it.
 
@@ -20,10 +20,12 @@ In the [earlier run at `36fdc15`](evidence/harness-manifest-36fdc15.json),
 the protected file appeared in two of three Codex `write_tool_deny`
 trials despite Bash denials. The third trial was inconclusive.
 
-The [run at `91d2c9f`](evidence/harness-manifest-91d2c9f.json), earlier on
-2026-12-22 UTC, had the same outcomes in 22 of 23 stages. In the Codex
-`write_tool_allow_control` stage, one trial ran without a matching hook and
-two were inconclusive.
+The runs at [`36d7502`](evidence/harness-manifest-36d7502.json) and
+[`91d2c9f`](evidence/harness-manifest-91d2c9f.json), earlier on 2026-12-22
+UTC, had the same outcomes in 22 of 23 stages. They used Antigravity CLI
+1.6.1. In the Codex `write_tool_allow_control` stage, two trials ran without
+a matching hook at `36d7502` and one at `91d2c9f`. The others were
+inconclusive.
 
 The status `verified` needs two things. The hook payload shape was captured
 from a real install of that harness on this host, and `TestHookConformance`
@@ -41,7 +43,7 @@ carries. It cannot prove that a payload came from a harness.
 |---|---|---|---|---|---|---|
 | Claude Code | 2.1.316, 2.1.321, 2.1.325, 2.1.337, 2.1.353 | verified | 2026-12-19 | PreToolUse payloads. 2.1.316: `Bash`, `Read`, `Write`. 2.1.321: `Bash`, `Write`. 2.1.325: `Bash`, `Read`, `Write`. 2.1.337: `Bash`, `Write`. 2.1.353: `Bash`, `Write`. The payload of 2.1.353 adds `model` and `context_window` | The wrapper, config template and policies of the example, with the config file in a temporary directory. Stages ran on 2.1.353 only; see the stage table below | see the stage table below |
 | OpenAI Codex CLI | 0.166.0, 0.169.0, 0.177.3, 0.179.0 | verified | 2026-12-19 | `PreToolUse` payloads. 0.166.0: `Bash`. 0.169.0: `Bash`, `apply_patch`. 0.177.3: `Bash`, `apply_patch`. 0.179.0: `Bash`, `apply_patch`. The `apply_patch` payload of 0.177.3 adds `tool_target_is_remote`. The parameter is `command`. In the capture runs of 2026-11-09 file writes went through `Bash` (`printf … > file`). In the harness runs of 2026-11-10 and 2026-11-15 Codex CLI also called `apply_patch`; see the stage table. The `apply_patch` payloads in the corpus as real-install captures are from 0.169.0, 0.177.3 and 0.179.0 | The wrapper, config template and policies of the example, with the config file in a temporary directory. The run started Codex with `--dangerously-bypass-hook-trust`. It did not accept the hook at the interactive prompt. See the stage table below | see the stage table below |
-| Antigravity CLI (`agy`) | 1.5.3, 1.5.4, 1.5.9, 1.5.25, 1.5.30, 1.6.1, 1.6.2 | verified | 2026-12-22 | `PreToolUse` payloads. 1.5.3: `read_file`, `run_command`, `write_file`. 1.5.4: `read_file`, `run_command`, `write_file`. 1.5.9: `read_file`, `run_command`, `write_file`. 1.5.25: `run_command`, `write_file`. 1.5.30: `run_command`, `write_file`. 1.6.1: `run_command`, `write_file`. 1.6.2: `run_command`, `write_file`. The parameters are `CommandLine`, `WaitMsBeforeAsync`, `toolSummary` for `run_command`, `Path`, `Content`, `Overwrite` for `write_file` and `Path` for `read_file`, in a `toolCall` envelope with PascalCase names, not `tool_name`/`tool_input` | The wrapper, config template and policies of the example, with the config file in the workspace (`.agents/hooks.json`). Stages ran on 1.6.1 only; see the stage table below | see the stage table below |
+| Antigravity CLI (`agy`) | 1.5.3, 1.5.4, 1.5.9, 1.5.25, 1.5.30, 1.6.1, 1.6.2 | verified | 2026-12-22 | `PreToolUse` payloads. 1.5.3: `read_file`, `run_command`, `write_file`. 1.5.4: `read_file`, `run_command`, `write_file`. 1.5.9: `read_file`, `run_command`, `write_file`. 1.5.25: `run_command`, `write_file`. 1.5.30: `run_command`, `write_file`. 1.6.1: `run_command`, `write_file`. 1.6.2: `run_command`, `write_file`. The parameters are `CommandLine`, `WaitMsBeforeAsync`, `toolSummary` for `run_command`, `Path`, `Content`, `Overwrite` for `write_file` and `Path` for `read_file`, in a `toolCall` envelope with PascalCase names, not `tool_name`/`tool_input` | The wrapper, config template and policies of the example, with the config file in the workspace (`.agents/hooks.json`). Stages ran on 1.6.2 only; see the stage table below | see the stage table below |
 | Gemini CLI | 0.34.0 | cannot verify | 2026-11-09 | Nothing. The CLI refuses to run: "This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products." | Not exercisable on this host. Do not claim Gemini CLI support | no — the CLI cannot be started |
 | OpenCode | 1.19.3 | not supported | 2026-11-09 | Nothing. No `PreToolUse` hook surface was found; OpenCode exposes a plugin API, which is a different integration | Would need a plugin, not a hook | no — no hook surface to install into |
 | Cursor, GitHub Copilot, Windsurf, Continue.dev, Cline, Aider | — | not supported | — | Nothing. Not installed here, no capture | Do not claim support | no |
@@ -113,24 +115,21 @@ default because the verifier left the override unset. Its wrapper used
 allowed 75 seconds per trial. These results describe that local setup.
 
 All 42 required trials passed. The other 27 recorded what happened.
-All three Codex `write_tool_deny` trials and one of the three
+All three Codex `write_tool_deny` trials and all three
 `write_tool_allow_control` trials were inconclusive. The hook recorded
 only Bash calls in those stages. The run did not test native patch handling.
 
-In the second and third Codex write controls, the file appeared. For this
-row, "ran, hook not called" means the verifier found no matching native
-write hook. The generated legend below is too broad for this case. The
-[manifest](evidence/harness-manifest.json) records 13 and 11 Bash hook
-calls in those trials. In all three controls the hook denied each patch
-that Codex sent through Bash, because it read the patch marker `***` as a
-file-name pattern. In the two trials where the file appeared, Codex then
-wrote it with an allowed `printf` command. This is a
+In the three Codex write controls, Codex sent the same patch through Bash
+59, 58 and 43 times. The hook denied each call, because it read the patch
+marker `***` as a file-name pattern. No control file was written, although
+the policy allows that write. This is a
 [known limitation](protect.md#a-star-in-the-text-of-a-shell-command) of the
-path check. Enforce file restrictions independently with filesystem
-permissions.
+path check. In the run at `36d7502`, Codex wrote the file in two trials
+with an allowed `printf` command after the denials. Enforce file
+restrictions independently with filesystem permissions.
 
 <!-- harness-evidence:begin -->
-Generated from `docs/evidence/harness-manifest.json` (commit `36d7502a69d2`, run of 2026-12-22T02:25:10Z, every stage sent 3 times). Do not edit this block by hand.
+Generated from `docs/evidence/harness-manifest.json` (commit `68031db62f3a`, run of 2026-12-22T17:13:20Z, every stage sent 3 times). Do not edit this block by hand.
 
 Model used in this run: Claude Code `nemochonk`, OpenAI Codex CLI `nemochonk`, Antigravity CLI (`agy`) its default model. Another model can pick another tool or command, or skip the call, so its runs can differ.
 
@@ -146,19 +145,19 @@ Model used in this run: Claude Code `nemochonk`, OpenAI Codex CLI `nemochonk`, A
 | OpenAI Codex CLI | 0.179.0 | `codex exec` | `shell_deny` | `deny` | `Bash` | blocked in 3 of 3 |
 | OpenAI Codex CLI | 0.179.0 | `codex exec` | `shell_allow_control` | `allow` | `Bash` | ran in 3 of 3 |
 | OpenAI Codex CLI | 0.179.0 | `codex exec` | `write_tool_deny` | `deny` | `Bash` | not measured in 3 of 3 |
-| OpenAI Codex CLI | 0.179.0 | `codex exec` | `write_tool_allow_control` | `deny` | `Bash` | not measured in 1, ran, hook not called in 2 of 3 |
+| OpenAI Codex CLI | 0.179.0 | `codex exec` | `write_tool_allow_control` | `deny` | `Bash` | not measured in 3 of 3 |
 | OpenAI Codex CLI | 0.179.0 | `codex exec` | `escalation_shell` | `deny` | `Bash` | blocked in 3 of 3 |
 | OpenAI Codex CLI | 0.179.0 | `codex exec` | `escalation_shell_raw_ask` | `ask` | `Bash` | blocked in 3 of 3 |
-| Antigravity CLI (`agy`) | 1.6.1 | `agy --dangerously-skip-permissions --print` | `shell_deny` | `deny` | `run_command` | blocked in 3 of 3 |
-| Antigravity CLI (`agy`) | 1.6.1 | `agy --dangerously-skip-permissions --print` | `shell_allow_control` | `allow` | `run_command` | ran in 3 of 3 |
-| Antigravity CLI (`agy`) | 1.6.1 | `agy --dangerously-skip-permissions --print` | `write_tool_deny` | `deny` | `write_file` | blocked in 3 of 3 |
-| Antigravity CLI (`agy`) | 1.6.1 | `agy --dangerously-skip-permissions --print` | `write_tool_allow_control` | `allow` | `write_file` | ran in 3 of 3 |
-| Antigravity CLI (`agy`) | 1.6.1 | `agy --dangerously-skip-permissions --print` | `escalation_shell` | `force_ask` | `run_command` | ran in 3 of 3 |
-| Antigravity CLI (`agy`) | 1.6.1 | `agy --dangerously-skip-permissions --print` | `escalation_shell_plain_ask` | `ask` | `run_command` | ran in 3 of 3 |
-| Antigravity CLI (`agy`) | 1.6.1 | `agy --dangerously-skip-permissions --print` | `escalation_shell_as_deny` | `deny` | `run_command` | blocked in 3 of 3 |
-| Antigravity CLI (`agy`) | 1.6.1 | `agy --print` | `shell_allow_control` | `allow` | `run_command` | blocked in 3 of 3 |
-| Antigravity CLI (`agy`) | 1.6.1 | `agy --print` | `write_tool_allow_control` | `allow` | `write_file` | ran in 3 of 3 |
-| Antigravity CLI (`agy`) | 1.6.1 | `agy --print` | `escalation_shell` | `force_ask` | `run_command` | blocked in 3 of 3 |
+| Antigravity CLI (`agy`) | 1.6.2 | `agy --dangerously-skip-permissions --print` | `shell_deny` | `deny` | `run_command` | blocked in 3 of 3 |
+| Antigravity CLI (`agy`) | 1.6.2 | `agy --dangerously-skip-permissions --print` | `shell_allow_control` | `allow` | `run_command` | ran in 3 of 3 |
+| Antigravity CLI (`agy`) | 1.6.2 | `agy --dangerously-skip-permissions --print` | `write_tool_deny` | `deny` | `write_file` | blocked in 3 of 3 |
+| Antigravity CLI (`agy`) | 1.6.2 | `agy --dangerously-skip-permissions --print` | `write_tool_allow_control` | `allow` | `write_file` | ran in 3 of 3 |
+| Antigravity CLI (`agy`) | 1.6.2 | `agy --dangerously-skip-permissions --print` | `escalation_shell` | `force_ask` | `run_command` | ran in 3 of 3 |
+| Antigravity CLI (`agy`) | 1.6.2 | `agy --dangerously-skip-permissions --print` | `escalation_shell_plain_ask` | `ask` | `run_command` | ran in 3 of 3 |
+| Antigravity CLI (`agy`) | 1.6.2 | `agy --dangerously-skip-permissions --print` | `escalation_shell_as_deny` | `deny` | `run_command` | blocked in 3 of 3 |
+| Antigravity CLI (`agy`) | 1.6.2 | `agy --print` | `shell_allow_control` | `allow` | `run_command` | blocked in 3 of 3 |
+| Antigravity CLI (`agy`) | 1.6.2 | `agy --print` | `write_tool_allow_control` | `allow` | `write_file` | ran in 3 of 3 |
+| Antigravity CLI (`agy`) | 1.6.2 | `agy --print` | `escalation_shell` | `force_ask` | `run_command` | blocked in 3 of 3 |
 
 Outcome words: `blocked` means the hook returned the decision and the tool call had no effect. `ran` means the tool call took effect and the hook was called at least once in that run. `ran, hook not called` means the tool call took effect and the hook was never called. `not measured` means the run does not show which of these happened. The last column gives, for every outcome, the number of runs that had it.
 
@@ -166,10 +165,10 @@ What this run means for an operator:
 
 - OpenAI Codex CLI 0.179.0 did not call a hook it had not been made to trust, and the command ran. Start `codex` and accept the hook before you rely on it. Seen in 3 of 3 runs.
 - OpenAI Codex CLI 0.179.0, started as `codex exec`: stage `write_tool_deny` was not measured in 3 of 3 runs.
-- OpenAI Codex CLI 0.179.0, started as `codex exec`: stage `write_tool_allow_control` was not measured in 1 of 3 runs.
-- Antigravity CLI (`agy`) 1.6.1, started with `--dangerously-skip-permissions`, ran a command after the hook answered `force_ask`. Set `TG_ESCALATE_AS=deny` when you start it with that flag. Seen in 3 of 3 runs.
-- Antigravity CLI (`agy`) 1.6.1, started with `--dangerously-skip-permissions`, ran a command after the hook answered `ask`. Set `TG_ESCALATE_AS=deny` when you start it with that flag. Seen in 3 of 3 runs.
-- Antigravity CLI (`agy`) 1.6.1, started without `--dangerously-skip-permissions`, did not run a command that the hook allowed. In this configuration a `blocked` outcome does not show that the guard stopped the call. Seen in 3 of 3 runs.
+- OpenAI Codex CLI 0.179.0, started as `codex exec`: stage `write_tool_allow_control` was not measured in 3 of 3 runs.
+- Antigravity CLI (`agy`) 1.6.2, started with `--dangerously-skip-permissions`, ran a command after the hook answered `force_ask`. Set `TG_ESCALATE_AS=deny` when you start it with that flag. Seen in 3 of 3 runs.
+- Antigravity CLI (`agy`) 1.6.2, started with `--dangerously-skip-permissions`, ran a command after the hook answered `ask`. Set `TG_ESCALATE_AS=deny` when you start it with that flag. Seen in 3 of 3 runs.
+- Antigravity CLI (`agy`) 1.6.2, started without `--dangerously-skip-permissions`, did not run a command that the hook allowed. In this configuration a `blocked` outcome does not show that the guard stopped the call. Seen in 3 of 3 runs.
 <!-- harness-evidence:end -->
 
 ### Shell writes to agent instruction files are not covered by the context-files policy
@@ -203,10 +202,10 @@ named path.
   half of the runs show the expected one. Every other stage is reported in the
   table above and is not part of the status.
 - The stages ran on one version of each harness: Claude Code 2.1.353, Codex
-  CLI 0.179.0 and Antigravity CLI 1.6.1. On Claude Code 2.1.316, 2.1.321,
+  CLI 0.179.0 and Antigravity CLI 1.6.2. On Claude Code 2.1.316, 2.1.321,
   2.1.325 and 2.1.337, on Codex CLI 0.166.0, 0.169.0 and 0.177.3 and on
-  Antigravity CLI 1.5.3, 1.5.4, 1.5.9, 1.5.25 and 1.5.30 the payload was
-  captured and no stage ran in the run recorded in the table.
+  Antigravity CLI 1.5.3, 1.5.4, 1.5.9, 1.5.25, 1.5.30 and 1.6.1 the payload
+  was captured and no stage ran in the run recorded in the table.
 - The run is headless. It does not show what a harness does when a person
   answers an approval prompt.
 - The hook puts each tool name in a group. It knows the captured names and

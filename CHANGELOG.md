@@ -161,7 +161,7 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   Codex CLI 0.169.0 (`Bash`, `apply_patch`) and Antigravity CLI 1.5.25
   (`run_command`, `write_file`), and from Claude Code 2.1.353 (`Bash`,
   `Write`), Codex CLI 0.179.0 (`Bash`, `apply_patch`) and Antigravity CLI
-  1.6.1 (`run_command`, `write_file`).
+  1.6.1 and 1.6.2 (`run_command`, `write_file`).
 - `tg hook` accepts a `command` array of strings for `apply_patch` with the
   example wrapper's fail-closed flags. Null or non-string array elements
   remain malformed input.
@@ -192,14 +192,16 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   instead of counting sampled envelopes as values.
 
 - All 42 required trials passed on 2026-12-22 UTC at commit
-  `36d7502a69d2c527a41441c8b433fbd0b1882cc2`. Claude Code 2.1.353,
-  Codex CLI 0.179.0 and Antigravity CLI 1.6.1 used the same local
-  `OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored` model. The support
-  matrix reports 27 additional observations. All three Codex protected
-  write trials were inconclusive. Two control writes ran without a matching
-  hook and one was inconclusive. The hook recorded only Bash calls in
-  those stages. The outcomes of the earlier run at `91d2c9f` differed only
-  in the Codex write control. See `docs/evidence/harness-manifest-91d2c9f.json`.
+  `68031db62f3ad0a270e0f72ce57631ae7b60a62a`. Claude Code 2.1.353,
+  Codex CLI 0.179.0 and Antigravity CLI 1.6.2 used the same local
+  `OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored` model. Antigravity CLI
+  reached it through a local adapter, so the stage table lists its default
+  model. The support matrix reports 27 additional observations. All three
+  Codex protected write trials and all three control trials were
+  inconclusive. The hook recorded only Bash calls in those stages. The
+  outcomes of the earlier runs at `36d7502` and `91d2c9f` differed only in
+  the Codex write control. See `docs/evidence/harness-manifest-36d7502.json`
+  and `docs/evidence/harness-manifest-91d2c9f.json`.
   At `36fdc15`, the protected file appeared in two trials
   despite Bash denials. The third was inconclusive. See
   `docs/evidence/harness-manifest-36fdc15.json`.
@@ -2225,7 +2227,8 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `--dangerously-skip-permissions` is reported as a measurement, not as a pass:
   in an earlier run on 1.5.4 it ran no call at all, calls the hook allowed
   included, so a blocked call there does not show a guard decision. In the
-  release run on 1.6.1 it ran the calls that the hook allowed.
+  release run on 1.6.2 it ran the allowed `write_file` call in 3 of 3 runs and
+  the allowed shell command in none of 3.
 - Documentation about Antigravity escalation was wrong in both directions. An earlier entry
   claimed an escalated call is refused without `--dangerously-skip-permissions`
   with no evidence; a single re-measurement then withdrew the claim entirely,
@@ -2263,7 +2266,7 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   Antigravity CLI 1.5.4, started with `--dangerously-skip-permissions` in
   headless print mode, a `run_command` call ran after the hook answered `ask`
   in 3 of 3 runs and after it answered `force_ask` in 3 of 3 runs. That flag
-  approves permission requests. The release run used 1.6.1. With the flag, the
+  approves permission requests. The release run used 1.6.2. With the flag, the
   escalated call ran in 3 of 3 runs in it; the stage table in
   `docs/support-matrix.md` gives the counts. On
   1.5.3 without the flag, in four local runs whose records are not in the
@@ -2300,7 +2303,7 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `codex_apply_patch_move_to_protected_denied`,
   `codex_apply_patch_second_file_protected_denied` and
   `codex_apply_patch_private_key_denied` pin this.
-  **Release candidate `36d7502`.** No harness run has measured the new reading:
+  **Release candidate `68031db`.** No harness run has measured the new reading:
   the hook recorded only Bash calls in the two Codex write stages.
   An earlier revision, `0d933c3`, was measured with three trials in each
   stage: two control writes with `apply_patch` ran, two protected writes were

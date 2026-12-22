@@ -213,16 +213,18 @@ directory starts with.
 
 ### What was measured
 
-The verifier ran 23 stages three times each on `36d7502` on 2026-12-22 UTC.
-Claude Code 2.1.353, Codex CLI 0.179.0 and Antigravity CLI 1.6.1 used the
+The verifier ran 23 stages three times each on `68031db` on 2026-12-22 UTC.
+Claude Code 2.1.353, Codex CLI 0.179.0 and Antigravity CLI 1.6.2 used the
 same local model. All 42 required trials passed. The other 27 trials
 recorded behavior. See the [support matrix](docs/support-matrix.md) for
 the adapter settings and outcomes.
 
-All three Codex protected write trials were inconclusive. Two control
-writes ran without a matching hook and one was inconclusive. The hook
-recorded only Bash calls in those stages. The run provides no evidence
-that Codex called the hook for a native patch. In the [earlier run at
+All three Codex protected write trials and all three control trials were
+inconclusive. The hook recorded only Bash calls in those stages. The run
+provides no evidence that Codex called the hook for a native patch. In
+the control trials the hook denied an allowed write: Codex sent the patch
+through Bash, and the path check read the patch marker `***` as a
+file-name pattern. In the [earlier run at
 `36fdc15`](docs/evidence/harness-manifest-36fdc15.json), the protected
 file appeared in two trials despite Bash denials. The third trial was
 inconclusive.
@@ -244,7 +246,7 @@ Four limits matter for an operator:
   the command ran. Start `codex` and accept the hook before you rely on it.
   Do not rely on the hook alone to protect files. Enforce filesystem
   permissions independently.
-- With `--dangerously-skip-permissions`, Antigravity CLI 1.6.1 ran a call
+- With `--dangerously-skip-permissions`, Antigravity CLI 1.6.2 ran a call
   after the hook answered with an escalation, in 3 of 3 runs of the release
   run. 1.5.4 did the same; on 1.5.9 no escalated call ran. Set
   `TG_ESCALATE_AS=deny` when you start Antigravity with that flag: the release
@@ -264,8 +266,11 @@ different version or permission mode can behave differently.
 
 ### Review
 
-The four-model panel reviewed changes through November 2026. The revised
-candidate still needs panel review.
+The four-model panel reviewed changes through November 2026. In December a
+panel read the later changes. Its findings and the faults that the reviews
+of the corrections found are in the
+[findings log](docs/REVIEW-PROCESS.md#findings-log). These are reviews by
+the maintainers with AI models, not an independent audit.
 
 ### New conditions and commands
 
