@@ -267,12 +267,15 @@ it with the absolute path of the file: the hook of the release run then denies
 this command. A relative path counts from the directory in which the hook runs.
 
 The option has a cost. The hook then also denies `Write` and `Edit` calls on the
-file, for which the policy only asks. In a git repository that holds the file,
-it denies git commands that can change the working tree or that name the file,
-such as `git checkout`, `git pull` and `git diff AGENTS.md`.
+file, for which the policy only asks. It also denies other commands, some of
+which would not write the file. In a git repository that holds the file,
+`git checkout BRANCH`, `git pull` and `git diff AGENTS.md` are denied. In the
+directory of the file, `git commit -m '* fix'` is denied because of
+[the star in its text](protect.md#a-star-in-the-text-of-a-shell-command).
 
 The option does not stop every write. Examples are a script file that holds the
-name, code that builds the name at run time, and `patch < FILE`.
+name, code that builds the name at run time, a git alias for `checkout`, and
+`patch < FILE`.
 [The operating guide](operating.md#self-protection--protect-paths---protect-self)
 describes more. Against these writes, use the permissions of the operating
 system: run the agent under an account that can write neither the file nor its
