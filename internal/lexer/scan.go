@@ -147,6 +147,9 @@ func (sc *scanner) next(i int) (element, error) {
 		return delimited(s, i+1, '"', elemQuoted, false, "double-quoted identifier")
 	}
 
+	if opts.HashLineComments && strings.HasPrefix(s[i:], `\N`) {
+		return element{kind: elemSymbol, end: i + 2}, nil // NULL, also directly before a word
+	}
 	if opts.SQLiteVariables && strings.IndexByte("$@:#", c) >= 0 {
 		return element{kind: elemSymbol, end: sqliteVariableEnd(s, i)}, nil
 	}

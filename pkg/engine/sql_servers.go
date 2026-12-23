@@ -125,8 +125,8 @@ func sqlNeverRuns(stmt []lexer.Token, opts lexer.Options) bool {
 	if !opts.SplitGO && declaresXMLNamespaces(stmt[first:]) {
 		return true
 	}
-	if opts.HashLineComments && stmt[first].IsKeyword("X") { // MySQL gets that from the \gx of psql
-		return true
+	if opts.HashLineComments && stmt[first].IsKeyword("X") && !(first+1 < len(stmt) && stmt[first+1].Val == ":") {
+		return true // from the \gx of psql. In MariaDB x: BEGIN NOT ATOMIC is a block with a label.
 	}
 	depth, brackets := 0, 0
 	for i, tok := range stmt {
@@ -151,7 +151,7 @@ func sqlNeverRuns(stmt []lexer.Token, opts lexer.Options) bool {
 				if (next.Kind == lexer.TokString || next.IsQuoted()) && !(opts.SplitGO && startsItem(stmt[:i])) {
 					return true
 				}
-				if opts.HashLineComments && next.Val != "N" { // MySQL has only \N
+				if opts.HashLineComments { // MySQL has only \N, which is one token
 					return true
 				}
 			case "$":
@@ -232,8 +232,9 @@ func hasWordAfterString(stmt []lexer.Token) bool {
 			switch {
 			case tok.Upper == "SET":
 				set = true
-			case tok.Upper == "FROM" || tok.Upper == "WHERE" || tok.Upper == "INTERVAL":
-				return false // a unit such as DAY can follow INTERVAL '1'
+			case endsStringCheck[tok.Upper]:
+				return false
+			case i > 1 && stmt[i-2].Val == "{": // {`fn` CONCAT(...)} in MySQL
 			case set && (stmt[i-1].Kind == lexer.TokString || stmt[i-1].IsQuoted()) && !afterString[tok.Upper]:
 				return true
 			}
@@ -242,15 +243,21 @@ func hasWordAfterString(stmt []lexer.Token) bool {
 	return false
 }
 
-// afterString holds the words that can follow a string in the SET list of an
-// UPDATE in PostgreSQL or MySQL.
+// endsStringCheck holds the words after which more words can follow a string: a
+// unit such as DAY after INTERVAL '1', an alias after RETURNING "id", and DESC
+// after ORDER BY `id`.
+var endsStringCheck = map[string]bool{
+	"FROM": true, "INTERVAL": true, "LIMIT": true, "ORDER": true, "RETURNING": true, "WHERE": true,
+}
+
+// afterString holds the words that can follow a string or a quoted name in the
+// SET list of an UPDATE in PostgreSQL or MySQL.
 var afterString = map[string]bool{
-	"AND": true, "AT": true, "BETWEEN": true, "COLLATE": true, "DIV": true, "ELSE": true,
-	"END": true, "ESCAPE": true, "ILIKE": true, "IN": true, "IS": true, "ISNULL": true,
-	"LIKE": true, "LIMIT": true, "MEMBER": true, "MOD": true, "NOT": true, "NOTNULL": true,
-	"OPERATOR": true, "OR": true, "ORDER": true, "OVERLAPS": true, "REGEXP": true,
-	"RETURNING": true, "RLIKE": true, "SIMILAR": true, "SOUNDS": true, "THEN": true,
-	"UESCAPE": true, "WHEN": true, "XOR": true,
+	"AGAINST": true, "AND": true, "ARRAY": true, "AT": true, "BETWEEN": true, "COLLATE": true,
+	"DIV": true, "ELSE": true, "END": true, "ESCAPE": true, "ILIKE": true, "IN": true, "IS": true,
+	"ISNULL": true, "LIKE": true, "MEMBER": true, "MOD": true, "NOT": true, "NOTNULL": true,
+	"OPERATOR": true, "OR": true, "REGEXP": true, "RLIKE": true, "SIMILAR": true, "SOUNDS": true,
+	"THEN": true, "UESCAPE": true, "WHEN": true, "XOR": true,
 }
 
 // postgresObjects holds the words that can follow DROP in PostgreSQL.
@@ -259,7 +266,7 @@ var postgresObjects = map[string]bool{
 	"DATABASE": true, "DOMAIN": true, "EVENT": true, "EXTENSION": true, "FOREIGN": true,
 	"FUNCTION": true, "GROUP": true, "INDEX": true, "LANGUAGE": true, "MATERIALIZED": true,
 	"OPERATOR": true, "OWNED": true, "POLICY": true, "PROCEDURAL": true, "PROCEDURE": true,
-	"PUBLICATION": true, "ROLE": true, "ROUTINE": true, "RULE": true, "SCHEMA": true,
+	"PROPERTY": true, "PUBLICATION": true, "ROLE": true, "ROUTINE": true, "RULE": true, "SCHEMA": true,
 	"SEQUENCE": true, "SERVER": true, "STATISTICS": true, "SUBSCRIPTION": true, "TABLE": true,
 	"TABLESPACE": true, "TEXT": true, "TRANSFORM": true, "TRIGGER": true, "TYPE": true,
 	"USER": true, "VIEW": true,

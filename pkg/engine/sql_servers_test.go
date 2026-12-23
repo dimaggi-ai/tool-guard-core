@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"math/rand"
 	"slices"
 	"strings"
@@ -382,6 +383,21 @@ func TestSQLReversibilityOfHiddenWrites(t *testing.T) {
 			"SELECT 'a\\'; \\set 'SINGLE'LINE on\nSELECT 1\nDROP TABLE t\nSELECT 'a",
 			"SELECT 'a\\'; \\getenv SINGLELINE X\nSELECT 1\nSELECT 'a",
 			"SELECT 'a\\'; INSERT INTO t SELECT 1 WHERE 'b\\' <> 'c' AND 'd' = \\x \\\\ 'd' \\y\n\\g\nSELECT 'a",
+			// mysql finds its commands at a semicolon, at the end, and after comments.
+			"SELECT 1--1; source /tmp/x].sql;",
+			"SELECT 1--1; system touch /tmp/pwn];",
+			"SELECT 1--1; tee /tmp/pwn];\nSELECT 1;",
+			"SELECT 1--1; delimiter ] ;\nSELECT 1--1; DROP TABLE t]",
+			"SELECT 1--1; source /tmp/x].sql",
+			"/* a */ source /tmp/x].sql",
+			"/* a go\nDROP TABLE t; -- */ SELECT 1;",
+			"/*+ a ?\nDROP TABLE t; -- */ SELECT 1;",
+			// \N is a whole word in MariaDB.
+			"SELECT 1--1; UPDATE t SET b = \\NLIMIT 5;",
+			"SELECT 1--1; UPDATE t SET b = \\NORDER BY id;",
+			"SELECT 1--1; DELETE FROM t ORDER BY \\NLIMIT 5;",
+			"SELECT 1--1; x: BEGIN NOT ATOMIC DROP TABLE t; END",
+			"SELECT 'a\\'; DROP PROPERTY GRAPH g \\g\nSELECT 'a",
 			// psql ends a string E'...' at the end of the line.
 			"SELECT E'a\\''\n'\\'; DROP TABLE t; --'",
 			"SELECT E'a\\''\n'\\'';DROP TABLE t; --' \\g",
@@ -416,12 +432,45 @@ func TestSQLReversibilityOfUpdatedStrings(t *testing.T) {
 			"a = b.\"c\" WHERE true":                      Irreversible,
 			"a = 'don\\'t' WHERE id = 1":                  Recoverable,
 			"a = 'C:', b = 'D:' WHERE id = 1":             Recoverable,
+			"a = 'the dogs\\' food\\n' WHERE id = 1":      Recoverable,
+			"a = 'food is \\'good\\'\\n' WHERE id = 1":    Recoverable,
 		} {
 			if got := sqlReversibility("UPDATE t SET " + set); got != want {
 				t.Errorf("sqlReversibility(%q) = %q, want %q", "UPDATE t SET "+set, got, want)
 			}
 		}
 	})
+}
+
+// A word can follow a string or a quoted name without a space. In each of these
+// texts only the reading of one server and its client finds the UPDATE.
+func TestSQLReversibilityOfWordsAfterStrings(t *testing.T) {
+	for _, tc := range []struct {
+		text string // around the statement
+		sets []string
+	}{
+		{"SELECT 1--1; UPDATE t SET %s;", []string{
+			"a = MATCH`b`AGAINST('x')", "a = 'x'AND 1", "a = `b`BETWEEN 1 AND 2", "a = 'x'COLLATE utf8mb4_bin", "a = `b`DIV 2",
+			"a = CASE`b`WHEN'q'THEN'x'ELSE'y'END", "a = 'x'LIKE'y'ESCAPE'z'", "a = `b`IN (1)", "a = 'x'IS NULL",
+			"a = 'x'LIMIT 5", "a = 1 MEMBER OF ('[1]')", "a = 'x'MEMBER OF ('[1]')", "a = `b`MOD 2", "a = `b`NOT IN (1)",
+			"a = 'x'OR 1", "a = 'x'ORDER BY`id`DESC", "a = 'x'REGEXP'y'", "a = 'x'RLIKE'y'", "a = 'x'SOUNDS LIKE'y'", "a = 'x'XOR 1",
+			"a = NOW() + INTERVAL'1'DAY", "a = 1 RETURNING`id`x", "a = {`fn`CONCAT('x')}", "a = 1 ORDER BY 'x'DESC", "a = 'x' ORDER BY `id` DESC",
+		}},
+		{"SELECT 'a\\'; UPDATE t SET %s \\g\nSELECT 'a", []string{
+			"a = \"b\"AND true", "a = '{1}'::\"int4\"ARRAY", "a = \"b\"AT TIME ZONE 'UTC'", "a = \"b\"BETWEEN 1 AND 2", "a = \"b\"COLLATE \"C\"",
+			"a = CASE\"b\"WHEN'q'THEN'x'ELSE'y'END", "a = \"b\"LIKE'y'ESCAPE'z'", "a = \"b\"ILIKE'y'", "a = \"b\"IN (1)", "a = \"b\"IS NULL",
+			"a = \"b\"ISNULL", "a = \"b\"NOTNULL", "a = \"b\"NOT IN (1)", "a = \"b\"OPERATOR(pg_catalog.+) 1", "a = \"b\"OR true",
+			"a = \"b\"SIMILAR TO'y'", "a = U&'!0061'UESCAPE'!'", "a = interval'1'day", "a = 'x'FROM\"u\"x", "a = 'x'RETURNING\"id\"x",
+			"a = '{1}'::\"int4\" ARRAY", "a = 'x' RETURNING \"id\" x",
+		}},
+	} {
+		for _, set := range tc.sets {
+			sql := fmt.Sprintf(tc.text, set)
+			if got := sqlReversibility(sql); got != Irreversible {
+				t.Errorf("sqlReversibility(%q) = %q, want %q", sql, got, Irreversible)
+			}
+		}
+	}
 }
 
 func TestSQLReversibilityOfNestedWrites(t *testing.T) {

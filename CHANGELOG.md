@@ -921,15 +921,23 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `GO` line in T-SQL.
 - `psql` and `mysql` take their own commands out of the text and join what
   stands around them. The classifier now reads the text as each client sends
-  it. It follows `\g`, `\gx`, `\G`, `\r`, `\t` and `\watch`, and a backslash
-  before a name that is no command. `SELECT 'a\'; DROP TABLE t \nn 'a` is
-  therefore `irreversible`: `psql` drops the table.
+  it. It follows `\g`, `\gx`, `\G`, `\r`, `\t` and `\watch`. It also follows an
+  escape of a MySQL string that `psql` reads as a command it does not have,
+  such as `\nn`: `psql` skips the rest of the line and keeps the statement.
+  `SELECT 'a\'; DROP TABLE t \nn 'a` is therefore `irreversible`: `psql` drops
+  the table.
 - A text with any other client command outside quotes is at least `unknown`, and
   the shipped floor escalates it. Examples are `\gset`, `\gexec`, `\g out.txt`,
   `\echo`, `\set`, `\i` and `\!` in `psql`, and `\.`, `\d`, `source`,
   `delimiter` and `prompt` in `mysql`. Such a command can read a file, set a
   variable or start a mode, and the server then gets other SQL than the text
   shows. 0.8.1 reported `SELECT 1 \gexec` as `reversible`.
+- `mysql` 8.4 looks for commands without a backslash, such as `source`, at the
+  start of a line before a statement, after a comment there, at a semicolon and
+  at the end of the text. The classifier checks all these places. The client
+  also takes a line that opens a comment and ends in `go` or `?` for a command,
+  so the next lines of the comment run as SQL. A text with such a line is at
+  least `unknown`.
 - A PostgreSQL string such as `E'a'` can go on with a second quoted part in the
   next line. The server keeps the backslash escapes there and `psql` does not. A
   text in which the second part has an escaped quote is `unknown`.

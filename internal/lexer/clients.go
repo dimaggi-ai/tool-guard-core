@@ -21,25 +21,33 @@ type sent struct {
 	text  []byte
 	start int    // of the statement that is not complete yet
 	first string // its first word in upper case, or its first symbol
+	code  []byte // the statement without comments, and without spaces before it
 }
 
 // add adds an element to the statement.
 func (b *sent) add(kind elemKind, text string) {
 	b.text = append(b.text, text...)
-	if b.first == "" && kind != elemSpace && kind != elemComment && kind != elemMarker {
+	switch {
+	case kind == elemSpace, kind == elemComment, kind == elemMarker:
+		if len(b.code) > 0 {
+			b.code = append(b.code, ' ')
+		}
+		return
+	case b.first == "":
 		b.first = upperASCII(text)
 	}
+	b.code = append(b.code, text...)
 }
 
 // send ends the statement with the semicolon in text.
 func (b *sent) send(text string) {
 	b.text = append(b.text, text...)
-	b.start, b.first = len(b.text), ""
+	b.start, b.first, b.code = len(b.text), "", b.code[:0]
 }
 
 // drop removes the statement.
 func (b *sent) drop() {
-	b.text, b.first = b.text[:b.start], ""
+	b.text, b.first, b.code = b.text[:b.start], "", b.code[:0]
 }
 
 func (b *sent) empty() bool { return b.start == len(b.text) }
@@ -225,6 +233,11 @@ func MySQLTexts(s string) (texts []string, ok bool) {
 // text returns the text that the client sends for s. A backslash that the client
 // leaves in the SQL is doubled, except in \N.
 func (c mysqlClient) text(s string) (text string, ok bool) {
+	b, ok := c.read(s)
+	return string(b.text), ok && !isMySQLCommand(b.code) // MySQL 8.4 looks for one at the end, too
+}
+
+func (c mysqlClient) read(s string) (b sent, ok bool) {
 	opts := MySQLOptions
 	if c.ansiQuotes {
 		opts = MySQLANSIOptions
@@ -233,18 +246,25 @@ func (c mysqlClient) text(s string) (text string, ok bool) {
 	s = strings.TrimPrefix(s, byteOrderMark)
 	sc := scanner{s: s, opts: &opts}
 	ok = strings.IndexByte(s, 0) < 0
-	var b sent
-	conditional := false // in /*! ... */
+	conditional := false   // in /*! ... */
+	opener, before := 0, 0 // where that starts, and the length of the code before it
+	head, lineEnd := 0, -1 // up to head the line has only spaces and comments
 	for i := 0; i < len(s); {
-		if b.first == "" && (i == 0 || s[i-1] == '\n') {
-			line := s[i:lineEndAt(s, i)]
-			if command, certain := mysqlLineCommand(line); command {
-				ok = ok && certain
-				i += len(line)
+		rest := s[i:]
+		if head == i && (len(b.code) == 0 || conditional) && !isSpace(rest[0]) {
+			if lineEnd < i {
+				lineEnd = lineEndAt(s, i)
+			}
+			line := s[i:lineEnd]
+			if strings.HasPrefix(line, "/*") {
+				ok = ok && !mysqlLosesComment(line)
+			} else if command, certain := mysqlLineCommand(line); command {
+				// MySQL 8.4 drops a version comment that stands before the command.
+				ok = ok && certain && b.first == ""
+				i = lineEnd
 				continue
 			}
 		}
-		rest := s[i:]
 		switch {
 		case rest[0] == '\\':
 			ok = ok && !conditional
@@ -267,7 +287,7 @@ func (c mysqlClient) text(s string) (text string, ok bool) {
 				}
 				n := strings.IndexAny(rest, ";\n")
 				if n < 0 {
-					return string(b.text), ok
+					return b, ok
 				}
 				if i += n - 2; rest[n] == ';' {
 					i++
@@ -279,7 +299,7 @@ func (c mysqlClient) text(s string) (text string, ok bool) {
 			}
 
 		case rest[0] == ';':
-			ok = ok && !conditional
+			ok = ok && !conditional && !isMySQLCommand(b.code)
 			end := 1
 			for end < len(rest) && isSpace(rest[end]) && rest[end] != '\n' {
 				end++
@@ -287,17 +307,19 @@ func (c mysqlClient) text(s string) (text string, ok bool) {
 			b.send(rest[:end])
 			i += end
 
-		case rest[0] == '\n' && b.empty():
-			b.send("\n")
-			i++
-
 		case isSpace(rest[0]):
-			b.add(elemSpace, rest[:1])
-			i++
+			if b.empty() {
+				b.send(rest[:1])
+			} else {
+				b.add(elemSpace, rest[:1])
+			}
+			if i++; head == i-1 || rest[0] == '\n' {
+				head = i
+			}
 
 		case strings.HasPrefix(rest, "/*!"), strings.HasPrefix(rest, "/*M!") && c.dashes > 0:
 			ok = ok && !conditional
-			conditional = true
+			conditional, opener, before = true, i, len(b.code)
 			n := mysqlExecCommentOpenerLen(rest, 0)
 			b.add(elemMarker, rest[:n])
 			i += n
@@ -314,15 +336,20 @@ func (c mysqlClient) text(s string) (text string, ok bool) {
 				ok = false
 			}
 			if !closed {
-				return string(append(b.text, rest...)), ok
+				b.text = append(b.text, rest...)
+				return b, ok
 			}
 			b.add(elemComment, rest[:len(comment)+4])
-			i += len(comment) + 4
+			if i += len(comment) + 4; head == i-len(comment)-4 && !strings.Contains(comment, "\n") {
+				head = i
+			}
 
 		case conditional && strings.HasPrefix(rest, "*/"):
-			conditional = false
+			conditional, b.code = false, b.code[:min(before, len(b.code))]
 			b.add(elemMarker, "*/")
-			i += 2
+			if i += 2; head == opener && !strings.Contains(s[opener:i], "\n") {
+				head = i
+			}
 
 		case strings.HasPrefix(rest, "--") && (len(rest) == 2 || isSpace(rest[2])), rest[0] == '#':
 			comment, empty := rest[:lineEndAt(rest, 0)], b.empty()
@@ -347,7 +374,8 @@ func (c mysqlClient) text(s string) (text string, ok bool) {
 				if tag := mysqlDollarTag(rest); tag != "" {
 					end := strings.Index(rest[len(tag):], tag)
 					if end < 0 {
-						return string(append(b.text, '\'')), ok
+						b.text = append(b.text, '\'')
+						return b, ok
 					}
 					end += 2 * len(tag)
 					ok = ok && !strings.Contains(rest[:end], `\$`)
@@ -358,13 +386,30 @@ func (c mysqlClient) text(s string) (text string, ok bool) {
 			}
 			el, err := sc.next(i)
 			if err != nil {
-				return string(append(b.text, rest...)), ok
+				b.text = append(b.text, rest...)
+				return b, ok
 			}
 			b.add(el.kind, s[i:el.end])
 			i = el.end
 		}
 	}
-	return string(b.text), ok
+	return b, ok
+}
+
+// isMySQLCommand reports whether the mysql client takes the statement for one of
+// its commands, and not only for one without an effect on the text.
+func isMySQLCommand(stmt []byte) bool {
+	command, certain := mysqlLineCommand(string(stmt))
+	return command && !certain
+}
+
+// mysqlLosesComment reports whether MySQL 8.4 takes the end of a line that opens a
+// comment for the command go or ?. It skips the comments before a command, and in
+// one without an end it stops two bytes too early.
+func mysqlLosesComment(line string) bool {
+	line = strings.TrimSuffix(line, "\r")
+	end := lowerASCII(strings.TrimSpace(line[max(2, len(line)-2):]))
+	return (end == "go" || end == "?") && !strings.Contains(line[2:], "*/")
 }
 
 // mysqlDollarTag returns the opening quote $tag$ at the start of s, or "".
