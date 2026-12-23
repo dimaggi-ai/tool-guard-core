@@ -253,10 +253,16 @@ func TestVelocityTracker_LockWhileKeyMoves(t *testing.T) {
 	v, unlockOverflow := setup()
 	expireOldest(v)
 	sum := sumOf(v)
-	v.overflow.record(time.Now(), 4000)
+	released := time.Now()
+	v.overflow.record(released, 4000)
 	unlockOverflow()
 	if got := <-sum; got != 4000 {
 		t.Errorf("call in the new window: sum = %v, want 4000", got)
+	}
+	// The key may be dropped 24 hours after last. The call records its amount
+	// after the wait, so last must not be the time before it.
+	if last := v.order.Front().Value.(*velocityEntry).last; last.Before(released) {
+		t.Errorf("last use of the key is %v before the end of the wait", released.Sub(last))
 	}
 
 	// The second call waits for the overflow window when the key moves.

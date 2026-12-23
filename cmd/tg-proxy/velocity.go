@@ -228,21 +228,23 @@ func (v *velocityTracker) windowFor(key string) *velocityWindow {
 // releases it. No other call of the key runs until then, also when the key
 // gets its own window at the same time: a call that waited for the overflow
 // window looks up its window again, and the first call in the new window waits
-// for the call that holds the overflow window.
+// for the call that holds the overflow window. The last lookup comes after all
+// waits: the tracker may drop the key 24h after it, and the caller records its
+// amount at this time or later.
 func (v *velocityTracker) lock(key string) (w *velocityWindow, unlock func()) {
-	w = v.windowFor(key)
-	w.opMu.Lock()
-	for next := v.windowFor(key); next != w; next = v.windowFor(key) {
-		w.opMu.Unlock()
-		w = next
+	for {
+		w = v.windowFor(key)
 		w.opMu.Lock()
+		if w.shared != nil && !w.settled {
+			w.shared.opMu.Lock()
+			w.settled = true
+			w.shared.opMu.Unlock()
+		}
+		if v.windowFor(key) == w {
+			return w, w.opMu.Unlock
+		}
+		w.opMu.Unlock()
 	}
-	if w.shared != nil && !w.settled {
-		w.shared.opMu.Lock()
-		w.settled = true
-		w.shared.opMu.Unlock()
-	}
-	return w, w.opMu.Unlock
 }
 
 // stats returns the number of distinct keys tracked. Exposed via /metrics.
