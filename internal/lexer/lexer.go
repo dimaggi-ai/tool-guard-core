@@ -432,9 +432,9 @@ func SplitBatches(s string) []string {
 	return out
 }
 
-// SplitSQLiteLines splits a statement at the lines that hold only / or go. The
-// sqlite3 shell before 3.55 ends a statement there. It returns nil when the
-// statement has no such line.
+// SplitSQLiteLines splits a statement at the lines that hold only / or go.
+// Older versions of the sqlite3 shell end a statement there. It returns nil
+// when the statement has no such line.
 func SplitSQLiteLines(stmt []Token) [][]Token {
 	var out [][]Token
 	start := 0
