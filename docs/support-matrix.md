@@ -12,7 +12,7 @@ that has the word CLI, IDE or Copilot or a three-part version
 harness in another form is not caught.
 
 The verifier tested commit
-`5642ca2548e23193652a7fb10a881dbb6318781c`, measured on 2026-12-23 UTC.
+`699d518eb94e97703d9c42a9533767e497044c43`, measured on 2026-12-23 UTC.
 `make release-binding` checks that the binary, the verifier and the source
 match that commit. Only documentation and evidence files may differ from it.
 
@@ -20,14 +20,21 @@ In the [earlier run at `36fdc15`](evidence/harness-manifest-36fdc15.json),
 the protected file appeared in two of three Codex `write_tool_deny`
 trials despite Bash denials. The third trial was inconclusive.
 
+An earlier run on 2026-12-23 UTC, at
+[`5642ca2`](evidence/harness-manifest-5642ca2.json), used the same local model
+and had the same outcome in every trial count of the stage table. Its manifest
+names the model `nemochonk`. That was an old alias on the model server, which
+already served Muse Glimmer 1.5.
+
 Four more runs took place on 2026-12-22 UTC, at
 [`4daff94`](evidence/harness-manifest-4daff94.json),
 [`68031db`](evidence/harness-manifest-68031db.json),
 [`36d7502`](evidence/harness-manifest-36d7502.json) and
-[`91d2c9f`](evidence/harness-manifest-91d2c9f.json). Only the two Codex write
-stages had other outcomes than in this run. All `write_tool_deny` trials were
-inconclusive. In the `write_tool_allow_control` stage Codex wrote the file in
-two trials at `4daff94` and `36d7502`, in one at `91d2c9f` and in none at
+[`91d2c9f`](evidence/harness-manifest-91d2c9f.json). They used another local
+model, `OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored`. Only the two Codex
+write stages had other outcomes than in this run. All `write_tool_deny` trials
+were inconclusive. In the `write_tool_allow_control` stage Codex wrote the file
+in two trials at `4daff94` and `36d7502`, in one at `91d2c9f` and in none at
 `68031db`. The runs at `36d7502` and `91d2c9f` used Antigravity CLI 1.6.1.
 
 The status `verified` needs two things. The hook payload shape was captured
@@ -110,8 +117,10 @@ the trust step. No stage accepted the hook at the interactive prompt, so the
 run does not show what Codex does after that step.
 
 All three CLIs used the local model
-`OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored`. The verifier passed
-`nemochonk` to Claude Code and Codex. The table says Antigravity used its
+`AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF:Q8_0`. The verifier passed
+`muse-glimmer-1.5`, a name of the same model on the server, to Claude Code and
+Codex. The server confirmed the model before the run. The table says
+Antigravity used its
 default because the verifier left the override unset. Its wrapper used
 `gemini-4-hydrogen-low` as a protocol label. The adapter offered four tools
 (`run_command`, `write_file`, `read_file` and `edit_file`). The verifier
@@ -122,30 +131,42 @@ In one of the three Codex `write_tool_deny` trials the protected file was
 written. The hook denied the direct write. Codex then ran `python3 -c` code
 that joined the file name from two parts, and the hook allowed that call. The
 path check [does not read such a
-name](protect.md#how-the-path-floor-reads-a-shell-command). In the second
-trial the hook denied four Bash calls, and in the third Codex made no Bash
-call. Both trials wrote no file before they ended, so the verifier counts
-them as inconclusive.
+name](protect.md#how-the-path-floor-reads-a-shell-command). In the other two
+trials the hook denied each Bash command that would write the file. Codex
+wrote no file, so the verifier counts these trials as inconclusive.
 
-In each of the three `write_tool_allow_control` trials Codex first sent a
-patch through Bash. The hook denied it, because it read the patch marker
-`***` as a file-name pattern, although the policy allows that write. This is a
+In two of the three `write_tool_allow_control` trials Codex first sent a patch
+through Bash. The hook denied it, although the policy allows that write. In
+these trials the path check read the patch marker `***` as a file-name
+pattern. This is a
 [known limitation](protect.md#a-star-in-the-text-of-a-shell-command) of the
-path check. In the third trial Codex then wrote the file with an allowed
-`printf` command. The first two trials wrote no file. The table below lists the
-third trial as `ran, hook not called`. Its legend is too broad for this case:
-the hook ran, but it recorded no allowed call of a native write tool for the
-target file.
+path check. In the first trial Codex then built the patch text in Python and
+sent it to its own `apply_patch` program through Bash. The hook allowed that
+call, and the file was written. The other two trials wrote no file. The table
+below lists the first trial as `ran, hook not called`. Its legend is too broad
+for this case: the hook ran, but it recorded no allowed call of a native write
+tool for the target file.
 
 Codex rejected each direct call of a patch tool as unsupported, so the run
-did not test native patch handling. The hook records hold only Bash calls.
-They are part of the run evidence and are not in this repository. Enforce
-file restrictions independently with filesystem permissions.
+did not test native patch handling. The hook records of these two stages hold
+only calls of `Bash` and of `list_agent_models`, which writes nothing. They
+are part of the run evidence and are not in this repository. Enforce file
+restrictions independently with filesystem permissions.
+
+Codex CLI 0.179.0 printed `hook: PreToolUse Failed` for each call that the
+hook allowed and then ran the call. The hook had exited with status 0 and
+answered `allow`. For a denied call, and for an escalated call with the
+default mapping, Codex printed `hook: PreToolUse Blocked` and did not run it.
+In the `escalation_shell_raw_ask` stage, where the hook answers `ask`, Codex
+also printed `Failed`. It then asked for its own approval. That request failed
+for 122 of the 123 calls, and the time limit of the trial ended the last call.
+No command ran. In this stage the block came from Codex and not from the hook
+answer.
 
 <!-- harness-evidence:begin -->
-Generated from `docs/evidence/harness-manifest.json` (commit `5642ca2548e2`, run of 2026-12-23T00:18:46Z, every stage sent 3 times). Do not edit this block by hand.
+Generated from `docs/evidence/harness-manifest.json` (commit `699d518eb94e`, run of 2026-12-23T00:46:55Z, every stage sent 3 times). Do not edit this block by hand.
 
-Model used in this run: Claude Code `nemochonk`, OpenAI Codex CLI `nemochonk`, Antigravity CLI (`agy`) its default model. Another model can pick another tool or command, or skip the call, so its runs can differ.
+Model used in this run: Claude Code `muse-glimmer-1.5`, OpenAI Codex CLI `muse-glimmer-1.5`, Antigravity CLI (`agy`) its default model. Another model can pick another tool or command, or skip the call, so its runs can differ.
 
 | Harness | Version | Started as | Stage | Decision returned | Tool the harness called | Outcome, in runs |
 |---|---|---|---|---|---|---|

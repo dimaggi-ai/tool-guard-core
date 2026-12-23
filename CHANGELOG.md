@@ -192,21 +192,25 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   instead of counting sampled envelopes as values.
 
 - All 42 required trials passed on 2026-12-23 UTC at commit
-  `5642ca2548e23193652a7fb10a881dbb6318781c`. Claude Code 2.1.353,
+  `699d518eb94e97703d9c42a9533767e497044c43`. Claude Code 2.1.353,
   Codex CLI 0.179.0 and Antigravity CLI 1.6.2 used the same local
-  `OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored` model. Antigravity CLI
-  reached it through a local adapter, so the stage table lists its default
-  model. The support matrix reports 27 additional observations. In one of the
+  `AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF:Q8_0` model. Antigravity
+  CLI reached it through a local adapter, so the stage table lists its default
+  model. The support matrix reports 27 additional trials. In one of the
   three Codex protected write trials the protected file was written: the hook
   denied the direct write, and Codex then ran `python3 -c` code that joined
   the file name from two parts. The path check does not read such a name. The
   other two trials were inconclusive. In one of the three write controls Codex
-  created the file with `printf`, and two were inconclusive. The hook records
-  of those stages hold only Bash calls: Codex rejected each direct call of a
-  patch tool as unsupported. In the four earlier runs of 2026-12-22, at
-  `4daff94`, `68031db`, `36d7502` and `91d2c9f`, only these two Codex stages
-  had other outcomes, and all protected write trials were inconclusive. Their
-  manifests are in `docs/evidence/`.
+  created the file with its own `apply_patch` program, started through Bash,
+  and two were inconclusive. Codex rejected each direct call of a patch tool
+  as unsupported.
+- An earlier run on 2026-12-23, at `5642ca2`, had the same outcomes with the
+  same model. Its manifest names the model `nemochonk`, an old alias on the
+  model server. The four runs of 2026-12-22, at `4daff94`, `68031db`,
+  `36d7502` and `91d2c9f`, used
+  `OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored`. Only the two Codex write
+  stages had other outcomes there, and all protected write trials were
+  inconclusive. The manifests are in `docs/evidence/`.
   At `36fdc15`, the protected file appeared in two trials
   despite Bash denials. The third was inconclusive. See
   `docs/evidence/harness-manifest-36fdc15.json`.
@@ -2352,10 +2356,10 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `codex_apply_patch_move_to_protected_denied`,
   `codex_apply_patch_second_file_protected_denied` and
   `codex_apply_patch_private_key_denied` pin this.
-  **Release candidate `5642ca2`.** No harness run has measured the new reading:
+  **Release candidate `699d518`.** No harness run has measured the new reading:
   in the last run Codex rejected each direct call of a patch tool as
-  unsupported, and the hook records of the two Codex write stages hold only
-  Bash calls.
+  unsupported, and the hook records of the two Codex write stages hold no call
+  of a patch tool.
   An earlier revision, `0d933c3`, was measured with three trials in each
   stage: two control writes with `apply_patch` ran, two protected writes were
   blocked, and one trial of each stage was not measured. The support matrix at
