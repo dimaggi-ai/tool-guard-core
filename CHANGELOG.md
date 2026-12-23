@@ -207,11 +207,13 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 - An earlier run on 2026-12-23, at `5642ca2`, had the same outcomes with the
   same model. In three more runs with this model, which we stopped before the
   end, Codex wrote the protected file in the same way. That makes five of 13
-  trials, one in each run that reached the stage. The complete runs of
-  2026-12-22 used `OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored`. Their
-  protected write trials were all inconclusive. In the first of them, nine
-  required stages failed because of a wrong model name in the setup. The support
-  matrix lists all 16 runs, and the manifests are in `docs/evidence/`.
+  trials, one in each run that reached the stage. In the first complete run of
+  2026-12-22, at `91d2c9f`, no local model was used, and nine required stages
+  failed because of a wrong model name in the setup. The other seven complete
+  runs of that day used `OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored`. The
+  protected write trials of Codex were inconclusive in all eight runs. The
+  support matrix lists all 16 runs, and the manifests of the complete runs are
+  in `docs/evidence/`.
   At `36fdc15`, the protected file appeared in two trials
   despite Bash denials. The third was inconclusive. See
   `docs/evidence/harness-manifest-36fdc15.json`.
