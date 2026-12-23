@@ -20,11 +20,15 @@ agent runtime) can use.
 ## Run it
 
 ```sh
-# 1. From the repo root, start a Tool Guard proxy.
+# 1. From the repo root, build and start a Tool Guard proxy with refund_cap.yaml.
+#    Note: pointing -policy-dir at the full ./policies directory also loads
+#    policies/irreversibility_floor.yaml, which classifies issue_refund as
+#    irreversible and escalates even the $85 refund below.
 make build
+mkdir -p /tmp/mcp-policies && cp policies/refund_cap.yaml /tmp/mcp-policies/
 ./bin/tg-proxy \
   -listen 127.0.0.1:9090 \
-  -policy-dir ./policies \
+  -policy-dir /tmp/mcp-policies \
   -audit-log /tmp/mcp.jsonl &
 
 # 2. Build and run the MCP server.
@@ -55,10 +59,12 @@ Output (one JSON-RPC response per request line):
 {"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"DENIED BY POLICY: Denied by: [rule-amount-cap] ..."}],"isError":true}}
 ```
 
-The first refund ($85) passes the cap; the second ($1500) is denied
-by `policies/refund_cap.yaml`. The MCP client sees both as proper
-tool-call responses — `isError: false` for allowed, `isError: true`
-for denied.
+The first refund ($85) passes `policies/refund_cap.yaml`; the second
+($1500) is denied by `policies/refund_cap.yaml`. (If you load the entire
+`./policies` directory instead, `policies/irreversibility_floor.yaml` also
+applies and escalates the $85 refund with `ESCALATED FOR HUMAN APPROVAL`.)
+The MCP client sees both as proper tool-call responses — `isError: false` for
+allowed, `isError: true` for denied or escalated.
 
 ## Connect it to Claude Desktop / Continue.dev
 

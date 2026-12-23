@@ -84,9 +84,6 @@ class ToolGuardCallbackHandler(_Base):  # type: ignore[misc]
         # silently doesn't happen. Verified against the installed
         # langchain-core wheel, not assumed from the docs.
         self.raise_error = True
-        # Override framework stamps
-        client.framework = Framework.LANGGRAPH
-        client.integration_type = IntegrationType.LANGGRAPH_MIDDLEWARE
         self._client = client
         self._tool_groups = tool_groups or {}
 
@@ -115,8 +112,12 @@ class ToolGuardCallbackHandler(_Base):  # type: ignore[misc]
             parameters = {"input": str(input_str)}
 
         # evaluate() raises ToolDenied / ToolEscalated automatically.
+        # Pass framework / integration_type per call so the caller's shared
+        # ToolGuard instance is never mutated in place.
         self._client.evaluate(
             tool_name=tool_name,
             parameters=parameters,
             tool_group=tool_group,
+            framework=Framework.LANGGRAPH,
+            integration_type=IntegrationType.LANGGRAPH_MIDDLEWARE,
         )

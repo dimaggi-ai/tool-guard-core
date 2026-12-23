@@ -184,6 +184,36 @@ func TestJudgeSafeVerdictsRecordedAndCounted(t *testing.T) {
 	}
 }
 
+// An evaluator made with a key uses it, and one made with an empty key records
+// no hash, whatever key the process has.
+func TestEvaluatorJudgeKey(t *testing.T) {
+	t.Cleanup(func() { SetJudgeInputKey(nil) })
+	withLLMHook(t, func(context.Context, string, string, []string, string) (*llmguard.ClassifyResult, error) {
+		return &llmguard.ClassifyResult{Category: "safe", Confidence: 1}, nil
+	})
+	const cmd = "ls -la"
+	own := []byte(strings.Repeat("a", 32))
+	process := []byte(strings.Repeat("b", 32))
+	bound, off := NewEvaluatorWithJudgeKey(own), NewEvaluatorWithJudgeKey(nil)
+	for _, key := range [][]byte{nil, process} {
+		SetJudgeInputKey(key)
+		record := func(e *Evaluator) domain.JudgeRecord {
+			return onlyJudgeRecord(t, e.Evaluate(judgeEnvelope(cmd), []domain.Policy{judgePolicy("", 0)}, domain.PolicyModeEnforcement))
+		}
+		if r := record(bound); r.InputHMAC != JudgeInputHMAC(own, cmd, "") || r.InputKeyID != JudgeInputKeyID(own) {
+			t.Errorf("process key %q: record has %q/%q", key, r.InputHMAC, r.InputKeyID)
+		}
+		if r := record(off); r.InputHMAC != "" || r.InputKeyID != "" {
+			t.Errorf("process key %q: record without a key has %q/%q", key, r.InputHMAC, r.InputKeyID)
+		}
+	}
+	own[0] = 'x' // the evaluator keeps a copy
+	r := onlyJudgeRecord(t, bound.Evaluate(judgeEnvelope(cmd), []domain.Policy{judgePolicy("", 0)}, domain.PolicyModeEnforcement))
+	if want := JudgeInputHMAC([]byte(strings.Repeat("a", 32)), cmd, ""); r.InputHMAC != want {
+		t.Errorf("record has %q after the caller changed its slice, want %q", r.InputHMAC, want)
+	}
+}
+
 // TestJudgeInputHMAC: the input hash is keyed, stable for one key across
 // restarts (a fresh SetJudgeInputKey with the same key), different under
 // another key, and not the plain SHA-256 of the input.

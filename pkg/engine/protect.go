@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -18,7 +19,6 @@ import (
 
 	"github.com/dimaggi-ai/tool-guard-core/internal/shelltool"
 	"github.com/dimaggi-ai/tool-guard-core/pkg/domain"
-	"github.com/dimaggi-ai/tool-guard-core/pkg/engine/internal/mainfloor"
 )
 
 // ViolatesProtectedPaths reports whether a write-capable tool call targets
@@ -75,6 +75,8 @@ func ViolatesProtectedPaths(env *domain.ActionEnvelope, prefixes []string) (bool
 		hit    bool
 		reason string
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), protectBudget)
+	defer cancel()
 	done := make(chan verdict, 1)
 	protectRunning.Add(1)
 	go func() {
@@ -85,34 +87,27 @@ func ViolatesProtectedPaths(env *domain.ActionEnvelope, prefixes []string) (bool
 			}
 		}()
 		check := func(env *domain.ActionEnvelope) (bool, string) {
-			hit, reason := violatesProtectedPaths(env, prefixes)
-			if !hit {
-				// The floor: the protected-path check of commit 22ed838,
-				// frozen. A call it denies is denied, with its reason, so
-				// this check never allows a command text that 22ed838
-				// denies for a protected path. It runs only when the check
-				// above allows: a deny is final, and 22ed838 is slow on
-				// some inputs that the check above denies at once. A Bash
-				// command of programs that write no file (floorSkips)
-				// skips it: 22ed838 times out on some of them.
-				if !floorSkips(env) {
-					hit, reason = mainfloor.ViolatesProtectedPaths(floorEnvelope(env), prefixes)
-				}
+			if ctx.Err() != nil {
+				return true, fmt.Sprintf("protected path: the check did not end in %s, so the call is denied by -protect-paths", protectBudget)
 			}
-			if hit {
+			hit, reason := violatesProtectedPathsCtx(ctx, env, prefixes)
+			if hit && ctx.Err() == nil {
 				// Name the protected path and the word that reached it,
 				// not whatever text the check that fired returned.
 				params := parseParams(env.Parameters)
-				reason = explainShellReason(reason, firstString(params, "command", "cmd"), prefixes, paramWorkDirs(params))
+				reason = explainShellReason(reason, firstString(params, "command", "cmd"), prefixes, envelopeWorkDirs(env, params))
 			}
 			return hit, reason
 		}
 		// A Bash command that starts with literal assignments
 		// (`S=/tmp/out; make > $S/log`) is checked as the two texts it can
 		// be: each use holding the assigned value, and each use empty. Both
-		// go through both checks, and a deny of either stands. Any other
+		// go through the check, and a deny of either stands. Any other
 		// call is checked as written.
 		for _, reading := range assignReadingEnvelopes(env, prefixes) {
+			if ctx.Err() != nil {
+				return
+			}
 			if hit, reason := check(reading); hit {
 				done <- verdict{hit, reason}
 				return
@@ -123,7 +118,7 @@ func ViolatesProtectedPaths(env *domain.ActionEnvelope, prefixes []string) (bool
 	select {
 	case v := <-done:
 		return v.hit, v.reason
-	case <-time.After(protectBudget):
+	case <-ctx.Done():
 		return true, fmt.Sprintf("protected path: the check did not end in %s, so the call is denied by -protect-paths", protectBudget)
 	}
 }
@@ -368,7 +363,29 @@ func pathReadings(p string, dirs []string) []string {
 	return out
 }
 
+// envelopeWorkDirs returns the working directories reported by the envelope
+// (env.Cwd) and its parameters (paramWorkDirs), excluding the process CWD
+// which is always checked as the base reading.
+func envelopeWorkDirs(env *domain.ActionEnvelope, params map[string]interface{}) []string {
+	dirs := paramWorkDirs(params)
+	if env != nil {
+		if cwd := strings.TrimSpace(env.Cwd); cwd != "" && !containsString(dirs, cwd) {
+			if wd, err := fsGetwd(); err != nil || stdpath.Clean(cwd) != filepath.ToSlash(wd) {
+				dirs = append([]string{cwd}, dirs...)
+			}
+		}
+	}
+	return dirs
+}
+
 func violatesProtectedPaths(env *domain.ActionEnvelope, prefixes []string) (bool, string) {
+	return violatesProtectedPathsCtx(context.Background(), env, prefixes)
+}
+
+func violatesProtectedPathsCtx(ctx context.Context, env *domain.ActionEnvelope, prefixes []string) (bool, string) {
+	if ctx.Err() != nil {
+		return true, fmt.Sprintf("protected path: the check did not end in %s, so the call is denied by -protect-paths", protectBudget)
+	}
 	clean := expandPrefixes(prefixes)
 	if len(clean) == 0 {
 		return false, ""
@@ -376,7 +393,7 @@ func violatesProtectedPaths(env *domain.ActionEnvelope, prefixes []string) (bool
 
 	params := parseParams(env.Parameters)
 	tool := strings.ToLower(strings.TrimSpace(env.ToolName))
-	dirs := paramWorkDirs(params)
+	dirs := envelopeWorkDirs(env, params)
 
 	// File-target tools: write / edit / notebookedit and any tool whose
 	// params carry a file_path / path (including arrays and one level of
@@ -385,6 +402,9 @@ func violatesProtectedPaths(env *domain.ActionEnvelope, prefixes []string) (bool
 	// legitimate read of the policy dir.
 	if isFileWriteTool(tool) {
 		for _, fp := range collectFilePaths(params) {
+			if ctx.Err() != nil {
+				return true, fmt.Sprintf("protected path: the check did not end in %s, so the call is denied by -protect-paths", protectBudget)
+			}
 			// A path through another process's working directory or an
 			// open descriptor names a directory not known here.
 			rest, self := selfCwdRest(fp)
@@ -405,6 +425,9 @@ func violatesProtectedPaths(env *domain.ActionEnvelope, prefixes []string) (bool
 				}
 			}
 			for _, reading := range readings {
+				if ctx.Err() != nil {
+					return true, fmt.Sprintf("protected path: the check did not end in %s, so the call is denied by -protect-paths", protectBudget)
+				}
 				if linkIntoProc(reading) {
 					return true, fmt.Sprintf("protected path: write through %s denied by -protect-paths (directory not known)", shortRaw(reading))
 				}
@@ -445,8 +468,8 @@ func violatesProtectedPaths(env *domain.ActionEnvelope, prefixes []string) (bool
 	groupShell := !shellTool && strings.EqualFold(strings.TrimSpace(env.ToolGroup), "shell") && isFileWriteTool(tool)
 	if shellTool || groupShell {
 		if cmd := firstString(params, "command", "cmd"); cmd != "" {
-			hit, target := shellTouchesProtectedRec(cmd, clean, 0, nil, dirs)
-			if hit && groupShell && !commandTextNamesProtected(cmd, clean, dirs) {
+			hit, target := shellTouchesProtectedRecCtx(ctx, cmd, clean, 0, nil, dirs)
+			if hit && groupShell && ctx.Err() == nil && !commandTextNamesProtected(cmd, clean, dirs) {
 				hit = false
 			}
 			if hit {
@@ -900,7 +923,14 @@ const maxShellSubstDepth = 8
 // the directories found in the command around it. work are the directories
 // the tool call says it runs in.
 func shellTouchesProtectedRec(cmd string, prefixes []string, depth int, inherited, work []string) (bool, string) {
-	if hit, reason := shellTouchesProtectedPOSIX(cmd, prefixes, depth, inherited, work); hit {
+	return shellTouchesProtectedRecCtx(context.Background(), cmd, prefixes, depth, inherited, work)
+}
+
+func shellTouchesProtectedRecCtx(ctx context.Context, cmd string, prefixes []string, depth int, inherited, work []string) (bool, string) {
+	if ctx.Err() != nil {
+		return true, "check time limit reached"
+	}
+	if hit, reason := shellTouchesProtectedPOSIXCtx(ctx, cmd, prefixes, depth, inherited, work); hit {
 		return true, reason
 	}
 	// The tokenizer reads a here-document body in line, as written. In an
@@ -910,13 +940,19 @@ func shellTouchesProtectedRec(cmd string, prefixes []string, depth int, inherite
 	if depth < maxShellSubstDepth && strings.Contains(cmd, "<<") {
 		if _, docs, ok := splitHereDocs(cmd); ok {
 			for _, d := range docs {
+				if ctx.Err() != nil {
+					return true, "check time limit reached"
+				}
 				if text := d.text(); d.expands && text != d.body {
-					if hit, reason := shellTouchesProtectedRec(text, prefixes, depth+1, inherited, work); hit {
+					if hit, reason := shellTouchesProtectedRecCtx(ctx, text, prefixes, depth+1, inherited, work); hit {
 						return true, reason
 					}
 				}
 			}
 		}
+	}
+	if ctx.Err() != nil {
+		return true, "check time limit reached"
 	}
 	if depth == 0 && inherited == nil {
 		if hit, reason := netCheck(cmd, prefixes, work); hit {
@@ -928,7 +964,10 @@ func shellTouchesProtectedRec(cmd string, prefixes []string, depth int, inherite
 	// command names and paths used by POSIX shells running on Windows.
 	if runtime.GOOS == "windows" && depth == 0 && strings.Contains(cmd, `\`) {
 		for _, text := range windowsNativeTexts(cmd) {
-			if hit, reason := shellTouchesProtectedPOSIX(text, prefixes, depth, inherited, work); hit {
+			if ctx.Err() != nil {
+				return true, "check time limit reached"
+			}
+			if hit, reason := shellTouchesProtectedPOSIXCtx(ctx, text, prefixes, depth, inherited, work); hit {
 				return true, reason
 			}
 		}
@@ -937,6 +976,13 @@ func shellTouchesProtectedRec(cmd string, prefixes []string, depth int, inherite
 }
 
 func shellTouchesProtectedPOSIX(cmd string, prefixes []string, depth int, inherited, work []string) (bool, string) {
+	return shellTouchesProtectedPOSIXCtx(context.Background(), cmd, prefixes, depth, inherited, work)
+}
+
+func shellTouchesProtectedPOSIXCtx(ctx context.Context, cmd string, prefixes []string, depth int, inherited, work []string) (bool, string) {
+	if ctx.Err() != nil {
+		return true, "check time limit reached"
+	}
 	toks := tokenizeShellZsh(cmd)
 	frags, homeAlts, over := shellFragments(cmd)
 	if over {
@@ -944,13 +990,18 @@ func shellTouchesProtectedPOSIX(cmd string, prefixes []string, depth int, inheri
 	}
 	// Directories a relative path is also read under (protectedBases). The
 	// order of the commands is not followed, so this can add a deny and
-	// cannot remove one. A command that names more directories than this
-	// list holds is judged by the net (netCheck).
-	bases := protectedBases(toks, frags, homeAlts, append(append([]string{}, inherited...), work...), prefixes)
+	// cannot remove one. Never evaluate writes against a partial list.
+	bases, overflow := protectedBases(toks, frags, homeAlts, append(append([]string{}, inherited...), work...), prefixes)
+	if overflow {
+		return true, netDirsReason
+	}
 	if hit, target := shellTokensTouchProtected(toks, prefixes, depth, "", bases); hit {
 		return true, target
 	}
 	for _, base := range bases {
+		if ctx.Err() != nil {
+			return true, "check time limit reached"
+		}
 		if hit, target := shellTokensTouchProtected(toks, prefixes, depth, base, bases); hit {
 			return true, target
 		}
@@ -1093,7 +1144,10 @@ func commandTextNamesProtectedText(cmd string, prefixes, work []string) bool {
 	if over {
 		return true
 	}
-	bases := protectedBases(toks, frags, homeAlts, work, prefixes)
+	bases, overflow := protectedBases(toks, frags, homeAlts, work, prefixes)
+	if overflow {
+		return true
+	}
 	if commandNamesProtected(toks, frags, bases, work, homeAlts, prefixes) != "" || netNames(cmd, prefixes, bases) != "" ||
 		homeBuiltNamesProtected(cmd, toks, prefixes) != "" {
 		return true

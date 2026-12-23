@@ -49,13 +49,20 @@ hook -policy <absolute-policy> -agent-id tool-guard-claude \
   -protect-path <absolute-pristine-backup> \
   -protect-path <absolute-managed-state> \
   -protect-path <absolute-audit-directory> \
+  -protect-path <absolute-tg-binary> \
   -protect-read-path <absolute-policy> \
   -protect-read-path <absolute-managed-state> \
   -protect-read-path <absolute-pristine-backup> \
   -protect-read-path <absolute-audit-directory> \
+  -protect-read-path <home>/.ssh \
+  -protect-read-path <home>/.aws \
+  -protect-read-path <home>/.gnupg \
+  -protect-read-path <home>/.config/gh \
   -protect-self \
   -fail-closed-tools bash,powershell,write,edit,notebookedit \
-  -audit-log <absolute-audit-log>
+  -fail-closed-groups shell,filesystem_writes,network_egress \
+  -audit-log <absolute-audit-log> \
+  -audit-rotate-bytes 1048576
 ```
 
 The default installation creates:
@@ -160,8 +167,15 @@ A protected path blocks a write that reaches it. The floor follows the parts of 
 command a shell would treat as a target: redirections, copy and move operands,
 `tee`, `install`, `sed -i`, and a name the command itself assigned to a literal
 path. What it cannot read, it refuses, so an unusual command is a denial rather
-than a pass. Three reading rules are worth knowing, because they decide what
-looks like a path:
+than a pass. Program code is the exception. The check reads a path that is
+written out in `python3 -c` code. It does not read a name that the code joins
+from parts, except the home paths described below: it denies
+`open('protected.txt', 'w')` and allows `open('prot' + 'ected.txt', 'w')`. In
+six of 16 trials with one local model, Codex CLI wrote a protected file with
+Python code that joined the name from parts, after the hook had denied the
+direct write. Protect such a file with filesystem permissions too.
+
+Three reading rules decide what looks like a path:
 
 - **A bracket expression matches one character**, and also its own text, because
   a pattern that matches no file stays literal in the shell. So
@@ -180,7 +194,8 @@ looks like a path:
   an unbalanced quote. A write through such a name is judged unresolved and
   refused.
 
-Two interruptions remain measured and accepted. `tr '[:alpha:]' '[:digit:]' < f`
+Besides [a star in the text of a shell command](#a-star-in-the-text-of-a-shell-command),
+two other interruptions remain measured and accepted. `tr '[:alpha:]' '[:digit:]' < f`
 and a pattern that holds quotes inside a bracket, such as
 `rg -o "model[\"']?[:=] ?[\"']?gpt-[a-z0-9.-]+" review.log`, are read as
 file-name patterns, because the text of a word is read without tracking quotes —
@@ -233,6 +248,50 @@ code the check does not parse, such as `os.system("…")` in `python -c`,
 `system("…")` in `awk` or a `make --eval` recipe, counts only by the protected
 paths written in it; a write there through a name the check cannot read is not
 denied, and the policy decides that command.
+
+### A star in the text of a shell command
+
+The check can deny a harmless shell command because its text holds a bare
+star, such as `*` or `***`. It reads the star as a file-name pattern even where
+no shell expands it, for example in a here-document or in a quoted argument of
+`python3 -c`. The star can then match a protected path that sits directly in a
+directory that the check reads, such as:
+
+- the working directory;
+- a directory that a word of the command names, even if it does not exist;
+- the home directory, when the command contains a `~` or a `cd` without an
+  argument, and in some commands that contain `$HOME`.
+
+The pattern `**`, as in `python3 -c 'print(2 ** 3)'`, can also match a protected
+path in a subdirectory. A longer pattern, such as `*.yaml` or `src/*`, can match
+too. A `?` stands for one character of a file name, so
+`git commit -m 'why ????'` is denied with a protected `.env` in the working
+directory.
+
+These examples were denied with a protected `.env` in the working directory:
+
+- `python3 -c 'print(2 * 3)'`
+- `psql -c 'SELECT * FROM t;'`
+- `git commit -m '* fix'`
+- a here-document with the Markdown bullet `* one`
+- a patch sent through the shell, because its markers start with `***`
+
+By default, `tg protect claude` and the example wrapper both protect paths
+directly in the home directory. With either of them,
+`git commit -m '* fix HEAD~1'` is denied in any working directory.
+
+The path check of 0.8.1 did not deny these commands. The refusal stays in 0.9.0
+because the same reading denies `sh -c 'rm *'` and a `bash` here-document that
+holds `rm *`.
+
+To avoid the refusal, keep the star out of the shell command:
+
+- use the write or patch tool of the harness;
+- or put the text in a file with that tool and pass the file, as in
+  `python3 script.py`, `psql -f q.sql` or `git commit -F msg.txt`.
+
+The check reads the directory where the call runs. Full paths and a `cd` inside
+the command do not help when that directory holds the protected path.
 
 ## Read mediation
 

@@ -725,10 +725,10 @@ func walkUpgradeZip(archive []byte, assetName string, take func(string, int64, i
 		case !mode.IsRegular():
 			return fmt.Errorf("archive %s has an entry %q of unsupported type %s", assetName, f.Name, mode.Type())
 		}
-		total += f.UncompressedSize64
-		if total > upgradeMaxUncompressed {
+		if f.UncompressedSize64 > upgradeMaxUncompressed || total > upgradeMaxUncompressed-f.UncompressedSize64 {
 			return fmt.Errorf("archive %s expands to more than %d bytes", assetName, upgradeMaxUncompressed)
 		}
+		total += f.UncompressedSize64
 		base, top := upgradeEntryBase(f.Name)
 		if !top {
 			continue
@@ -806,16 +806,15 @@ func writeStagedBinary(t upgradeTarget, b []byte) (string, error) {
 	if _, err := f.Write(b); err != nil {
 		return fail(fmt.Errorf("write %s: %w", name, err))
 	}
+	if err := f.Chmod(t.mode); err != nil {
+		return fail(fmt.Errorf("chmod %s: %w", name, err))
+	}
 	if err := f.Sync(); err != nil {
 		return fail(fmt.Errorf("sync %s: %w", name, err))
 	}
 	if err := f.Close(); err != nil {
 		os.Remove(name)
 		return "", fmt.Errorf("close %s: %w", name, err)
-	}
-	if err := os.Chmod(name, t.mode); err != nil {
-		os.Remove(name)
-		return "", fmt.Errorf("chmod %s: %w", name, err)
 	}
 	return name, nil
 }

@@ -84,29 +84,38 @@ Notes:
   denies the call that crosses the line. Only calls that actually proceed
   (allow / flag) are recorded into the window — denied attempts never
   inflate it.
-- The proxy **never overwrites** a caller-supplied `agent_velocity`
-  block. If you already compute rolling totals from a ledger, keep
-  sending them and leave `-velocity-track` off; the two are mutually
-  exclusive per request.
-- State is in-memory, keyed by `-velocity-key-by` (agent_id by default),
-  bounded (100k keys, 30-min idle eviction) exactly like the rate
-  limiter. It does **not** survive a restart — for durable cross-restart
-  aggregates, supply the totals yourself. `tg_proxy_velocity_keys` in
-  `/metrics` reports the live key count.
+- With the flag on, the proxy **always replaces** the monetary fields of
+  `agent_velocity`, so a caller cannot send a sum of 0 to pass a cap. If you
+  already compute rolling totals from a ledger, keep sending them and leave
+  `-velocity-track` off. The proxy does not track `token_count_*` and
+  `llm_cost_usd_*`; it keeps the values the caller sent.
+- State is in-memory, keyed by `-velocity-key-by` (agent_id by default). It
+  does **not** survive a restart. For totals that survive one, supply them
+  yourself. `tg_proxy_velocity_keys` in `/metrics` reports the live key count.
+- The state is bounded at 100,000 keys. A new key above that limit replaces
+  a key that had no calls for 24 hours. If there is no such key, new keys share
+  one window: the proxy evaluates their calls one at a time, and their sums can
+  be too high. For up to 25 hours after the shared window was last used, every
+  key that gets a new window also counts the shared amounts, because its own
+  earlier amounts can be among them. When a key has more than 20,000
+  actions in 24 hours, the proxy adds up the actions of each 10-second slot: a
+  sum can then include an amount up to 10 seconds too long, and no amount is
+  lost.
 
 ### Docker / Kubernetes
 
 The shipped `Dockerfile` produces a distroless-nonroot image with
-`tg-proxy` as the default entrypoint. Multi-stage; final image is
-~10 MB statically linked.
+`tg-proxy` as the default entrypoint and `tg` also on `PATH`. Multi-stage;
+the final image is ~37 MB (~12 MB `tg-proxy` + ~23 MB `tg` statically linked
+on `distroless/static-debian12:nonroot`).
 
 ```sh
-docker build -t ghcr.io/dimaggi-ai/tool-guard-core:0.8.1 .
+docker build -t tool-guard-core:0.9.0 .
 docker run --rm \
   -p 9090:9090 \
   -v "$(pwd)/policies:/policies:ro" \
   -v "$(pwd)/audit:/var/lib/tg" \
-  ghcr.io/dimaggi-ai/tool-guard-core:0.8.1 \
+  tool-guard-core:0.9.0 \
   -policy-dir /policies \
   -audit-log /var/lib/tg/decisions.jsonl \
   -listen :9090
@@ -207,9 +216,9 @@ The full flag list, copied from `tg-proxy -help`:
     (default "agent_id")
 -velocity-track
     compute a sliding-window monetary velocity (1h/24h sum + count) per key
-    and inject it into context.verified.agent_velocity before evaluation —
-    closes the amount-fragmentation bypass. Never overwrites a caller-supplied
-    agent_velocity block (a real ledger stays authoritative).
+    and overwrite the monetary fields of context.verified.agent_velocity
+    before evaluation — closes the amount-fragmentation bypass. Leave it off
+    if you supply the totals from your own ledger.
 -velocity-key-by string
     envelope field to key velocity windows on: agent_id | session_id | org_id
     (default "agent_id")
@@ -217,6 +226,8 @@ The full flag list, copied from `tg-proxy -help`:
     path to a tools.yaml function classification registry
 -approver-token string
     static bearer token required on POST /escalations/<id>/approve|deny
+    and on POST /reload; empty disables the escalation endpoints and
+    leaves /reload without a token
 -approver-token-file string
     read the approver token from this file instead of the command line
     (keeps it out of /proc cmdline); mutually exclusive with -approver-token

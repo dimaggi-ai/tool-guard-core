@@ -17,8 +17,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
+	"github.com/dimaggi-ai/tool-guard-core/internal/jsoncheck"
 	"github.com/dimaggi-ai/tool-guard-core/internal/shelltool"
 	"github.com/dimaggi-ai/tool-guard-core/pkg/domain"
 	"github.com/dimaggi-ai/tool-guard-core/pkg/engine"
@@ -347,13 +347,22 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 		return "allow", ""
 	}
 	// failUnattributable is the on-error decision when we CANNOT identify the
-	// tool (unreadable / oversized / malformed stdin, or a flag parse error).
-	// If ANY fail-closed mode is engaged, deny: an unparseable PreToolUse
-	// payload cannot be proven non-destructive. The default set of groups
-	// counts as engaged; only -fail-open (or shadow mode) allows here.
+	// tool (unreadable / oversized / malformed stdin, dual toolCall+tool_name,
+	// or missing tool_name). If ANY fail-closed mode is engaged OR any
+	// protected path floor is configured, deny: an unattributable PreToolUse
+	// payload cannot be proven non-destructive and must not bypass protected
+	// paths even in -mode shadow or -fail-open.
+	hasProtectedPaths := *protectSelf ||
+		len(splitCSVPaths(*protectPaths)) > 0 ||
+		len(protectPath) > 0 ||
+		len(splitCSVPaths(*protectReadPaths)) > 0 ||
+		len(protectReadPath) > 0
 	failUnattributable := func(why string) (string, string) {
 		if dispatching || *failClosed || len(failTools) > 0 || len(failGroups) > 0 {
 			return "deny", fmt.Sprintf("Tool Guard hook could not read/parse the tool call (%s); failing closed (fail-closed engaged)", why)
+		}
+		if hasProtectedPaths {
+			return "deny", fmt.Sprintf("Tool Guard hook could not read/parse the tool call (%s); protected paths are configured, so failing closed", why)
 		}
 		return "allow", ""
 	}
@@ -477,9 +486,9 @@ func runHookCall(args []string, stdin io.Reader, g *hookGate) int {
 	if in.ToolCall != nil {
 		if rawIn := bytes.TrimSpace(in.ToolInput); strings.TrimSpace(in.ToolName) != "" || (len(rawIn) > 0 && string(rawIn) != "null") {
 			// Two tool calls in one payload: which one the harness runs
-			// is not known.
+			// is not known. Keep dialect (dialectBoth under auto) so either
+			// harness contract reads the decision.
 			d, reason := failUnattributable("the payload holds a toolCall object and tool_name or tool_input")
-			dialect = resolveHookDialect(*dialectStr, true)
 			emitAudited(d, reason, nil)
 			return 0
 		}
@@ -1136,94 +1145,19 @@ func argsRequestFailOpen(fs *flag.FlagSet, args []string) bool {
 
 // maxHookJSONDepth is the deepest nesting hookDuplicateKey reads; a deeper
 // payload is an error.
-const maxHookJSONDepth = 10000
+const maxHookJSONDepth = jsoncheck.DefaultMaxDepth
 
 // hookDuplicateKey returns an error when one object of the hook input holds
 // a key two times, at any depth. In the top-level object and in toolCall,
 // which encoding/json decodes into struct fields, two keys equal in another
 // letter case (tool_name, Tool_Name) count too: both fill the same field.
-// The approach is the one of checkDuplicateKeys in pkg/audit.
 func hookDuplicateKey(raw []byte) error {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	return hookWalkJSON(dec, 0, true)
-}
-
-func hookWalkJSON(dec *json.Decoder, depth int, foldCase bool) error {
-	if depth > maxHookJSONDepth {
-		return fmt.Errorf("nesting deeper than %d", maxHookJSONDepth)
-	}
-	tok, err := dec.Token()
-	if err != nil {
-		return err
-	}
-	delim, ok := tok.(json.Delim)
-	if !ok {
-		return nil
-	}
-	switch delim {
-	case '[':
-		for dec.More() {
-			if err := hookWalkJSON(dec, depth+1, false); err != nil {
-				return err
-			}
-		}
-	case '{':
-		seen := map[string]bool{}
-		folded := map[string]string{}
-		for dec.More() {
-			keyTok, err := dec.Token()
-			if err != nil {
-				return err
-			}
-			key, _ := keyTok.(string)
-			if seen[key] {
-				return fmt.Errorf("the key %q two times in one object", key)
-			}
-			seen[key] = true
-			if foldCase {
-				f := hookFoldKey(key)
-				if other, dup := folded[f]; dup {
-					return fmt.Errorf("the keys %q and %q, which are read as one field", other, key)
-				}
-				folded[f] = key
-			}
-			childFold := depth == 0 && strings.EqualFold(key, "toolCall")
-			if err := hookWalkJSON(dec, depth+1, childFold); err != nil {
-				return err
-			}
-		}
-	}
-	// The closing delimiter.
-	_, err = dec.Token()
-	return err
-}
-
-// hookFoldKey folds a key the way encoding/json compares a key with a struct
-// field name: ASCII letters in upper case, and every other letter as the
-// smallest rune of its Unicode fold orbit (the Kelvin sign K is "K", the long
-// s is "S"). A copy of foldJSONKey in pkg/audit.
-func hookFoldKey(key string) string {
-	var b strings.Builder
-	for _, r := range key {
-		if r < utf8.RuneSelf {
-			if 'a' <= r && r <= 'z' {
-				r -= 'a' - 'A'
-			}
-			b.WriteRune(r)
-			continue
-		}
-		for {
-			r2 := unicode.SimpleFold(r)
-			if r2 <= r {
-				r = r2
-				break
-			}
-			r = r2
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
+	return jsoncheck.CheckDuplicateKeys(raw, jsoncheck.Options{
+		MaxDepth: maxHookJSONDepth,
+		FoldCase: func(path []string) bool {
+			return len(path) == 0 || (len(path) == 1 && strings.EqualFold(path[0], "toolCall"))
+		},
+	})
 }
 
 // hookInput is the PreToolUse stdin object. tool_input is kept raw so the
@@ -2005,7 +1939,12 @@ func newHookEnvelopeSet(env *domain.ActionEnvelope, raw json.RawMessage, cwd str
 		// When the keys 22ed838 read (command, input, patch) name no file,
 		// that version checked the call unchanged. That check stays, next
 		// to the envelope of each file, and the strictest decision wins.
-		if applyPatchMainKeysNameFiles(env) {
+		// Also keep the base envelope whenever the caller supplied explicit
+		// file_path or content keys so applyPatchPlanFor cannot drop
+		// caller-supplied file_path or overwrite caller-supplied content.
+		_, hasCallerFilePath := s.baseParams["file_path"]
+		_, hasCallerContent := s.baseParams["content"]
+		if applyPatchMainKeysNameFiles(env) && !hasCallerFilePath && !hasCallerContent {
 			s.withBase = false
 			s.truncated = false
 		}

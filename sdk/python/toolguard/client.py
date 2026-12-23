@@ -25,6 +25,7 @@ import json
 import os
 import subprocess
 import tempfile
+import urllib.parse
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -35,9 +36,11 @@ from toolguard.types import (
     ActionTaken,
     Decision,
     EnvelopeContext,
+    Escalation,
     EvaluationResult,
     Framework,
     IntegrationType,
+    PolicyMode,
 )
 
 
@@ -47,6 +50,65 @@ _EXITCODE_DECISION: dict[int, str] = {
     3: Decision.DENIED,
     4: Decision.ESCALATED,
 }
+
+# HTTP status codes on POST /evaluate that carry a structured EvaluationResult
+# body (allowed/denied/flagged 200, escalated 202, protected-path 403,
+# rate-limited 429, evaluator panic fail-closed 500, no-policies fail-closed 503).
+_EVALUATION_STATUS_CODES: tuple[int, ...] = (200, 202, 403, 429, 500, 503)
+
+# Required enum fields of EvaluationResult (api/openapi.yaml).
+_EVALUATION_ENUMS: dict[str, tuple[str, ...]] = {
+    "decision": (
+        Decision.ALLOWED,
+        Decision.FLAGGED,
+        Decision.ESCALATED,
+        Decision.DENIED,
+    ),
+    "action_taken": (
+        ActionTaken.ALLOWED,
+        ActionTaken.FLAGGED,
+        ActionTaken.ESCALATED,
+        ActionTaken.DENIED,
+        ActionTaken.ALLOWED_SHADOW,
+    ),
+    "effective_mode": (PolicyMode.SHADOW, PolicyMode.ENFORCEMENT),
+}
+
+# Extra required fields of the 202 EscalatedEvaluation body.
+_ESCALATION_FIELDS: tuple[str, ...] = ("envelope_id", "escalation_id", "poll_url")
+
+
+def _parse_evaluation(resp: Any) -> EvaluationResult:
+    """Parse a tg-proxy evaluation body; raise ValueError if it is malformed."""
+    if resp.status_code not in _EVALUATION_STATUS_CODES:
+        raise ValueError(f"unexpected /evaluate status {resp.status_code}")
+    data = resp.json()  # invalid JSON raises a ValueError subclass
+    if not isinstance(data, dict):
+        raise ValueError(
+            f"malformed EvaluationResult: expected dict, got {type(data).__name__}"
+        )
+    for key, allowed in _EVALUATION_ENUMS.items():
+        if data.get(key) not in allowed:
+            raise ValueError(
+                f"malformed EvaluationResult: {key}={data.get(key)!r}, "
+                f"expected one of {allowed}"
+            )
+    if resp.status_code >= 400 and (
+        data["decision"] != Decision.DENIED or data["action_taken"] != ActionTaken.DENIED
+    ):
+        raise ValueError("malformed EvaluationResult: expected a denial on error")
+    if resp.status_code == 202:
+        if data["action_taken"] != ActionTaken.ESCALATED:
+            raise ValueError("malformed EvaluationResult: expected escalation on 202")
+        for key in _ESCALATION_FIELDS:
+            if not isinstance(data.get(key), str) or not data[key]:
+                raise ValueError(
+                    f"malformed EvaluationResult: 202 requires non-empty {key}"
+                )
+    try:
+        return EvaluationResult.from_dict(data)
+    except (AttributeError, KeyError, TypeError) as exc:
+        raise ValueError(f"malformed EvaluationResult: {exc}") from exc
 
 
 class ToolGuard:
@@ -122,6 +184,9 @@ class ToolGuard:
         session_id: Optional[str] = None,
         context: Optional[EnvelopeContext] = None,
         envelope_id: Optional[str] = None,
+        framework: Optional[str] = None,
+        integration_type: Optional[str] = None,
+        cwd: str = "",
     ) -> EvaluationResult:
         """
         Evaluate a tool call against all configured policies.
@@ -147,6 +212,9 @@ class ToolGuard:
             session_id=session_id,
             context=context,
             envelope_id=envelope_id,
+            framework=framework,
+            integration_type=integration_type,
+            cwd=cwd,
         )
         # Branch on action_taken, NOT decision. In shadow mode the engine
         # keeps decision="denied"/"escalated" (what WOULD have happened)
@@ -191,6 +259,9 @@ class ToolGuard:
         session_id: Optional[str] = None,
         context: Optional[EnvelopeContext] = None,
         envelope_id: Optional[str] = None,
+        framework: Optional[str] = None,
+        integration_type: Optional[str] = None,
+        cwd: str = "",
     ) -> EvaluationResult:
         """
         Like :meth:`evaluate` but never raises — always returns the result.
@@ -204,10 +275,92 @@ class ToolGuard:
             session_id=session_id,
             context=context,
             envelope_id=envelope_id,
+            framework=framework,
+            integration_type=integration_type,
+            cwd=cwd,
         )
         if self.mode == "cli":
             return self._evaluate_cli(envelope)
         return self._evaluate_proxy(envelope)
+
+    def get_escalation(self, escalation_id: str) -> Escalation:
+        """Fetch an escalation record from tg-proxy (proxy mode only)."""
+        self._require_proxy_mode("get_escalation")
+        if not escalation_id:
+            raise ValueError("escalation_id must be non-empty")
+        httpx = self._import_httpx()
+        quoted_id = urllib.parse.quote(escalation_id, safe="")
+        resp = httpx.get(
+            f"{self.proxy_url}/escalations/{quoted_id}",
+            timeout=5.0,
+        )
+        resp.raise_for_status()
+        return Escalation.from_dict(resp.json())
+
+    def approve_escalation(
+        self,
+        escalation_id: str,
+        approver_token: str,
+        approver: str = "",
+        reason: str = "",
+    ) -> Escalation:
+        """Approve a pending escalation on tg-proxy (proxy mode only)."""
+        return self._resolve_escalation(
+            escalation_id=escalation_id,
+            action="approve",
+            approver_token=approver_token,
+            approver=approver,
+            reason=reason,
+        )
+
+    def deny_escalation(
+        self,
+        escalation_id: str,
+        approver_token: str,
+        approver: str = "",
+        reason: str = "",
+    ) -> Escalation:
+        """Deny a pending escalation on tg-proxy (proxy mode only)."""
+        return self._resolve_escalation(
+            escalation_id=escalation_id,
+            action="deny",
+            approver_token=approver_token,
+            approver=approver,
+            reason=reason,
+        )
+
+    def _require_proxy_mode(self, method_name: str) -> None:
+        if self.mode != "proxy":
+            raise ValueError(f"{method_name}() is only supported in proxy mode")
+
+    def _resolve_escalation(
+        self,
+        escalation_id: str,
+        action: str,
+        approver_token: str,
+        approver: str = "",
+        reason: str = "",
+    ) -> Escalation:
+        self._require_proxy_mode(f"{action}_escalation")
+        if not escalation_id:
+            raise ValueError("escalation_id must be non-empty")
+        if not approver_token:
+            raise ValueError("approver_token must be non-empty")
+        httpx = self._import_httpx()
+        quoted_id = urllib.parse.quote(escalation_id, safe="")
+        body: dict[str, str] = {}
+        if approver:
+            body["approver"] = approver
+        if reason:
+            body["reason"] = reason
+        resp = httpx.post(
+            f"{self.proxy_url}/escalations/{quoted_id}/{action}",
+            headers={"Authorization": f"Bearer {approver_token}"},
+            json=body,
+            timeout=5.0,
+        )
+        resp.raise_for_status()
+        return Escalation.from_dict(resp.json())
 
     # ------------------------------------------------------------------
     # Envelope builder
@@ -222,6 +375,9 @@ class ToolGuard:
         session_id: Optional[str] = None,
         context: Optional[EnvelopeContext] = None,
         envelope_id: Optional[str] = None,
+        framework: Optional[str] = None,
+        integration_type: Optional[str] = None,
+        cwd: str = "",
     ) -> ActionEnvelope:
         return ActionEnvelope(
             envelope_id=envelope_id or str(uuid.uuid4()),
@@ -229,13 +385,16 @@ class ToolGuard:
             agent_id=self.agent_id,
             session_id=session_id or self.session_id,
             org_id=self.org_id,
-            framework=self.framework,
+            framework=self.framework if framework is None else framework,
             tool_name=tool_name,
             tool_group=tool_group,
             tool_server=tool_server,
             parameters=parameters,
             context=context or EnvelopeContext(),
-            integration_type=self.integration_type,
+            integration_type=(
+                self.integration_type if integration_type is None else integration_type
+            ),
+            cwd=cwd,
         )
 
     # ------------------------------------------------------------------
@@ -244,14 +403,6 @@ class ToolGuard:
 
     def _evaluate_cli(self, envelope: ActionEnvelope) -> EvaluationResult:
         policy_files = self._resolve_policy_files()
-        if not policy_files:
-            # No policies loaded → allow by convention (mirrors tg-proxy
-            # fail-open default when no policies are present without -fail-closed).
-            return EvaluationResult(
-                decision=Decision.ALLOWED,
-                action_taken=ActionTaken.ALLOWED,
-                decision_reason="No policies configured",
-            )
 
         with tempfile.NamedTemporaryFile(
             suffix=".json", mode="w", delete=False, encoding="utf-8"
@@ -272,16 +423,40 @@ class ToolGuard:
                 pass
 
     def _resolve_policy_files(self) -> list[str]:
-        """Return sorted list of policy YAML paths to evaluate against."""
+        """Return sorted list of policy YAML paths to evaluate against.
+
+        Fails closed when no policy source is configured, a configured path
+        does not exist, or a configured policy directory contains zero YAML
+        files.
+        """
         if self.policy_dir:
+            if not os.path.exists(self.policy_dir):
+                raise FileNotFoundError(
+                    f"policy_dir does not exist: {self.policy_dir!r}"
+                )
+            if not os.path.isdir(self.policy_dir):
+                raise ValueError(
+                    f"policy_dir is not a directory: {self.policy_dir!r}"
+                )
             files = sorted(
                 glob.glob(os.path.join(self.policy_dir, "*.yaml"))
                 + glob.glob(os.path.join(self.policy_dir, "*.yml"))
             )
+            if not files:
+                raise ValueError(
+                    f"policy_dir contains no *.yaml or *.yml policy files: "
+                    f"{self.policy_dir!r}"
+                )
             return files
-        if self.policy_file and os.path.isfile(self.policy_file):
+        if self.policy_file:
+            if not os.path.isfile(self.policy_file):
+                raise FileNotFoundError(
+                    f"policy_file does not exist: {self.policy_file!r}"
+                )
             return [self.policy_file]
-        return []
+        raise ValueError(
+            "CLI mode requires policy_file or policy_dir (fail-closed)"
+        )
 
     def _run_tg_evaluate(
         self, policy_args: list[str], call_path: str
@@ -349,7 +524,8 @@ class ToolGuard:
     # Proxy backend  (POST /evaluate)
     # ------------------------------------------------------------------
 
-    def _evaluate_proxy(self, envelope: ActionEnvelope) -> EvaluationResult:
+    @staticmethod
+    def _import_httpx() -> Any:
         try:
             import httpx
         except ImportError as exc:
@@ -357,6 +533,10 @@ class ToolGuard:
                 'httpx is required: pip install "tool-guard-core" '
                 "(it ships as a core dependency)"
             ) from exc
+        return httpx
+
+    def _evaluate_proxy(self, envelope: ActionEnvelope) -> EvaluationResult:
+        httpx = self._import_httpx()
 
         payload = envelope.to_dict()
         resp = httpx.post(
@@ -364,5 +544,10 @@ class ToolGuard:
             json=payload,
             timeout=5.0,
         )
-        resp.raise_for_status()
-        return EvaluationResult.from_dict(resp.json())
+        try:
+            return _parse_evaluation(resp)
+        except ValueError:
+            # Error statuses surface as httpx.HTTPStatusError. A malformed
+            # success body has no decision to fall back to, so fail closed.
+            resp.raise_for_status()
+            raise

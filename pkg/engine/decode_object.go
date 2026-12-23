@@ -3,8 +3,6 @@ package engine
 import (
 	"bytes"
 	"encoding/json"
-
-	"github.com/dimaggi-ai/tool-guard-core/pkg/domain"
 )
 
 // decodeObject decodes a JSON object into a field map with float64 numbers.
@@ -49,47 +47,6 @@ func floatNumbers(v interface{}) interface{} {
 	case []interface{}:
 		for i, e := range t {
 			t[i] = floatNumbers(e)
-		}
-	}
-	return v
-}
-
-// floorEnvelope returns env for the frozen floor (internal/mainfloor). The
-// floor decodes parameters with json.Unmarshal and reads a call that holds a
-// number outside the float64 range as a call without parameters. It gets a
-// copy of env with 0 for each such number. The value stays a number, because
-// the floor would read a string in "command" as the command text.
-func floorEnvelope(env *domain.ActionEnvelope) *domain.ActionEnvelope {
-	var m map[string]interface{}
-	if len(env.Parameters) == 0 || json.Unmarshal(env.Parameters, &m) == nil {
-		return env
-	}
-	m, err := decodeObject(env.Parameters)
-	if err != nil {
-		return env
-	}
-	encoded, err := json.Marshal(zeroNumbers(m))
-	if err != nil {
-		return env
-	}
-	out := *env
-	out.Parameters = encoded
-	return &out
-}
-
-// zeroNumbers replaces each json.Number in v with 0. After
-// decodeObject, only the numbers that do not fit a float64 are json.Number.
-func zeroNumbers(v interface{}) interface{} {
-	switch t := v.(type) {
-	case json.Number:
-		return float64(0)
-	case map[string]interface{}:
-		for k, e := range t {
-			t[k] = zeroNumbers(e)
-		}
-	case []interface{}:
-		for i, e := range t {
-			t[i] = zeroNumbers(e)
 		}
 	}
 	return v

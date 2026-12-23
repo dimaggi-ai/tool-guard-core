@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -67,9 +68,22 @@ func TestRecoverEvaluation_PanicWithNonStringValue(t *testing.T) {
 func TestRecoverEvaluation_NilPointerDereference(t *testing.T) {
 	var boom *domain.EvaluationResult
 	_, err := recoverEvaluation(func() *domain.EvaluationResult {
+		if runtime.GOOS == "windows" {
+			growWindowsExceptionStack()
+		}
 		return &domain.EvaluationResult{Decision: boom.Decision} // nil deref
 	})
 	if err == nil {
 		t.Fatal("err = nil, want a non-nil error from the nil-pointer dereference")
 	}
+}
+
+// Windows dispatches the deliberate access violation on the goroutine's
+// stack. Grow it before the fault and return so the dispatcher has room
+// even on runners where the exception frame exceeds the initial 8 KiB.
+//
+//go:noinline
+func growWindowsExceptionStack() {
+	var space [32 << 10]byte
+	runtime.KeepAlive(&space)
 }

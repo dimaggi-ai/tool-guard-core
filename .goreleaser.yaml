@@ -6,7 +6,7 @@
 #
 # Real release (triggered by pushing a v* tag):
 #
-#   git tag v0.1.0 && git push origin v0.1.0
+#   git tag v0.9.0 && git push origin v0.9.0
 #   # → the GitHub Actions release workflow runs `goreleaser release --parallelism=1`
 #
 # Produces:
@@ -109,7 +109,13 @@ archives:
       - goos: windows
         formats: [zip]
     files:
-      - src: "{LICENSE,NOTICE,README.md,CHANGELOG.md,SECURITY.md,docs/**,policies/**}"
+      - src: "{LICENSE,NOTICE,THIRD_PARTY_NOTICES.md,README.md,CHANGELOG.md,SECURITY.md,docs/**,policies/**}"
+        info:
+          owner: root
+          group: root
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
+      - src: "third_party/gitleaks/LICENSE"
         info:
           owner: root
           group: root
@@ -219,18 +225,15 @@ release:
   footer: |
     ## Container image
 
-    ```sh
-    docker pull ghcr.io/dimaggi-ai/tool-guard-core:{{ .Version }}
-    ```
-
-    Multi-arch manifest covering `linux/amd64` and `linux/arm64`, signed
-    keyless with cosign by the release workflow. Verify:
+    Build the multi-stage distroless image locally from `Dockerfile`:
 
     ```sh
-    cosign verify ghcr.io/dimaggi-ai/tool-guard-core:{{ .Version }} \
-      --certificate-identity-regexp '^https://github\.com/dimaggi-ai/tool-guard-core/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' \
-      --certificate-oidc-issuer https://token.actions.githubusercontent.com
+    docker build --build-arg VERSION={{ .Tag }} -t tool-guard-core:{{ .Version }} .
     ```
+
+    Release builds also push signed multi-arch images (`linux/amd64`,
+    `linux/arm64`) to `ghcr.io/dimaggi-ai/tool-guard-core:{{ .Version }}`
+    (accessible once the GHCR package is made public).
 
     ## Verify the binaries
 

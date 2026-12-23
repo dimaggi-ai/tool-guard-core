@@ -22,17 +22,20 @@ sdk/python/
 │       ├── langchain.py       — ToolGuardCallbackHandler (BaseCallbackHandler)
 │       ├── autogen.py         — guarded() decorator + register_guarded()
 │       ├── native.py          — guard_tool_calls() (OpenAI + Anthropic)
-│       └── mcp.py             — guard_mcp_tool() decorator
+│       ├── mcp.py             — guard_mcp_tool() decorator
+│       └── memory.py          — receipt_reference / attach_receipt_reference / with_receipt_reference
 ├── tests/
 │   ├── __init__.py
 │   ├── test_types.py          — JSON round-trip / field-name contract
-│   ├── test_client.py         — CLI mode (exit codes) + proxy mode (httpx mock)
+│   ├── test_client.py         — CLI mode (exit codes, fail-closed) + proxy mode (httpx mock)
 │   ├── test_langchain.py      — allow/deny/escalate through callback handler
 │   ├── test_autogen.py        — guarded() decorator allow/deny/escalate
 │   ├── test_native.py         — guard_tool_calls() OpenAI + Anthropic shapes
 │   ├── test_mcp.py            — guard_mcp_tool() decorator
+│   ├── test_memory_adapter.py — receipt correlation helpers
 │   ├── test_coverage_extras.py — targeted gap-filling for 90%+ coverage
-│   └── test_contract.py       — real engine contract (builds tg from source)
+│   ├── test_contract.py       — real engine contract (builds tg + tg-proxy from source)
+│   └── test_live_contract.py  — live CLI + proxy contract across 200/202/403/429/503 + unmatched tools
 ├── pyproject.toml             — package metadata; core dep: httpx
 ├── README.md                  — per-framework usage examples
 └── IMPLEMENTATION_NOTES.md    — this file
@@ -43,22 +46,15 @@ Plus changes in the repo root:
 - `Makefile` — `sdk-test:` target
 - `docs/integration.md` — sections 3.2–3.4 replaced with SDK usage
 
-## Test results
+## Running tests
 
-```
-135 passed, 0 failed
-Total coverage: 94.82%  (exceeds the 90% gate)
-```
-
-Post-review update: 2 more passed since the initial 133 — added
-`test_real_dispatcher_propagates_deny` and `test_init_sets_raise_error`
-in `test_langchain.py` (see "Deferred / known gaps" — this closes the
-gap that let the `raise_error` bug ship past the original 133).
-
-Run:
+Run the Python test suite with the 90% coverage gate:
 ```bash
-cd sdk/python && .venv/bin/python -m pytest tests/ --cov-fail-under=90 -q
+cd sdk/python && python3 -m pytest tests/ --cov-fail-under=90 -q
 ```
+
+Set `TG_CONTRACT_REQUIRED=1` (as CI does) to fail rather than skip when the
+real-engine contract tests cannot build `tg` / `tg-proxy`.
 
 ## JSON field names mirrored (for spot-check)
 
@@ -70,7 +66,7 @@ These are verbatim copies of the Go `json:"..."` struct tags from
 `agent_version`, `framework`, `turn_number`, `department`,
 `tool_name`, `tool_server`, `tool_group`, `parameters`,
 `parameters_redacted`, `context`, `integration_type`,
-`proxy_version`, `tls_verified`
+`proxy_version`, `tls_verified`, `cwd`, `integrity`
 
 **EnvelopeContext** fields:
 `verified`, `session_state`, `agent_supplied`
@@ -95,10 +91,21 @@ These are verbatim copies of the Go `json:"..."` struct tags from
 **SessionStateContext**: `cumulative_amount`, `actions_in_session`,
 `escalations_in_session`, `denied_in_session`, `tool_sequence`, `amount_trajectory`
 
-**EvaluationResult** (trace.go:165):
+**EvaluationResult** (trace.go:165 + proxy 202/receipt fields):
 `decision`, `action_taken`, `decision_reason`, `effective_mode`,
 `policies_matched`, `rules_evaluated`, `rules_triggered`,
-`rule_results`, `primary_citation`, `is_near_miss`, `suggested_response`
+`rule_results`, `applied_rule_results`, `primary_citation`,
+`applied_primary_citation`, `is_near_miss`, `suggested_response`,
+`decision_receipt`, `envelope_id`, `escalation_id`, `poll_url`
+
+**DecisionReceipt** (`pkg/audit/receipt.go`):
+`receipt_version`, `trace_id`, `trace_hash`, `hash_algorithm`,
+`canonical_trace_version`, `integrity_model`, `decision`,
+`action_taken`, `timestamp`, `issuer`, `receipt_uri`
+
+**Escalation** (`cmd/tg-proxy/escalation.go`):
+`id`, `state`, `created_at`, `expires_at`, `resolved_at`,
+`approver`, `approver_reason`, `envelope`, `decision`, `resolution_receipt`
 
 **Decision** wire values: `"allowed"`, `"denied"`, `"escalated"`, `"flagged"`
 **ActionTaken** wire values: `"allowed"`, `"denied"`, `"escalated"`, `"flagged"`, `"allowed_shadow"`
@@ -108,13 +115,24 @@ These are verbatim copies of the Go `json:"..."` struct tags from
 
 **Citation**: `document_id`, `document_title`, `section`, `page`, `line`, `excerpt`
 
-## CLI backend details
+## CLI and proxy backend details
 
 `tg evaluate` reads one policy set (`-policy FILE` or `-policy-dir DIR`) and
 one envelope JSON (`-call`) per invocation. The SDK writes the envelope to a
 temp file and passes its configured policy file or directory to the Go engine
 in one call. Evaluating the complete set together preserves mixed
 shadow/enforcement behavior exactly instead of approximating it in Python.
+CLI mode fails closed when no policy source is configured, a configured path
+does not exist, or a configured policy directory contains zero YAML files.
+
+In proxy mode, `POST /evaluate` parses structured `EvaluationResult` JSON for
+status codes `200`, `202`, `403`, `429`, `500`, and `503` (including `202`
+escalation fields `envelope_id`, `escalation_id`, `poll_url`) before falling
+back to `raise_for_status()`. Escalation helpers (`get_escalation`,
+`approve_escalation`, `deny_escalation`) wrap the `/escalations/{id}` endpoints.
+
+Adapters (`langchain`, `mcp`) pass `framework` and `integration_type` per call
+so they do not mutate the caller's shared `ToolGuard` instance.
 
 Exit-code contract (from `cmd/tg/main.go` cmdEvaluate):
 - `0` → allowed / allowed_shadow

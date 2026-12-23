@@ -44,7 +44,12 @@ from toolguard.types import (
     VerifiedContext,
 )
 
-__version__ = "0.1.0"
+from importlib.metadata import PackageNotFoundError, version as _package_version
+
+try:
+    __version__ = _package_version("tool-guard-core")
+except PackageNotFoundError:
+    __version__ = "0.0.0.dev0"
 
 __all__ = [
     # Client

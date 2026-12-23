@@ -1,4 +1,4 @@
-name: Nightly stress
+name: Manual stress
 
 # Runs the load/overload/audit-chain suite (cmd/stress-test) with a longer
 # fuzz budget than the 30s/target PR gate in ci.yml, compares candidate
@@ -12,22 +12,45 @@ name: Nightly stress
 # capacity claim; docs/performance.md records the method and limitations.
 
 on:
-  schedule:
-    # 03:17 UTC — an off-the-hour minute so this doesn't land in the same
-    # scheduling burst as every workflow that (mistakenly) uses "0 3 * * *".
-    - cron: "17 3 * * *"
   workflow_dispatch: {} # manual trigger from the Actions tab
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+# A false job condition counts as skipped. Deliberately fail expression
+# evaluation before dispatch if a partial rerun reuses an old approval.
 jobs:
+  local-validation:
+    if: github.repository == 'dimaggi-ai/tool-guard-core'
+    permissions:
+      actions: read
+    uses: ./.github/workflows/local-validation.yml
+
   stress:
-    name: stress + fuzz (nightly)
+    if: >-
+      github.repository == 'dimaggi-ai/tool-guard-core' &&
+      success() &&
+      fromJSON(needs.local-validation.outputs.approval == format('{0}/{1}', github.run_id, github.run_attempt)
+      && 'true' || 'Run all jobs and confirm this attempt')
+    name: stress + fuzz (manual)
+    needs: local-validation
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - name: Require confirmation for this attempt
+        if: ${{ needs.local-validation.outputs.approval != format('{0}/{1}', github.run_id, github.run_attempt) }}
+        shell: bash
+        run: |
+          echo "::error::Run all jobs and confirm local results for this attempt."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.12"
           cache: true
@@ -98,7 +121,7 @@ jobs:
             -max-regression-pct 10
 
       - name: Stop candidate and baseline tg-proxy
-        if: always()
+        if: always() && needs.local-validation.outputs.approval == format('{0}/{1}', github.run_id, github.run_attempt)
         run: |
           for pid_file in /tmp/nightly-stress/candidate-proxy.pid /tmp/nightly-stress/baseline-proxy.pid; do
             if test -f "${pid_file}"; then
@@ -107,15 +130,15 @@ jobs:
           done
 
       - name: Upload proxy logs on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
+        if: failure() && needs.local-validation.outputs.approval == format('{0}/{1}', github.run_id, github.run_attempt)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: nightly-stress-proxy-logs
           path: /tmp/nightly-stress/*.log
           retention-days: 14
 
       - name: Fuzz (2m per target)
-        if: always()
+        if: always() && needs.local-validation.outputs.approval == format('{0}/{1}', github.run_id, github.run_attempt)
         run: |
           go test -run '^$' -fuzz=FuzzActionEnvelopeDecode -fuzztime=2m ./cmd/tg-proxy/
           go test -run '^$' -fuzz=FuzzValidateJSONDepth -fuzztime=2m ./cmd/tg-proxy/

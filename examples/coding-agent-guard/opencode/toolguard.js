@@ -28,6 +28,10 @@
 // stopped. toolguard.test.mjs covers each case.
 
 import { execFileSync } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const PLUGIN_FILE = fileURLToPath(import.meta.url);
 
 // Not exported: OpenCode calls every function a plugin module exports as a
 // plugin, so the default export must be the only one.
@@ -55,8 +59,14 @@ function decide(cwd, toolName, args) {
     // empty TG_POLICIES directory. An integration meant to gate every call must
     // not read that as an approval, so the guard answers deny instead.
     "-fail-closed",
+    // Self-protection: prevent the agent from rewriting the plugin, the tg
+    // binary, its policies, or its audit log.
+    "-protect-path", PLUGIN_FILE,
   ];
-  if (AUDIT) argv.push("-audit-log", AUDIT);
+  // A bare name is looked up on PATH, so there is no path to name here.
+  if (TG.includes("/") || TG.includes(path.sep)) argv.push("-protect-path", path.resolve(TG));
+  if (POLICIES) argv.push("-protect-path", POLICIES);
+  if (AUDIT) argv.push("-audit-log", AUDIT, "-protect-path", AUDIT);
 
   let out;
   try {

@@ -1,27 +1,48 @@
-name: Weekly govulncheck
+name: Manual govulncheck
 
 # ci.yml runs govulncheck on every push and pull request. New Go
-# advisories are published between commits, so this job scans main once a
-# week as well. A finding here means main has a newly reported reachable
+# advisories are published between commits, so run this scan on demand.
+# A finding here means the selected ref has a reachable
 # vulnerability; fix it before the next release (release.yml calls ci.yml,
 # so the same check would block the tag).
 
 on:
-  schedule:
-    # Mondays 04:41 UTC, an off-the-hour minute to avoid the scheduling burst.
-    - cron: "41 4 * * 1"
   workflow_dispatch: {} # manual trigger from the Actions tab
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
+# A false job condition counts as skipped. Deliberately fail expression
+# evaluation before dispatch if a partial rerun reuses an old approval.
 jobs:
+  local-validation:
+    if: github.repository == 'dimaggi-ai/tool-guard-core'
+    permissions:
+      actions: read
+    uses: ./.github/workflows/local-validation.yml
+
   govulncheck:
-    name: govulncheck (weekly)
+    if: >-
+      github.repository == 'dimaggi-ai/tool-guard-core' &&
+      success() &&
+      fromJSON(needs.local-validation.outputs.approval == format('{0}/{1}', github.run_id, github.run_attempt)
+      && 'true' || 'Run all jobs and confirm this attempt')
+    name: govulncheck (manual)
+    needs: local-validation
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v5
+      - name: Require confirmation for this attempt
+        if: ${{ needs.local-validation.outputs.approval != format('{0}/{1}', github.run_id, github.run_attempt) }}
+        shell: bash
+        run: |
+          echo "::error::Run all jobs and confirm local results for this attempt."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.12"
       - name: Install govulncheck

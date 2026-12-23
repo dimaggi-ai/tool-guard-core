@@ -14,7 +14,9 @@ import (
 	"github.com/pingcap/tidb/pkg/parser/ast"
 	_ "github.com/pingcap/tidb/pkg/parser/test_driver" // value driver required by tidb parser
 
+	"github.com/dimaggi-ai/tool-guard-core/internal/lexer"
 	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard"
+	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard/internal/mysqlread"
 )
 
 const Dialect = "mysql"
@@ -40,15 +42,28 @@ type classifier struct{}
 
 func (classifier) Dialect() string { return Dialect }
 
+// Classify parses sql once for each way a MySQL or MariaDB server can read its
+// version comments (/*!80013 ... */) and merges the results. The parser alone
+// executes every such comment, whatever its version.
 func (c classifier) Classify(sql string) (sqlguard.Classification, error) {
+	cl, err := mysqlread.Classify(sql, lexer.MySQLOptions, classifyReading)
+	if err != nil {
+		return sqlguard.Classification{}, fmt.Errorf("mysql parse: %w", err)
+	}
+	cl.Dialect = Dialect
+	return cl, nil
+}
+
+func classifyReading(sql string) (sqlguard.Classification, error) {
 	p := parser.New()
 	stmts, _, err := p.Parse(sql, "", "")
 	if err != nil {
-		return sqlguard.Classification{}, fmt.Errorf("mysql parse: %w", err)
+		return sqlguard.Classification{}, err
 	}
 	cl := sqlguard.Classification{Dialect: Dialect, StmtCount: len(stmts)}
 
 	funcSet := map[string]struct{}{}
+	tableSet := map[string]struct{}{}
 	for _, stmt := range stmts {
 		kind := topLevelKind(stmt)
 		cl.TopLevelKinds = append(cl.TopLevelKinds, kind)
@@ -71,8 +86,17 @@ func (c classifier) Classify(sql string) (sqlguard.Classification, error) {
 			cl.UsesProgram = true
 		}
 
-		// Walk the AST collecting every function call.
-		stmt.Accept(&funcVisitor{out: funcSet})
+		// Walk the AST collecting function calls, referenced tables, and
+		// SELECT ... INTO OUTFILE / INTO DUMPFILE clauses.
+		v := &astVisitor{
+			funcs:  funcSet,
+			tables: tableSet,
+			ctes:   map[string]int{},
+		}
+		stmt.Accept(v)
+		if v.usesProgram {
+			cl.UsesProgram = true
+		}
 	}
 
 	if len(funcSet) > 0 {
@@ -85,14 +109,21 @@ func (c classifier) Classify(sql string) (sqlguard.Classification, error) {
 		sort.Strings(cl.Functions)
 		sort.Strings(cl.FunctionsQualified)
 	}
+	if len(tableSet) > 0 {
+		cl.Tables = make([]string, 0, len(tableSet))
+		for tbl := range tableSet {
+			cl.Tables = append(cl.Tables, tbl)
+		}
+		sort.Strings(cl.Tables)
+	}
 
-	cl.ReadOnly = cl.IsPureSelect() && !cl.UsesDynamicSQL && !cl.UsesProgram
+	cl.ReadOnly = cl.IsPureSelect() && !cl.UsesDynamicSQL && !cl.UsesProgram && !cl.MutatesViaCTE
 	return cl, nil
 }
 
 func topLevelKind(stmt ast.StmtNode) sqlguard.Kind {
 	switch stmt.(type) {
-	case *ast.SelectStmt:
+	case *ast.SelectStmt, *ast.SetOprStmt:
 		return sqlguard.KindSelect
 	case *ast.InsertStmt:
 		return sqlguard.KindInsert
@@ -104,6 +135,7 @@ func topLevelKind(stmt ast.StmtNode) sqlguard.Kind {
 		*ast.DropIndexStmt,
 		*ast.DropDatabaseStmt,
 		*ast.DropUserStmt,
+		*ast.DropProcedureStmt,
 		*ast.DropStatsStmt:
 		return sqlguard.KindDrop
 	case *ast.TruncateTableStmt:
@@ -154,6 +186,9 @@ func topLevelKind(stmt ast.StmtNode) sqlguard.Kind {
 }
 
 func isMySQLCreateRoutine(stmt ast.StmtNode) bool {
+	if _, drop := stmt.(*ast.DropProcedureStmt); drop {
+		return false
+	}
 	name := fmt.Sprintf("%T", stmt)
 	if strings.Contains(name, "ProcedureInfo") ||
 		strings.Contains(name, "ProcedureStmt") ||
@@ -164,32 +199,114 @@ func isMySQLCreateRoutine(stmt ast.StmtNode) bool {
 	return false
 }
 
-// funcVisitor walks the AST collecting function names. Implements
-// ast.Visitor.
-type funcVisitor struct {
-	out map[string]struct{}
+// astVisitor walks the TiDB AST collecting function calls, table names, and
+// file-writing SELECT ... INTO OUTFILE / INTO DUMPFILE clauses. A name that
+// refers to a CTE is no table, but only where that CTE is visible.
+type astVisitor struct {
+	funcs       map[string]struct{}
+	tables      map[string]struct{}
+	usesProgram bool
+
+	withs  []withScope
+	ctes   map[string]int // number of visible CTEs with a name, as written
+	target *ast.TableName // the table of DELETE FROM t, never a CTE
 }
 
-func (v *funcVisitor) Enter(n ast.Node) (ast.Node, bool) {
-	if fc, ok := n.(*ast.FuncCallExpr); ok {
-		// FuncCallExpr.FnName is a model.CIStr — use its O (original).
-		name := strings.ToLower(fc.FnName.L)
-		if name == "" {
-			name = strings.ToLower(fc.FnName.O)
-		}
-		if name != "" {
-			v.out[name] = struct{}{}
-		}
+// withScope is the WITH clause of a statement that is being visited.
+type withScope struct {
+	recursive bool
+	names     []string // the CTEs visible in the rest of the statement
+}
+
+// withClause returns the WITH clause of a statement. The parser visits it before
+// the other parts.
+func withClause(n ast.Node) *ast.WithClause {
+	switch node := n.(type) {
+	case *ast.SelectStmt:
+		return node.With
+	case *ast.SetOprSelectList:
+		return node.With
+	case *ast.SetOprStmt:
+		return node.With
+	case *ast.UpdateStmt:
+		return node.With
+	case *ast.DeleteStmt:
+		return node.With
 	}
-	if agg, ok := n.(*ast.AggregateFuncExpr); ok {
-		name := strings.ToLower(agg.F)
+	return nil
+}
+
+func (v *astVisitor) showCTE(node *ast.CommonTableExpression) {
+	with, name := &v.withs[len(v.withs)-1], node.Name.O
+	with.names = append(with.names, name)
+	v.ctes[name]++
+}
+
+func (v *astVisitor) Enter(n ast.Node) (ast.Node, bool) {
+	if with := withClause(n); with != nil {
+		v.withs = append(v.withs, withScope{recursive: with.IsRecursive})
+	}
+	switch node := n.(type) {
+	case *ast.FuncCallExpr:
+		name := ciStrLower(node.FnName)
 		if name != "" {
-			v.out[name] = struct{}{}
+			v.funcs[name] = struct{}{}
+		}
+	case *ast.AggregateFuncExpr:
+		name := strings.ToLower(node.F)
+		if name != "" {
+			v.funcs[name] = struct{}{}
+		}
+	case *ast.CommonTableExpression:
+		// Only with RECURSIVE does a CTE see itself.
+		if v.withs[len(v.withs)-1].recursive {
+			v.showCTE(node)
+		}
+	case *ast.DeleteStmt:
+		if !node.IsMultiTable && node.TableRefs != nil && node.TableRefs.TableRefs != nil {
+			if source, ok := node.TableRefs.TableRefs.Left.(*ast.TableSource); ok {
+				v.target, _ = source.Source.(*ast.TableName)
+			}
+		}
+	case *ast.TableName:
+		tbl, schema := ciStrLower(node.Name), ciStrLower(node.Schema)
+		switch {
+		case node.IsAlias || tbl == "":
+		case schema != "":
+			v.tables[schema+"."+tbl] = struct{}{}
+		case v.ctes[node.Name.O] == 0 || node == v.target:
+			v.tables[tbl] = struct{}{}
+		}
+	case *ast.SelectIntoOption:
+		if node.Tp == ast.SelectIntoOutfile || node.Tp == ast.SelectIntoDumpfile {
+			v.usesProgram = true
+		}
+	case *ast.SelectStmt:
+		if node.SelectIntoOpt != nil &&
+			(node.SelectIntoOpt.Tp == ast.SelectIntoOutfile || node.SelectIntoOpt.Tp == ast.SelectIntoDumpfile) {
+			v.usesProgram = true
 		}
 	}
 	return n, false
 }
 
-func (v *funcVisitor) Leave(n ast.Node) (ast.Node, bool) {
+func (v *astVisitor) Leave(n ast.Node) (ast.Node, bool) {
+	if cte, ok := n.(*ast.CommonTableExpression); ok && !v.withs[len(v.withs)-1].recursive {
+		v.showCTE(cte)
+	}
+	if withClause(n) != nil {
+		last := len(v.withs) - 1
+		for _, name := range v.withs[last].names {
+			v.ctes[name]--
+		}
+		v.withs = v.withs[:last]
+	}
 	return n, true
+}
+
+func ciStrLower(s ast.CIStr) string {
+	if s.L != "" {
+		return strings.ToLower(s.L)
+	}
+	return strings.ToLower(s.O)
 }

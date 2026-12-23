@@ -59,7 +59,7 @@ func freeNameReadingsEnv(cmd string, prefixes []string, lookup func(string) (str
 	if strings.ContainsAny(cmd, "\\`#") {
 		return nil, false
 	}
-	for _, bad := range []string{"$(", "<<", "<(", ">("} {
+	for _, bad := range []string{"$(", "$'", "<<", "<(", ">("} {
 		if strings.Contains(cmd, bad) {
 			return nil, false
 		}
@@ -311,18 +311,27 @@ func freeNamePlainWords(cmd string) (words []string, ok bool) {
 		word.Reset()
 		inWord = false
 	}
-	single, double := false, false
+	double := false
 	for i := 0; i < len(cmd); i++ {
+		if !double {
+			if next, closed, ok := skipShellQuoteEnd(cmd, i); ok {
+				if cmd[i] == '$' || !closed {
+					return nil, false
+				}
+				word.WriteString(cmd[i+1 : next-1])
+				inWord = true
+				i = next - 1
+				continue
+			}
+		}
 		c := cmd[i]
 		switch {
-		case c == '\'' && !double:
-			single, inWord = !single, true
-		case c == '"' && !single:
+		case c == '"':
 			double, inWord = !double, true
-		case !single && !double && c == '{' && (i == 0 || cmd[i-1] != '$') &&
+		case !double && c == '{' && (i == 0 || cmd[i-1] != '$') &&
 			i+1 < len(cmd) && strings.IndexByte(" \t\n}", cmd[i+1]) < 0:
 			return nil, false
-		case !single && !double && strings.IndexByte(assignWordBreaks, c) >= 0:
+		case !double && strings.IndexByte(assignWordBreaks, c) >= 0:
 			flush()
 		default:
 			word.WriteByte(c)

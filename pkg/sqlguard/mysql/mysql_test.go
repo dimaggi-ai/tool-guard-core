@@ -3,6 +3,7 @@
 package mysql_test
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -30,6 +31,8 @@ func TestTopLevelKind(t *testing.T) {
 		{"create table", "CREATE TABLE foo (id INT)", sqlguard.KindCreate},
 		{"create view", "CREATE VIEW v AS SELECT * FROM users", sqlguard.KindCreate},
 		{"drop table", "DROP TABLE users", sqlguard.KindDrop},
+		{"create procedure", "CREATE PROCEDURE p() BEGIN SELECT 1; END", sqlguard.KindCreate},
+		{"drop procedure", "DROP PROCEDURE p", sqlguard.KindDrop},
 		{"truncate", "TRUNCATE TABLE users", sqlguard.KindTruncate},
 		{"alter table", "ALTER TABLE users ADD COLUMN x INT", sqlguard.KindAlter},
 		{"grant", "GRANT ALL ON users.* TO 'agent'@'%'", sqlguard.KindGrant},
@@ -136,6 +139,21 @@ func TestUsesProgramAndDynamic(t *testing.T) {
 	}
 }
 
+func TestRoutinesAndDynamicSQL(t *testing.T) {
+	for sql, want := range map[string]bool{
+		"CREATE PROCEDURE p() BEGIN SELECT 1; END": true,
+		"DROP PROCEDURE p":                         false,
+	} {
+		cl, err := sqlguard.Classify("mysql", sql)
+		if err != nil {
+			t.Fatalf("%q: %v", sql, err)
+		}
+		if cl.UsesDynamicSQL != want || cl.ReadOnly {
+			t.Errorf("%q: %+v, want UsesDynamicSQL=%v and ReadOnly=false", sql, cl, want)
+		}
+	}
+}
+
 func TestFunctionsCollected(t *testing.T) {
 	cases := []struct {
 		sql       string
@@ -189,6 +207,123 @@ func TestParseError(t *testing.T) {
 	}
 }
 
+func TestTablesCollected(t *testing.T) {
+	cases := []struct {
+		sql        string
+		wantTables []string
+	}{
+		{"SELECT * FROM users", []string{"users"}},
+		{"SELECT * FROM `mysql`.`user`", []string{"mysql.user"}},
+		{"SELECT u.id, p.amount FROM users u JOIN payments p ON p.user_id = u.id", []string{"payments", "users"}},
+		{"INSERT INTO logs (id) VALUES (1)", []string{"logs"}},
+		{"UPDATE users SET email = 'x'", []string{"users"}},
+		{"DELETE FROM users", []string{"users"}},
+		{"DROP TABLE users", []string{"users"}},
+		// CTE names excluded when unqualified.
+		{"WITH q AS (SELECT 1) SELECT * FROM q", nil},
+		{"WITH a AS (SELECT * FROM users) SELECT * FROM a", []string{"users"}},
+	}
+	for _, tc := range cases {
+		t.Run(short(tc.sql), func(t *testing.T) {
+			cl, err := sqlguard.Classify("mysql", tc.sql)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if !slicesEqual(cl.Tables, tc.wantTables) {
+				t.Errorf("tables = %v, want %v", cl.Tables, tc.wantTables)
+			}
+		})
+	}
+}
+
+func TestSelectIntoOutfileAndDumpfile(t *testing.T) {
+	// Forms accepted by TiDB's MySQL grammar must classify with UsesProgram=true, ReadOnly=false.
+	parsedCases := []struct {
+		sql        string
+		wantTables []string
+	}{
+		{"SELECT * FROM users INTO OUTFILE '/tmp/exfil'", []string{"users"}},
+		{"SELECT * FROM users INTO OUTFILE '/tmp/exfil' FIELDS TERMINATED BY ','", []string{"users"}},
+		{"SELECT 1 UNION SELECT 2 INTO OUTFILE '/tmp/exfil'", nil},
+	}
+	for _, tc := range parsedCases {
+		t.Run(short(tc.sql), func(t *testing.T) {
+			cl, err := sqlguard.Classify("mysql", tc.sql)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if !cl.UsesProgram || cl.ReadOnly {
+				t.Errorf("expected UsesProgram=true, ReadOnly=false for %q; got %+v", tc.sql, cl)
+			}
+			if !slicesEqual(cl.Tables, tc.wantTables) {
+				t.Errorf("tables = %v, want %v", cl.Tables, tc.wantTables)
+			}
+		})
+	}
+
+	// Forms outside TiDB's grammar (pre-FROM INTO OUTFILE, INTO DUMPFILE) must
+	// either fail closed with a parse error or flag UsesProgram=true, ReadOnly=false.
+	extraCases := []string{
+		"SELECT * INTO OUTFILE '/tmp/exfil' FROM users",
+		"SELECT * INTO DUMPFILE '/tmp/exfil' FROM users",
+		"SELECT * FROM users INTO DUMPFILE '/tmp/exfil'",
+	}
+	for _, sql := range extraCases {
+		t.Run("extra/"+short(sql), func(t *testing.T) {
+			cl, err := sqlguard.Classify("mysql", sql)
+			if err != nil {
+				return // fail-closed parse error is safe
+			}
+			if !cl.UsesProgram || cl.ReadOnly {
+				t.Errorf("BYPASS: %q parsed without UsesProgram=true, ReadOnly=false: %+v", sql, cl)
+			}
+		})
+	}
+}
+
+// The parser executes every version comment. A server skips one that is newer
+// than itself, and the classifier must report that reading too.
+func TestVersionCommentReadings(t *testing.T) {
+	cases := []struct {
+		sql      string
+		kinds    []sqlguard.Kind
+		tables   []string
+		readOnly bool
+	}{
+		{"SELECT /*!99999 '*/ 1; DELETE FROM users -- ' */", []sqlguard.Kind{"SELECT", "DELETE"}, []string{"users"}, false},
+		{"SELECT /*!99999 '*/ password FROM mysql.user -- ' */", []sqlguard.Kind{"SELECT"}, []string{"mysql.user"}, true},
+		{"SELECT 1 /*!99999 ; DELETE FROM users */", []sqlguard.Kind{"SELECT", "DELETE"}, []string{"users"}, false},
+		{"SELECT 1 /*M!100500 ; DELETE FROM users */", []sqlguard.Kind{"SELECT", "DELETE"}, []string{"users"}, false},
+		{"SELECT 1 --\x01 '\n; DELETE FROM users -- '", []sqlguard.Kind{"SELECT", "DELETE"}, []string{"users"}, false},
+		{"SELECT 1 /*!50000 --*/1; DELETE FROM users", []sqlguard.Kind{"SELECT", "DELETE"}, []string{"users"}, false},
+		{"SELECT 1 --/*!50000 1*/; DELETE FROM users", []sqlguard.Kind{"SELECT", "DELETE"}, []string{"users"}, false},
+		{"SELECT 1 --/*!99999 */1; DELETE FROM users", []sqlguard.Kind{"SELECT", "DELETE"}, []string{"users"}, false},
+		{"SELECT 1 /*!50000 --*/ 1 INTO OUTFILE '/tmp/x'", []sqlguard.Kind{"SELECT"}, nil, false},
+		{"SELECT /*!40001 SQL_NO_CACHE */ * FROM users", []sqlguard.Kind{"SELECT"}, []string{"users"}, true},
+		{"/*!80000 SELECT a FROM t */", []sqlguard.Kind{"SELECT"}, []string{"t"}, true},
+	}
+	for _, tc := range cases {
+		cl, err := sqlguard.Classify("mysql", tc.sql)
+		if err != nil {
+			t.Errorf("%q: %v", tc.sql, err)
+			continue
+		}
+		if !slices.Equal(cl.TopLevelKinds, tc.kinds) || cl.StmtCount != len(tc.kinds) ||
+			!slicesEqual(cl.Tables, tc.tables) || cl.ReadOnly != tc.readOnly {
+			t.Errorf("%q: got %+v, want kinds %v, tables %v, read-only %v", tc.sql, cl, tc.kinds, tc.tables, tc.readOnly)
+		}
+	}
+	// One reading is no valid statement: fail closed.
+	for _, sql := range []string{
+		"/*!99999 SELECT */ DELETE FROM users",
+		"/*M! SELECT */ DELETE FROM users",
+	} {
+		if cl, err := sqlguard.Classify("mysql", sql); err == nil && cl.ReadOnly {
+			t.Errorf("BYPASS: %q classified read-only: %+v", sql, cl)
+		}
+	}
+}
+
 func short(s string) string {
 	s = strings.ReplaceAll(s, "\n", " ")
 	if len(s) > 50 {
@@ -207,4 +342,38 @@ func slicesEqual(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// TestCTEScopes checks that a CTE hides a table of the same name only where the
+// CTE is visible, and never the target of a write.
+func TestCTEScopes(t *testing.T) {
+	for _, tc := range []struct{ sql, tables string }{
+		{"WITH x AS (SELECT * FROM users) SELECT * FROM x", "users"},
+		{"WITH users AS (SELECT 1 AS i) SELECT * FROM users", ""},
+		{"WITH users AS (SELECT 1 AS i), a AS (SELECT * FROM users) SELECT * FROM a", ""},
+		{"WITH RECURSIVE users AS (SELECT 1 AS i UNION ALL SELECT i FROM users) SELECT * FROM users", ""},
+		{"WITH users AS (SELECT 1 AS i) SELECT * FROM users; SELECT * FROM users", "users"},
+		{"WITH users AS (SELECT 1 AS i) SELECT * FROM a WHERE i IN (SELECT i FROM users)", "a"},
+		{"WITH users AS (SELECT * FROM users) SELECT * FROM users", "users"},
+		{"WITH a AS (SELECT * FROM users), users AS (SELECT 1 AS i) SELECT * FROM a, users", "users"},
+		{"SELECT * FROM users, (WITH users AS (SELECT 1 AS i) SELECT * FROM users) x", "users"},
+		{"SELECT * FROM (WITH users AS (SELECT 1 AS i) SELECT * FROM users) x, users", "users"},
+		{"WITH a AS (WITH users AS (SELECT 1 AS i) SELECT * FROM users) SELECT * FROM a, users", "users"},
+		{"WITH RECURSIVE a AS (SELECT * FROM users), users AS (SELECT 1 AS i) SELECT * FROM a", "users"},
+		{"WITH users AS (SELECT 1 AS i) SELECT * FROM db.users", "db.users"},
+		{"WITH users AS (SELECT 1 AS i) DELETE FROM users", "users"},
+		{"INSERT INTO users WITH users AS (SELECT 1 AS i) SELECT * FROM users", "users"},
+		{"(WITH users AS (SELECT 1 AS i) SELECT * FROM users) UNION SELECT * FROM users", "users"},
+		{"WITH users AS (SELECT 1 AS i) (SELECT * FROM users) UNION SELECT * FROM users", ""},
+		{"WITH Users AS (SELECT 1 AS i) SELECT * FROM Users", ""},
+		{"WITH Users AS (SELECT 1 AS i) SELECT * FROM users", "users"},
+		{"WITH users AS (SELECT 1 AS i) SELECT * FROM `USERS`", "users"},
+	} {
+		cl, err := sqlguard.Classify("mysql", tc.sql)
+		if err != nil {
+			t.Errorf("%q: %v", tc.sql, err)
+		} else if got := strings.Join(cl.Tables, " "); got != tc.tables {
+			t.Errorf("%q: tables %q, want %q", tc.sql, got, tc.tables)
+		}
+	}
 }

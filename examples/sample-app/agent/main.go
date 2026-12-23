@@ -130,15 +130,20 @@ func askProxy(base string, env envelope) (*decision, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(b))
-	}
-	var d decision
-	if err := json.NewDecoder(resp.Body).Decode(&d); err != nil {
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
 		return nil, err
 	}
-	return &d, nil
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusAccepted, http.StatusForbidden,
+		http.StatusTooManyRequests, http.StatusInternalServerError,
+		http.StatusServiceUnavailable:
+		var d decision
+		if err := json.Unmarshal(b, &d); err == nil && d.Decision != "" && d.ActionTaken != "" {
+			return &d, nil
+		}
+	}
+	return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(b))
 }
 
 type toolResp struct {

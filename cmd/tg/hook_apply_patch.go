@@ -524,12 +524,43 @@ func applyPatchPlanFor(base *domain.ActionEnvelope, cwd string) (plan *applyPatc
 	plan = &applyPatchPlan{base: base, shared: shared, light: light, sharedMap: sharedParams}
 	// The candidates are found once. Of the file_path family, a file uses
 	// those whose value differs from its path: the candidates of the map
-	// with the path on file_path.
+	// with the path on file_path. Preserve any caller-supplied file_path or
+	// content keys as candidates too so protected-path and write-content
+	// checks always evaluate them alongside the extracted patch targets.
 	plan.pathCands = hookAliasCandidatesIn(sharedParams, hookAliasFamilies[:1])
 	for _, c := range plan.pathCands {
 		plan.valueKeys = append(plan.valueKeys, hookAliasValueKey(c.value))
 	}
+	if origFP, ok := params["file_path"]; ok {
+		vk := hookAliasValueKey(origFP)
+		seenFP := false
+		for _, existing := range plan.valueKeys {
+			if existing == vk {
+				seenFP = true
+				break
+			}
+		}
+		if !seenFP {
+			plan.pathCands = append(plan.pathCands, hookAliasCandidate{canonical: "file_path", value: origFP})
+			plan.valueKeys = append(plan.valueKeys, vk)
+		}
+	}
 	plan.rest = hookAliasCandidatesIn(sharedParams, hookAliasFamilies[1:])
+	if origContent, ok := params["content"]; ok {
+		origVK := hookAliasValueKey(origContent)
+		if origVK != hookAliasValueKey(content) {
+			seenContent := false
+			for _, c := range plan.rest {
+				if c.canonical == "content" && hookAliasValueKey(c.value) == origVK {
+					seenContent = true
+					break
+				}
+			}
+			if !seenContent {
+				plan.rest = append(plan.rest, hookAliasCandidate{canonical: "content", value: origContent})
+			}
+		}
+	}
 	add := func(full, id string) {
 		fp, _ := json.Marshal(full)
 		plan.files = append(plan.files, applyPatchFile{path: fp, valueKey: hookAliasValueKey(fp), id: id})

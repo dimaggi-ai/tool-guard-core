@@ -7,52 +7,83 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// walk descends the entire Node tree under root, calling visit for every
-// *pg_query.Node it finds (including root itself). The traversal uses
-// protobuf reflection so it follows every message-typed field without us
-// having to hand-code a switch over the ~250 node kinds.
-func walk(root *pg_query.Node, visit func(*pg_query.Node)) {
-	if root == nil {
-		return
-	}
-	visit(root)
-	descend(root.ProtoReflect(), visit)
+// treeWalker visits every protobuf message of a statement: the *pg_query.Node
+// wrappers and direct fields such as InsertStmt.Relation. It follows the fields
+// by reflection, so it needs no switch over the ~250 node kinds.
+type treeWalker struct {
+	visit func(msg any)
+	table func(name string) // called for each table, not for a CTE
+
+	ctes map[string]int // number of visible CTEs with a name, as the server spells it
 }
 
-func descend(m protoreflect.Message, visit func(*pg_query.Node)) {
+func (w *treeWalker) walk(m protoreflect.Message, parent any) {
+	if !m.IsValid() {
+		return
+	}
+	msg := m.Interface()
+	switch msg := msg.(type) {
+	case *pg_query.LockingClause:
+		return // FOR UPDATE OF t: t is a name from the FROM clause
+	case *pg_query.RangeVar:
+		name, qualified := rangeVarName(msg)
+		if name != "" && (qualified || w.ctes[msg.Relname] == 0 || isTarget(parent)) {
+			w.table(name)
+		}
+	}
+	w.visit(msg)
+
+	var shown []string
+	if stmt, ok := msg.(interface{ GetWithClause() *pg_query.WithClause }); ok {
+		shown = w.with(stmt.GetWithClause())
+	}
 	m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
-		switch fd.Kind() {
-		case protoreflect.MessageKind, protoreflect.GroupKind:
-			if fd.IsList() {
-				ls := v.List()
-				for i := 0; i < ls.Len(); i++ {
-					handleMessage(ls.Get(i).Message(), visit)
-				}
-			} else if fd.IsMap() {
-				mp := v.Map()
-				mp.Range(func(_ protoreflect.MapKey, mv protoreflect.Value) bool {
-					if fd.MapValue().Kind() == protoreflect.MessageKind {
-						handleMessage(mv.Message(), visit)
-					}
-					return true
-				})
-			} else {
-				handleMessage(v.Message(), visit)
+		switch {
+		case fd.Message() == nil || fd.IsMap() || fd.Name() == "with_clause":
+		case fd.IsList():
+			for i := 0; i < v.List().Len(); i++ {
+				w.walk(v.List().Get(i).Message(), msg)
 			}
+		default:
+			w.walk(v.Message(), msg)
 		}
 		return true
 	})
+	for _, name := range shown {
+		w.ctes[name]--
+	}
 }
 
-func handleMessage(m protoreflect.Message, visit func(*pg_query.Node)) {
-	if m == nil || !m.IsValid() {
-		return
+// with walks the CTEs of a WITH clause and returns their names, which stay
+// visible. A CTE sees the ones before it, and with RECURSIVE all of its list.
+func (w *treeWalker) with(clause *pg_query.WithClause) []string {
+	var shown []string
+	show := func(cte *pg_query.CommonTableExpr) {
+		name := cte.GetCtename()
+		w.ctes[name]++
+		shown = append(shown, name)
 	}
-	// If this is a *pg_query.Node, invoke the visitor and recurse from
-	// the Node level (the oneof inside Node is walked from there).
-	if node, ok := m.Interface().(*pg_query.Node); ok && node != nil {
-		walk(node, visit)
-		return
+	if clause.GetRecursive() {
+		for _, node := range clause.GetCtes() {
+			show(node.GetCommonTableExpr())
+		}
 	}
-	descend(m, visit)
+	for _, node := range clause.GetCtes() {
+		w.walk(node.ProtoReflect(), clause)
+		if !clause.GetRecursive() {
+			show(node.GetCommonTableExpr())
+		}
+	}
+	return shown
+}
+
+// isTarget reports whether a RangeVar directly under parent is written to. That
+// is always a real table, even if a CTE has the same name.
+func isTarget(parent any) bool {
+	switch parent.(type) {
+	case *pg_query.InsertStmt, *pg_query.UpdateStmt, *pg_query.DeleteStmt, *pg_query.MergeStmt,
+		*pg_query.IntoClause:
+		return true
+	}
+	return false
 }

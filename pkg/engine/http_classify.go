@@ -34,9 +34,12 @@ func evalHTTPClassifyWithDetail(h *domain.HTTPClassify, fields map[string]interf
 		return false, ""
 	}
 	rawURL, ok := raw.(string)
-	if !ok || strings.TrimSpace(rawURL) == "" {
+	if !ok {
+		return true, fmt.Sprintf("http_classify: url field %q is not a string (%T)", urlField, raw)
+	}
+	if strings.TrimSpace(rawURL) == "" {
 		if hasAllowList {
-			return true, "http_classify: url is empty/non-string but an allow-list is set"
+			return true, "http_classify: url is empty but an allow-list is set"
 		}
 		return false, ""
 	}
@@ -63,7 +66,7 @@ func evalHTTPClassifyWithDetail(h *domain.HTTPClassify, fields map[string]interf
 		mf = "parameters.method"
 	}
 	if mv, ok := resolveField(mf, fields); ok {
-		method = strings.ToUpper(fmt.Sprintf("%v", mv))
+		method = strings.ToUpper(strings.TrimSpace(fmt.Sprintf("%v", mv)))
 	}
 
 	// ── Deny checks first ──

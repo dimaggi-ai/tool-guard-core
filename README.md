@@ -1,12 +1,10 @@
 # Tool Guard Core
 
-[![CI](https://github.com/dimaggi-ai/tool-guard-core/actions/workflows/ci.yml/badge.svg)](https://github.com/dimaggi-ai/tool-guard-core/actions/workflows/ci.yml)
-[![Policy Protection](https://github.com/dimaggi-ai/tool-guard-core/actions/workflows/policy-protection.yml/badge.svg)](https://github.com/dimaggi-ai/tool-guard-core/actions/workflows/policy-protection.yml)
+[![CI](https://github.com/dimaggi-ai/tool-guard-core/actions/workflows/checks.yml/badge.svg)](https://github.com/dimaggi-ai/tool-guard-core/actions/workflows/checks.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/dimaggi-ai/tool-guard-core.svg)](https://pkg.go.dev/github.com/dimaggi-ai/tool-guard-core)
 [![Go Report Card](https://goreportcard.com/badge/github.com/dimaggi-ai/tool-guard-core)](https://goreportcard.com/report/github.com/dimaggi-ai/tool-guard-core)
 [![License](https://img.shields.io/badge/license-Apache_2.0-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/dimaggi-ai/tool-guard-core?include_prereleases)](https://github.com/dimaggi-ai/tool-guard-core/releases)
-[![Container](https://img.shields.io/badge/container-ghcr.io%2Fdimaggi--ai%2Ftool--guard--core-blue)](https://github.com/dimaggi-ai/tool-guard-core/pkgs/container/tool-guard-core)
 
 **The policy decision point for AI agents.** Apache-2.0.
 
@@ -128,11 +126,13 @@ decided what and why. Core is that decision point.
 
 Every envelope is evaluated against operator-authored YAML policies:
 deterministic rules (thresholds, regex, scope, condition trees) plus
-six semantic classifiers — SQL (postgres / mysql / sqlite / mssql),
+nine semantic classifiers — SQL (postgres / mysql / sqlite / mssql),
 path (traversal, symlink, shell-meta), shell (env-rewrap, argv
-resolution), write (file-write path/size/content governance), HTTP
-(egress host/scheme/method/port governance), and a local-LLM content
-classifier (Gemma 4 via Ollama, fail-closed). The strongest effect wins;
+resolution), command (free-text shell profiles), write (file-write
+path/size/content governance), read (read/search path governance), HTTP
+(egress host/scheme/method/port governance), secret (pinned gitleaks
+provider/generic patterns), and an LLM content classifier (local Gemma 4
+via Ollama or System One, fail-closed). The strongest effect wins;
 the result is the decision,
 the rule, the reason, and a citation back to the source document the
 rule came from. Stage policies in shadow mode against live traffic,
@@ -368,11 +368,15 @@ the audit chain offline, demonstrating it is tamper-evident.
   No LLM, no Docker. See
   [Guard Claude Code](#guard-claude-code) above.
 
-Requires Go 1.26.0 or later. The default binary is pure Go — no cgo, no
-database, no network services — and links one runtime library,
-`gopkg.in/yaml.v3`, for policy parsing. The module also requires
-`pg_query_go` and `protobuf` for the strict-postgres SQL parser, which
-is build-tagged and excluded from the default binary.
+Requires Go 1.26.0 or later. Default builds are pure Go — no cgo, no
+database, no external network services required to evaluate. Default
+`tg-proxy` (~12 MB stripped) links only `gopkg.in/yaml.v3` on Linux/macOS
+(plus `golang.org/x/sys/windows` on Windows). Default `tg` (~23 MB
+stripped) also links `golang.org/x/sys`, `golang.org/x/mod`, and the
+Sigstore/TUF/protobuf verification stack used by `tg upgrade`. Strict SQL
+parsers (`pg_query_go`, `tidb/pkg/parser`, `rqlite/sql`) are build-tagged
+and excluded from default binaries — see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Quick start
 
@@ -479,7 +483,7 @@ stamps, rotation behavior, and a generic log-forwarding example.
 
 p99 ~14µs on an AMD Ryzen 7 7700 — about three orders of magnitude
 below a 25 ms budget. This is a point measurement, not a promise; the
-nightly same-runner proxy regression gate and its methodology are in
+same-runner proxy regression gate and its methodology are in
 [docs/performance.md](docs/performance.md).
 
 **7. See the audit chain do its job:**
@@ -507,7 +511,7 @@ go run ./cmd/example-chain > examples/decisions_chain.jsonl
 
 ### Quick-start policies & sample calls
 
-The three starter policies live in [`policies/`](policies/README.md) (indexed
+All 11 shipped policies live in [`policies/`](policies/README.md) (indexed
 there). The sample tool calls and audit chain to exercise them:
 
 | File | Use |
@@ -537,7 +541,7 @@ bash <bundle>/test-policies.sh                                          # assert
 
 ### Policy assertion suites in CI
 
-The [![Policy Protection](https://github.com/dimaggi-ai/tool-guard-core/actions/workflows/policy-protection.yml/badge.svg)](https://github.com/dimaggi-ai/tool-guard-core/actions/workflows/policy-protection.yml)
+The [![Policy Protection](https://github.com/dimaggi-ai/tool-guard-core/actions/workflows/checks.yml/badge.svg)](https://github.com/dimaggi-ai/tool-guard-core/actions/workflows/checks.yml)
 workflow runs the no-LLM bundle suites (finance, business-ops, the
 sample app, and postgres-attack) against a live `tg-proxy` on each
 push; a green check means each suite's attack envelopes were denied.
@@ -671,8 +675,11 @@ examples/coding-agent-guard/  One PreToolUse hook (`tg hook`) and five
 
 The engine package has zero I/O and zero external dependencies beyond
 `pkg/sqlguard`. The verify primitive reads JSONL from any `io.Reader`.
-The default-build CLI's only external dep is `gopkg.in/yaml.v3` for
-policy loading.
+Default-build `tg-proxy` links only `gopkg.in/yaml.v3` on Linux/macOS
+(plus `golang.org/x/sys/windows` on Windows); default-build `tg` also
+links `golang.org/x/sys`, `golang.org/x/mod`, and the Sigstore/TUF/protobuf
+verification stack for `tg upgrade` (see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 ## Status
 
@@ -736,9 +743,10 @@ Comprehensive docs live in [`docs/`](docs/README.md):
 > payloads of Claude Code, OpenAI Codex CLI and Antigravity CLI, and
 > [docs/support-matrix.md](docs/support-matrix.md) records what each harness
 > did in a measured run. Escalating `rm -f` does not prevent deletion by
-> another allowed command; use `-protect-path` for a file that must not
-> change. Go 1.26 is now required, and loading the whole `policies/`
-> directory activates two new enforcing policies. The baseline denies reads
+> another allowed command. The `-protect-path` check can miss paths computed
+> at runtime. Enforce file restrictions independently with filesystem
+> permissions. Go 1.26 is now required, and loading the whole `policies/`
+> directory activates three new enforcing policies. The baseline denies reads
 > of 65 credential stores. It asks before a credential variable such as
 > `$GITHUB_TOKEN` is sent to a network program, and denies the value sent
 > encoded or through DNS. Stores with a generic file name and macOS or

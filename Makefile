@@ -17,7 +17,7 @@ HARNESS_MANIFEST ?= docs/evidence/harness-manifest.json
 # scripts/rebuild-measured-tg.sh and compares its SHA-256 with tg_sha256, so
 # the measurement must build tg with exactly these settings and the go.mod
 # toolchain (Go downloads it when the local Go is another version).
-MEASURE_BUILD = CGO_ENABLED=0 GOFLAGS= GOEXPERIMENT= GOAMD64=v1 GOARM64=v8.0 GOTOOLCHAIN=$(shell awk '/^toolchain /{print $$2}' go.mod) $(GO) build -trimpath
+MEASURE_BUILD = CGO_ENABLED=0 GOFLAGS= GOEXPERIMENT= GOAMD64=v1 GOARM64=v8.0 GOENV=off GOWORK=off GOTOOLCHAIN=$(shell awk '/^toolchain /{print $$2}' go.mod) $(GO) build -trimpath
 HARNESS_SMOKE_ONLY ?= claude,agy
 HARNESS_SMOKE_REPEAT ?= 1
 PKGS    := ./pkg/... ./cmd/... ./api/... ./examples/mcp-server

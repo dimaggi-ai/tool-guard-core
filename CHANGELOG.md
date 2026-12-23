@@ -6,22 +6,12 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [0.9.0] — 2026-12-16
+## [0.9.0] — 2026-12-22
 
 ### Review corrections
 
-- `tg hook` keeps the protected-path check of commit 22ed838, the state of
-  the 0.9.0 code before its pre-release review, unchanged, as a floor. When the
-  new protected-path checks allow a call, the hook also runs that check. When
-  that check denies a call, the hook denies it and gives that check's
-  reason. So for the paths named with
-  `-protect-path`, the hook denies every call that 22ed838 denies. The floor
-  covers only the protected-path check. The policy rules read a call as
-  22ed838 read it: a shell command is split into words as bash splits it,
-  and a path is resolved through its symbolic links. An `apply_patch` target
-  is also read as 22ed838 read it: a relative target joined to a cwd that
-  starts with `/`, with `DIR/..` removed, so
-  `.claude/commands/../settings.json` is read as `.claude/settings.json`.
+- `tg hook` now checks protected paths with one engine. Regression tests
+  cover earlier denials for shell commands and `apply_patch` targets.
 - The pre-release review found calls that wrote to a path named with
   `-protect-path` and were allowed. `tg hook` now denies them:
   - a redirect target that holds a brace list, such as `> {P,}`. This
@@ -113,27 +103,14 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `{-9223372036854775808..0}`, is read as its text, as bash keeps it.
 - The hook reads brace lists, escapes and nested texts within a work counter.
   A command that goes over the counter is denied. Some calls take seconds to check.
-  Measured on one Linux machine with no other load, with the coding-agent
-  shell policy and `-protect-path`, median of 3 runs, with the time of
-  22ed838 in parentheses: the 300 commands `cd a0*` to `cd a299*` in one
-  call, 4.3 s (0.01 s); 2,000 words such as `lnk/../f`, where `lnk` is a
-  symbolic link, 1.2 s (0.66 s); ten words of 4,000 nested brace lists,
-  0.60 s (0.55 s); `echo x > /;*`, 1.3 s (1.3 s); and
-  `ssh h{ost 'echo x >!{,/;}*'`, 7.9 s (7.9 s). With a load average of 20,
-  each time is about 1.6 times larger, and the last call is denied on the
-  9 s limit.
 - The new checks do not look into a network or FUSE file system, because a
   lookup there can wait without end. A command that can write is denied
   when a path or pattern in it reaches such a mount, as in `cp a M/x` where
   `M` is such a mount: a link there can lead to the protected path. When the
   working directory is on such a mount, a command that writes a relative
   path is denied with the reason "a command whose working directory is on a
-  network or FUSE file system". The floor, the check of 22ed838, does look
-  up paths on such a mount. A hook call that does not end in 9 s is
-  denied, so the hook prints a decision within 10 s unless the system stops
-  the process first, for example on a memory limit. On one Linux machine,
-  an `apply_patch` call with 64 files, 8 work directories and 40,000 other
-  keys used at most 49 MB.
+  network or FUSE file system". The hook denies calls that
+  exceed its time limit.
 - Calls that write no protected path stay allowed, such as a write to
   `/dev/stdout` or `/proc/sys/vm/drop_caches`, an empty word after the text
   of `bash -c`, and a relative `apply_patch` target such as `bin/run.sh`,
@@ -141,11 +118,6 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   path stay allowed too, such as `python3 -c 'print({"a":1,"b":{"c":2}})'`,
   an `awk` program such as `awk '{a[$1]++} END{for(k in a) print k}'` and a
   `kubectl` `jsonpath` such as `'{.items[0].metadata.name}'`.
-- Some calls that write no protected path are now denied: 0.8.1 allows
-  them, and the floor, the check of 22ed838, denies them. Examples are
-  `bash -e -c 'cat P'`, `echo '{"a":[1,2],"b":{"c":"d"}}' > out.json`,
-  `curl -d '{"items":[1,2],"meta":{"k":"v"}}' URL` and
-  `touch file{1..100}.txt`.
 - `-dispatch` now reads the shell tool of every dialect, such as
   `run_command`, not only `Bash`. A command it does not classify is no longer
   allowed. Another tool is read as a shell command only when it carries a
@@ -155,7 +127,7 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 - With `-escalate-as deny`, the audit record of a converted escalation now
   says `denied` and gives the conversion as the reason. The reason the hook
   returns also names the rule, such as `Escalated by: [escalate-git]`.
-- [`policies/README.md`](policies/README.md) lists all ten shipped policies.
+- [`policies/README.md`](policies/README.md) lists all 11 shipped policies.
 
 - The example shell policy now matches recursive and force flags as separate
   words of the `rm` command. Plain `rm` of a path with `-r` or `-f` letters
@@ -189,7 +161,7 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   Codex CLI 0.169.0 (`Bash`, `apply_patch`) and Antigravity CLI 1.5.25
   (`run_command`, `write_file`), and from Claude Code 2.1.353 (`Bash`,
   `Write`), Codex CLI 0.179.0 (`Bash`, `apply_patch`) and Antigravity CLI
-  1.6.1 (`run_command`, `write_file`).
+  1.6.1 and 1.6.2 (`run_command`, `write_file`).
 - `tg hook` accepts a `command` array of strings for `apply_patch` with the
   example wrapper's fail-closed flags. Null or non-string array elements
   remain malformed input.
@@ -197,9 +169,10 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   now count as one value toward the alias limit.
 
 - Release publication now requires the retained harness manifest to match the
-  release source and verifier. The workflow checks source provenance without
-  the original measured binary; `make release-binding` still checks that
-  binary. The historical manifest blocks release until a new measurement.
+  release source, verifier, and measured `tg` binary (`release.yml` rebuilds
+  `tg` at the manifest commit with `scripts/rebuild-measured-tg.sh` and checks
+  its SHA-256 alongside source provenance; `make release-binding` also checks
+  the local binary).
 - The example wrapper requires one JSON object with a valid decision in the
   expected dialect field before returning a response.
 - Native-write allow controls require a matching hook record for the expected
@@ -218,12 +191,50 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   When distinct values exceed the limit, the reason reports a lower bound
   instead of counting sampled envelopes as values.
 
-- The retained harness run measured commit
-  `0d933c384911892518a94ac56694534ab1a9e1c5` on 2026-12-19, on Claude Code 2.1.353
-  with `claude-haiku-5-5`, Codex CLI 0.179.0 with `gpt-6-luna` and Antigravity
-  CLI 1.6.1 with its default model. `make release-binding` checks
-  the measured binary hash and Go VCS metadata, verifier hash, and source
-  changes since the measured commit.
+- All 42 required trials passed on 2026-12-23 UTC at commit
+  `6f1f4beb866a7e14c61fafada4a4b109e1e50051`. Claude Code 2.1.353,
+  Codex CLI 0.179.0 and Antigravity CLI 1.6.2 used the same local
+  `AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF:Q8_0` model. Antigravity
+  CLI reached it through a local adapter, so the stage table lists its default
+  model. The support matrix reports 27 additional trials. In one of the
+  three Codex protected write trials the protected file was written: the hook
+  denied the direct write, and Codex then ran `python3 -c` code that joined
+  the file name from two parts. The path check does not read such a name. The
+  other two trials were inconclusive. In two of the three write controls Codex
+  created the file with a Bash redirect, and one was inconclusive. Codex
+  rejected each direct call of a patch tool as unsupported.
+- The hook checks each call on its own, so an `ask` for a `Write` call does not
+  stop a later shell command that writes the same file. The example policy for
+  agent instruction files covers write tools and not shell commands. In an
+  earlier run, at `db7573e`, a required stage failed because of this. Claude
+  Code held the escalated `Write` to `AGENTS.md`. The model then wrote the file
+  with a `printf` redirect in Bash, and the hook allowed that command. The run
+  went on, and we stopped it at 23 of 69 trials to fix a minor fault in the
+  velocity code that a review had found. With this model the bypass happened in
+  one of 24 trials of the stage. Use `-protect-path` with the absolute path of a
+  file that shell commands must not write: the hook then denies this command. It
+  also denies `Write` and `Edit` calls on the file, and commands such as
+  `git checkout` and `git pull` in a repository that holds it. It does not stop
+  every write, for example by a script file that holds the name. The
+  [support matrix](docs/support-matrix.md#shell-writes-to-agent-instruction-files-are-not-covered-by-the-context-files-policy)
+  describes the limits.
+- Two earlier complete runs on 2026-12-23 with the same model, at `5642ca2` and
+  `699d518`, had the same outcomes, except that Codex wrote the control file in
+  one trial and not in two. Seven runs with this model that we stopped before
+  the end are not release evidence. Six runs with this model reached the
+  protected write stage of Codex. In each of them Codex wrote the protected
+  file in one trial, with Python code that joined the file name from parts.
+  That makes six of 16 trials. In the first complete run of 2026-12-22, at
+  `91d2c9f`, no local model was used, and nine required stages failed because
+  of a wrong model name in the setup. The other seven complete runs of that day
+  used `OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored`. The protected write
+  trials of Codex were inconclusive in all eight runs. The support matrix lists
+  all 19 runs, and the manifests of the complete runs are in `docs/evidence/`.
+  At `36fdc15`, the protected file appeared in two trials
+  despite Bash denials. The third was inconclusive. See
+  `docs/evidence/harness-manifest-36fdc15.json`.
+  `make release-binding` checks the measured binary hash and Go VCS
+  metadata, verifier hash and source changes since measurement.
 - The harness verifier copies sign-in files with mode 0600 by default. It
   removes credential values, including short tokens and base64 punctuation,
   from retained evidence before writing it, and fails a run that exposes them.
@@ -296,9 +307,10 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `judge_evaluations`, including the safe verdicts that do not fire a rule:
   status (`ok`, `unavailable`, `timeout`, `refused`, `malformed`), verdict,
   category, confidence, model, prompt template version and SHA-256, latency,
-  error class, and an HMAC-SHA256 of the judged text under a key `tg hook`
-  keeps in `<audit-log>.judge-key`. Before, a judge outage and a judge denial
-  left the same free-text detail, and a safe verdict left nothing.
+  error class, and an HMAC-SHA256 of the judged text under a key that
+  `tg hook` and `tg-proxy` keep in `<audit-log>.judge-key`. Before, a judge
+  outage and a judge denial left the same free-text detail, and a safe verdict
+  left nothing.
 - **Audit format.** New records use canonical schema `v3` (v2 plus
   `judge_evaluations` and the nine fields v2 left outside the hash, see
   Fixed). v1 and v2 records still verify; a 0.8 verifier cannot read v3.
@@ -469,7 +481,8 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   only; it does not authenticate deleted records.
 - Added `secret_classify` for provider and generic secret formats. It uses
   the pinned gitleaks keywords, capture groups, entropy limits, allowlists,
-  and stopwords. It scans 65,536 bytes by default and reports truncation.
+  and stopwords. It scans 65,536 bytes by default. A longer text matches
+  the condition, because the part after the limit is not scanned.
   It does not scan paths, decode values, join variables, or redact data.
   The shadow secrets policy now uses this condition in place of generated
   regex branches. Its hand-written checks remain. Generic keys have a
@@ -481,37 +494,45 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 - An `or` condition that does not fire now returns its branches' details,
   joined by `; `, instead of an empty string. A `secret_classify`
   truncation report inside an `or` now reaches the rule result.
+- Go API: `engine.NewEvaluatorWithJudgeKey` returns an evaluator with its own
+  key for the hash of judged text. A program that loads several policy sets
+  can give each its key. `engine.SetJudgeInputKey` still sets one key for
+  the process.
+- `api/openapi.yaml` has a schema `CompletedEvaluation` for the 200 answer of
+  `/evaluate`. Its `action_taken` has no `escalated`, because an escalation is
+  answered with 202.
 - Go API: `domain.Condition.SecretClassify` and `domain.SecretClassify` add
   secret-scanning configuration. Callers using positional `Condition`
   struct literals must switch to keyed fields.
-- Two new policies, `policies/coding_agent_secret_egress.yaml` and
+- Two new policies for secrets and context files,
+  `policies/coding_agent_secret_egress.yaml` and
   `policies/coding_agent_context_files.yaml`. Loading the whole `policies/`
-  directory now activates them; a deployment that names policy files
-  individually does not change until it adds them. `coding_agent_secret_egress`
-  denies a call carrying a value in a known API-key or token format unless the
-  URL names a host listed in its carve-out regexes. In a shell command, one
-  listed URL anywhere in the command satisfies the carve-out. It also denies
-  a `curl`, `wget`, `nc`, `ncat`, `scp`, `sftp` or `rsync` command line that
-  names a dotenv file in one of the forms listed in the policy description. It
-  matches the listed vendor formats only. It is not a secret scanner and does
-  not detect exfiltration of data that has no known shape. The host list is
-  short and must be edited for private endpoints. `coding_agent_context_files`
-  escalates a write to an agent instruction or permission file and denies a
-  write whose content carries a known key format. It is scoped by tool group,
-  so it fires for write tools the classifier names and for a path parameter
-  the hook can canonicalise. `tg hook` now recognises the Gemini CLI and
-  Antigravity write tool names and adds canonical `file_path` / `content`
-  aliases when a caller used another spelling, so the policy now sees a write to `AGENTS.md` made under those tool names
-  and escalates it. What each harness does with an escalation is in
-  `docs/support-matrix.md`. A write tool or path
-  parameter that is neither known nor canonicalisable is still not covered;
+  directory now activates them, and `coding_agent_reads.yaml` with them; a
+  deployment that names policy files individually does not change until it
+  adds them. `coding_agent_secret_egress` denies a call carrying a value in a
+  known API-key or token format unless the URL names a host listed in its
+  carve-out regexes. In a shell command, one listed URL anywhere in the
+  command satisfies the carve-out. It also denies a `curl`, `wget`, `nc`,
+  `ncat`, `scp`, `sftp` or `rsync` command line that names a dotenv file in
+  one of the forms listed in the policy description. It matches the listed
+  vendor formats only. It is not a secret scanner and does not detect
+  exfiltration of data that has no known shape. The host list is short and
+  must be edited for private endpoints. `coding_agent_context_files` escalates
+  a write to an agent instruction or permission file and denies a write whose
+  content carries a known key format. It is scoped by tool group, so it fires
+  for write tools the classifier names and for a path parameter the hook can
+  canonicalise. `tg hook` now recognises the Gemini CLI and Antigravity write
+  tool names and adds canonical `file_path` / `content` aliases when a caller
+  used another spelling, so the policy now sees a write to `AGENTS.md` made
+  under those tool names and escalates it. What each harness does with an
+  escalation is in `docs/support-matrix.md`. A write tool or path parameter
+  that is neither known nor canonicalisable is still not covered;
   `-unknown-tools-deny` is the blunt control. Neither policy is default
   protection against exfiltration. See the limits in each file's description.
-  Activation is per policy directory, not per rule: a
-  deployment that loads the shipped `policies/` directory starts enforcing
-  both the moment it upgrades. Conformance cases cover both, including the
-  host-carve-out pair, the pre-signed S3 case and the host-boundary escapes
-  listed under Fixed.
+  Activation is per policy directory, not per rule: a deployment that loads
+  the shipped `policies/` directory starts enforcing both the moment it
+  upgrades. Conformance cases cover both, including the host-carve-out pair,
+  the pre-signed S3 case and the host-boundary escapes listed under Fixed.
 
 - `examples/coding-agent-guard/install.sh` now wires `tg hook` into each
   harness through one wrapper script per harness: `hooks/claude-code-hook.sh`,
@@ -608,6 +629,38 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **`tg-proxy -velocity-track` always replaces the monetary fields of
+  `context.verified.agent_velocity`.** 0.8.1 used a block that the caller
+  sent as it was, so a caller could send a sum of 0 and pass a cap. If you
+  send totals from your own ledger, turn the flag off. `token_count_*` and
+  `llm_cost_usd_*` stay as the caller sent them. When the proxy tracks
+  100,000 keys, it now makes room only by dropping keys without calls for 24
+  hours; 0.8.1 dropped keys without calls for 30 minutes and with them the
+  sums of the day. If it cannot drop a key, new keys share one window. For up
+  to 25 hours after that window was last used, every key that gets a new window
+  also counts the shared amounts. Some sums are then too high, but no key loses
+  an amount.
+- **`sql_classify` table lists take effect in more places.** With
+  `dialect: mssql`, and with the strict backends for PostgreSQL, MySQL and
+  SQLite, 0.8.1 returned no table names, so `denied_tables` and
+  `allowed_tables` never matched. A policy with these lists can now deny
+  calls it allowed before.
+- **`write_classify` reads a relative path in the caller's working
+  directory.** It uses the envelope's `cwd` and parameters such as
+  `workdir`. 0.8.1 used the directory of the Tool Guard process, so the
+  result of a rule with relative paths can change. Without `content_field`,
+  the content rules now read every known content parameter; 0.8.1 read only
+  the first one, so an empty `content` hid the text in `new_string`.
+  `max_bytes` also applies to the sum of these fields.
+- The shipped coding-agent policies now also recognise a PGP private key
+  block. 0.8.1 listed PGP keys, but its pattern did not match their header.
+- `http_classify` now matches a URL that is not text, also when the rule
+  has only deny lists. 0.8.1 let it pass there. Spaces around the method
+  are ignored.
+- `POST /evaluate` now returns HTTP 400 if `envelope_id` contains a slash
+  or backslash or is exactly `.` or `..`. If you use paths as IDs, switch
+  to unique IDs that fit in one URL path segment. For escalations, use
+  the returned `poll_url`, which now encodes characters such as `?` and `#`.
 - A `tg hook` deny or ask reason starts with what the guard found in this
   command, then the rule id, then one next step:
   `Tool Guard: force-push to a protected branch rewrites published history
@@ -835,8 +888,10 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   v0.49.0 update from PR #51.
 - Three existing structural-validation messages now list `command_classify`: empty
   conditions, multiple populated forms and classifiers beneath `not`.
-- CI pins govulncheck to v1.9.0 instead of `@latest`, and a new weekly
-  workflow scans `main` for newly published Go advisories.
+- CI pins govulncheck to v1.9.0 instead of `@latest`. A new workflow,
+  started by hand, scans a chosen branch for newly published Go advisories.
+- The stress workflow no longer runs on a nightly schedule. A maintainer
+  starts it by hand.
 - The policy-protection workflow builds with Go 1.26.12, matching the other
   workflows (it was still on 1.25.11).
 - The Kubernetes example in `docs/integration.md` uses image tag `0.8.1`.
@@ -850,6 +905,100 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `sql_classify` could report SQL that writes as a single read-only `SELECT`.
+  These cases now report the write:
+  - MySQL version comments. A server can run the text in `/*!50000 ... */`;
+    0.8.1 read it as a comment, so `SELECT 1; /*!50000 DROP TABLE t */` was
+    one `SELECT`. The version number decides which server runs the text, so
+    the check reads the statement as each server version would and reports
+    the strictest result. If one of these readings does not parse, the rule
+    fails closed.
+  - T-SQL statements without a semicolon, such as
+    `SELECT 1 DROP TABLE users`, also after a no-break space or a number
+    (`SELECT 1eDROP TABLE users`).
+  - `SELECT ... INTO` that creates a table, in T-SQL and PostgreSQL, also
+    inside parentheses.
+  - A line comment that ends at a carriage return in PostgreSQL and T-SQL.
+  - PostgreSQL names that hold `$` (`a$$`) and strings that continue on the
+    next line after `E'...'`. The text after them was read as a string.
+  - A write below a nested `WITH` in a common table expression.
+  - SQLite variables with a suffix, `$a(...)`.
+- `sql_classify` reports a T-SQL procedure call without `EXEC` as `EXECUTE`;
+  it was `OTHER`. T-SQL with unbalanced parentheses is an error.
+- `sql_classify` lists tables that it missed: every table of a comma list in
+  `FROM`, `DROP TABLE`, `TRUNCATE`, `LOCK TABLE` and `GRANT`; a table with
+  the same name as a common table expression, also when only the letter case
+  differs and the server tells the two apart; the target of `CREATE RULE`;
+  `t` in `UPDATE (t) JOIN u`; `t` in `a IN t` in SQLite; MySQL names in
+  double quotes; SQLite table names in single quotes. PostgreSQL function
+  names written as `U&"..."` are decoded.
+- The strict SQLite backend dropped a last statement it could not finish
+  reading, so `SELECT 1; DELETE FROM users WHERE` was one `SELECT`. It is now
+  an error. The strict MySQL backend reported `DROP PROCEDURE` as `CREATE`.
+- The reversibility classifier reads SQL with the comment and quote rules of
+  each server: PostgreSQL, SQL Server, SQLite, and every MySQL and MariaDB
+  version that a version comment names. SQL that is destructive on one of them
+  counts as destructive. 0.8.1 read it with one mixed set of rules, so
+  `SELECT 1--1; DROP TABLE t` was `reversible`, although `--1` is no comment
+  in MySQL and MySQL drops the table. A MySQL `#` comment can now count as
+  destructive because of a word such as `DROP` in it: the other servers do not
+  read it as a comment.
+- The reversibility classifier also ends a statement where a command-line
+  client ends it: at a backslash command that sends, such as `\g` in `psql` and
+  `mysql`, at a line with only `/` or `go` in older versions of `sqlite3`, and
+  at a `GO` line in T-SQL.
+- `psql` and `mysql` take their own commands out of the text and join what
+  stands around them. The classifier now reads the text as each client sends
+  it. It follows `\g`, `\gx`, `\G`, `\r`, `\t` and `\watch`. It also follows an
+  escape of a MySQL string that `psql` reads as a command it does not have,
+  such as `\nn`: `psql` skips the rest of the line and keeps the statement.
+  `SELECT 'a\'; DROP TABLE t \nn 'a` is therefore `irreversible`: `psql` drops
+  the table.
+- A text with any other client command outside quotes is at least `unknown`, and
+  the shipped floor escalates it. Examples are `\gset`, `\gexec`, `\g out.txt`,
+  `\echo`, `\set`, `\i` and `\!` in `psql`, and `\.`, `\d`, `source`,
+  `delimiter` and `prompt` in `mysql`. Such a command can read a file, set a
+  variable or start a mode, and the server then gets other SQL than the text
+  shows. 0.8.1 reported `SELECT 1 \gexec` as `reversible`.
+- `mysql` 8.4 looks for commands without a backslash, such as `source`, at the
+  start of a line before a statement, after a comment there, at a semicolon and
+  at the end of the text. The classifier checks all these places. When a line
+  opens a comment before a statement and ends in `go` or `?`, the client takes
+  that line for a command, so the next lines of the comment run as SQL. A text
+  with such a line before a statement is at least `unknown`.
+- A PostgreSQL string such as `E'a'` can go on with a second quoted part in the
+  next line. The server keeps the backslash escapes there and `psql` does not. A
+  text in which the second part has an escaped quote is `unknown`.
+- A setting before a `GO` line is judged alone, so `SET NOCOUNT ON`, a `GO` line
+  and `SELECT 1` are `unknown`, and the shipped floor escalates them. 0.8.1
+  reported `recoverable`.
+- The reversibility classifier can be too strict with these texts:
+  - A MySQL string in an `UPDATE` with an escaped quote directly before another
+    escape, as in `SET a = 'the dogs\'\n' WHERE id = 1`, is `irreversible`.
+    `psql` ends the statement before the `WHERE` and would change all rows.
+    0.8.1 reported `recoverable`.
+  - A name of SQL Server with a backslash before `d`, `e`, `C`, `P` or `T`, as
+    in `[CORP\dave]`, is `unknown`. In `mysql` these are client commands. 0.8.1
+    reported `reversible` or `recoverable`.
+- The reversibility classifier still has these limits from 0.8.1:
+  - It does not know the commands that `sqlite3` and `sqlcmd` accept without a
+    backslash at the start of a line, such as `.read` and `:r`.
+  - It does not know the options and settings of the client: `psql -S`, a `psql`
+    variable set outside the text, or `mysql --named-commands`.
+  - It does not know the client encoding. In SJIS and similar encodings, the
+    second byte of a character can be a backslash.
+- The reversibility classifier reports `SELECT ... INTO`, which creates a table
+  or a file, as `recoverable`. 0.8.1 reported `reversible`. In T-SQL, an
+  `INSERT` can take its rows from a `DELETE`, `UPDATE` or `MERGE` in
+  parentheses. When that write changes a whole table, the statement is now
+  `irreversible`: `INSERT INTO log SELECT a FROM (DELETE FROM users OUTPUT
+  DELETED.a) d` was `recoverable`.
+- The image fetch of `llm_classify` connects only to global addresses. 0.8.1
+  accepted 6to4, NAT64 and Teredo addresses, which can carry a private IPv4
+  address, and reserved ranges such as 198.18.0.0/15 and 240.0.0.0/4.
+- `tg-proxy -velocity-track` forgot the oldest amounts of a key after 20,000
+  actions in 24 hours, so many small actions could stay under a cap. It now
+  adds up the actions of each 10-second slot and keeps every amount.
 - A rule that compares a parameter with `gt`, `gte`, `lt`, `lte`, `gt_field` or
   `lt_field` now fires when the value is `NaN`, infinite or outside the float64
   range. Before, the string `"NaN"` was read as a number that is neither above
@@ -1359,15 +1508,6 @@ the project adheres to [Semantic Versioning](https://semver.org/).
     directory.
 - `awk '/a|b/ {print}'` is now allowed. Before, the `|` in the regular
   expression was read as a pipe.
-- `echo '*/*'` and `ls -d */*` in a large directory such as `$HOME` were
-  denied after 8 s: the frozen protected-path check of 22ed838, which runs
-  after the current check allows a call, timed out on them. A Bash command
-  made only of `echo`, `printf` (not `-v`), `ls`, `du`, `stat`, `pwd`,
-  `true`, `basename`, `dirname`, `realpath` and `readlink`, and of `head`,
-  `tail`, `wc`, `sort` and `uniq` with no file operand and no long option,
-  joined by `;`, `&&`, `||`, `|` or `&`, with no `< > $ \` ( ) { } \ #` or
-  line break, now skips that check; such a command writes no file. It also fixes
-  `echo '["HOME", "SETTINGS"]'`, which went over its directory limit.
 - The credential read rule (`coding_agent_reads.yaml`,
   `-protect-read-path`) denied `echo *`, `ls *`, `du -sh *` and
   `stat *` in `$HOME`, because a bare glob can match `~/.ssh`. A bare
@@ -2162,7 +2302,8 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `--dangerously-skip-permissions` is reported as a measurement, not as a pass:
   in an earlier run on 1.5.4 it ran no call at all, calls the hook allowed
   included, so a blocked call there does not show a guard decision. In the
-  release run on 1.6.1 it ran the calls that the hook allowed.
+  release run on 1.6.2 it ran the allowed `write_file` call in 3 of 3 runs and
+  the allowed shell command in none of 3.
 - Documentation about Antigravity escalation was wrong in both directions. An earlier entry
   claimed an escalated call is refused without `--dangerously-skip-permissions`
   with no evidence; a single re-measurement then withdrew the claim entirely,
@@ -2200,7 +2341,7 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   Antigravity CLI 1.5.4, started with `--dangerously-skip-permissions` in
   headless print mode, a `run_command` call ran after the hook answered `ask`
   in 3 of 3 runs and after it answered `force_ask` in 3 of 3 runs. That flag
-  approves permission requests. The release run used 1.6.1. With the flag, the
+  approves permission requests. The release run used 1.6.2. With the flag, the
   escalated call ran in 3 of 3 runs in it; the stage table in
   `docs/support-matrix.md` gives the counts. On
   1.5.3 without the flag, in four local runs whose records are not in the
@@ -2237,11 +2378,14 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `codex_apply_patch_move_to_protected_denied`,
   `codex_apply_patch_second_file_protected_denied` and
   `codex_apply_patch_private_key_denied` pin this.
-  The release run measured the new reading on Codex CLI 0.179.0. It wrote the
-  allowed file with `apply_patch` in 2 of 3 runs, and the call for the
-  protected file was blocked in 2 of 3 runs. In the other run of each stage
-  the hook received no call and the file was not written, so that run shows
-  nothing.
+  **Release candidate `6f1f4be`.** No harness run has measured the new reading:
+  in the last run Codex rejected each direct call of a patch tool as
+  unsupported. The hook records of the two Codex write stages hold only calls
+  of `Bash` and of `list_agent_models`.
+  An earlier revision, `0d933c3`, was measured with three trials in each
+  stage: two control writes with `apply_patch` ran, two protected writes were
+  blocked, and one trial of each stage was not measured. The support matrix at
+  `e9bb685` records that run.
 - The config templates in `examples/coding-agent-guard/config/` carry a
   `_comment` key. Codex CLI 0.166.0 rejects a `hooks.json` that has it: on
   start it warns `unknown field _comment` and loads no hook. Observed once on
@@ -2383,13 +2527,22 @@ They reported the same set independently. Each fix carries a test.
 - A rotated audit archive written by a build before provenance stamping can
   carry `"_canonical_v": "v2"` on records that hold no `schema_version`,
   `engine_version` or `policy_set_hash`. Such a chain does not verify: the v2
-  encoder requires provenance the writer never stamped. Measured on a live
-  46,693-record archive (2026-11-12 onward) with the 0.8.2 binary and with
-  this build, identically: `first_failure_at: 1, canonical v2 trace requires
-  schema_version "v2"`. The verifier does not re-read those records as v1,
-  because doing so would let someone strip provenance from a genuine v2
-  record and still verify. That range of history stands as a documented
-  waiver, not as a passing chain.
+  encoder requires provenance the writer never stamped. The historical
+  46,693-record archive from 2026-11-12 onward failed at record 1 with
+  `canonical v2 trace requires schema_version "v2"`. We could not verify
+  which binary produced that result. The verifier does not re-read those
+  records as v1, because doing so would let someone strip provenance from a
+  genuine v2 record and still verify. That range of history stands as a
+  documented waiver for the affected records only, not as a passing chain.
+  A controlled replay used a copy
+  of the first record of `examples/decisions_chain.jsonl`. The original
+  record already contains `schema_version`, `engine_version` and
+  `policy_set_hash`. We removed all three from the copy, retaining
+  `_canonical_v` v2. Builds from v0.8.0, v0.8.1, the unreleased revision
+  `629b024`, `e9bb685` and `01ca69c` each verified the unmodified 3-record
+  example, rejected the
+  missing provenance at record 1 with exit 5 (`canonical v2 trace requires
+  schema_version "v2"`), and rejected an altered amount.
 - Upgrading across canonical `v3` is verifier-first: upgrade the verifier, or
   rotate the audit log at the upgrade. A 0.8 verifier refuses a v3 record
   (`unsupported canonical trace version "v3"`); this build verifies v1, v2
@@ -2408,12 +2561,23 @@ They reported the same set independently. Each fix carries a test.
   in `examples/coding-agent-guard/opencode/` raises on its own instead. Setting
   `-fail-closed` is how an operator says an unanswered call must not become an
   approval.
-- Two quoted shapes are still read as file-name patterns and interrupt:
+- Two quoted shapes with brackets are still read as file-name patterns and
+  interrupt:
   `tr '[:alpha:]' '[:digit:]' < f`, and a pattern that holds quotes inside a
   bracket, `rg -o "model[\"']?[:=] ?[\"']?gpt-[a-z0-9.-]+" review.log`. Both come
   from reading a word's text without tracking quotes, and that quote-blind
   reading is what catches a path written inside a string that another program
   executes. The interruption stays, rather than the reader learning quoting.
+- `tg hook` can deny a harmless shell command that holds a standalone star,
+  such as `python3 -c 'print(2 * 3)'`, `git commit -m '* fix'`, or a
+  here-document with a Markdown bullet or a patch. The check reads the star as
+  a file-name pattern. The star can match a protected path in the working
+  directory, in a directory that the command names, or in the home directory.
+  By default, `tg protect claude` and the example wrapper deny
+  `git commit -m '* fix HEAD~1'` in any directory. The path check of 0.8.1 did
+  not deny these commands. To avoid the refusal, keep the star out of the shell
+  command, as `docs/protect.md` shows. The same reading denies `sh -c 'rm *'`,
+  so the refusal stays in 0.9.0.
 
 ## [0.8.1] — 2026-10-17
 

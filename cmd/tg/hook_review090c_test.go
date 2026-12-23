@@ -175,31 +175,15 @@ func TestReview090cNoFalsePositives(t *testing.T) {
 		// apply_patch targets under directories of the protected-path rules.
 		{"apply_patch proc/x.c", toolEv("apply_patch", home, map[string]interface{}{"command": review090cPatch("proc/x.c")})},
 		{"apply_patch dev/fd/notes.md", toolEv("apply_patch", home, map[string]interface{}{"command": review090cPatch("dev/fd/notes.md")})},
+		{"bash -e -c read", bashEv("bash -e -c 'cat "+file+"'", home)},
+		{"bash -xc read", bashEv("bash -xc 'cat "+file+"'", home)},
+		{"bash --norc -c read", bashEv("bash --norc -c 'cat "+file+"'", home)},
 	}
 	for _, c := range cases {
 		c := c
 		t.Run(c.name, func(t *testing.T) {
 			if got, reason := review090bRun(t, c.ev, review090bShellPolicy(), "-protect-path", file); got == "deny" {
 				t.Errorf("decision deny (%s), want not deny", reason)
-			}
-		})
-	}
-	floorDenies := []struct {
-		name string
-		ev   map[string]interface{}
-	}{
-		// main denies this; the frozen floor keeps main's verdict.
-		{"bash -e -c read", bashEv("bash -e -c 'cat "+file+"'", home)},
-		// main denies this; the frozen floor keeps main's verdict.
-		{"bash -xc read", bashEv("bash -xc 'cat "+file+"'", home)},
-		// main denies this; the frozen floor keeps main's verdict.
-		{"bash --norc -c read", bashEv("bash --norc -c 'cat "+file+"'", home)},
-	}
-	for _, c := range floorDenies {
-		c := c
-		t.Run(c.name, func(t *testing.T) {
-			if got, reason := review090bRun(t, c.ev, review090bShellPolicy(), "-protect-path", file); got != "deny" {
-				t.Errorf("decision %q (%s), want deny", got, reason)
 			}
 		})
 	}

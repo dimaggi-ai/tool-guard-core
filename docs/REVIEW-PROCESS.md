@@ -326,12 +326,65 @@ passes have real precedent instead of a starting from scratch.
   real install at each version the release run names; Codex CLI and
   Antigravity CLI updated themselves after the last capture, so a capture pass
   of Codex CLI 0.177.3 and Antigravity CLI 1.5.30 came before the run that is
-  recorded. The last panel round covered the code before these changes. The
-  changes after it are the verifier script, an installer message,
-  conformance cases, a timing test and documentation. Policy evaluation, the
-  policy loader, the SDK and the audit log are unchanged since that round;
-  preflight records the panel skip with that reason.
+  recorded. The November panel reviewed an earlier 0.9.0 revision. Before
+  tagging, review the subsequent changes, rerun the Go and Python suites,
+  measure the updated policies and run `make release-binding`.
   → pillars 5 and 6.
+
+- **2026-12 · 0.9.0 pre-merge panel and the reviews of its corrections.**
+  The panel read the changes since its run of 13 December, which ended at a
+  local version of `5c07b29`. It read them in three parts. It found that the
+  outbound address check accepted two special-purpose ranges
+  (`192.88.99.0/24` and `2001:10::/28`), that a reload replaced the judge key
+  and the policy set in two steps, that a velocity window lost events above
+  its limit, and that documents called hand-started workflows scheduled.
+  A check of one SQL finding showed a larger fault: the lite SQL reader could
+  report a text as a read-only `SELECT` when a second T-SQL statement without
+  a semicolon, or a MySQL version comment, held a write. A check of our answer
+  to one velocity finding showed that a key lost its earlier amounts when it
+  moved from the shared window to its own.
+  The corrections brought regressions of their own. Two minus signs before a
+  skipped version comment became a line comment. Tables after
+  `FOR SYSTEM_TIME`, `IS DISTINCT FROM`, `FOR VALUES` or an alias that is also
+  a keyword were missing from the table list. Ordinary statements of one
+  server became `unknown`, because the T-SQL reader took a name in them for a
+  new statement. A second review of the corrections found that a dollar sign
+  after `AS` could hide a statement from the reversibility check. A third
+  found that one T-SQL batch that cannot run hid the statements in the other
+  batches between `GO` lines. A search for similar faults then showed that an
+  open quote hid the statements before it. Each round had two reviewers. In
+  each round one approved the commit and the other found the faults.
+  The tests had compared each result with other parsers, not with the version
+  before the change. A change to a parser now needs a comparison of the old
+  and the new result on the same texts, and corrections of review findings
+  need a review of their own. The comparison with the last release also needs
+  incomplete texts: several batches, client commands, and an open quote or
+  comment at the end.
+  Six more rounds followed. The first of them found that the reversibility
+  check ended a statement only at a semicolon, although `psql` and `mysql` also
+  send one at a client command such as `\g`, and older versions of `sqlite3` at
+  a line with only `go` or `/`. The next rounds found more commands, settings
+  and strings that a client reads in another way than the server. Some
+  corrections had followed only the manual and the source of a client. One of
+  them made `SELECT 1 \"; DROP TABLE t;` `reversible`, which was `irreversible`
+  in 0.8.1. After that, each rule was compared with what `psql` 16 and 18,
+  `mysql` 8.4 and `mariadb` 11.4 really send. Another round found that the
+  check dropped valid statements, because its list of words that cannot follow
+  a string had been tested in one position only. The corrected list was then
+  compared with the real servers: every keyword of PostgreSQL 18, MySQL 8.4 and
+  MariaDB 11.4 in more than 60 positions, and no accepted word was missing. The
+  last round found no fault in the code. One of its reviewers reported a fault,
+  and the source of both clients and a run of them refuted it. The final review
+  of the documents found that they left out harness runs of the same two days.
+  Missing were two complete runs, a run that failed because of a wrong model
+  name in the setup, an earlier run of a listed commit and six stopped runs. In
+  three of the stopped runs Codex had written a protected file. The support
+  matrix now lists every run since `91d2c9f`.
+  A rule about a client or a server needs a test with the real program. Where
+  the effect of a client command is not certain, the class is `unknown`. A rule
+  that says a server rejects a text needs a test with every keyword of that
+  server.
+  → pillars 2 and 4.
 
 ## Where this fits in the release checklist
 

@@ -19,9 +19,9 @@ omitted-version-is-v1 compatibility path.
 
 ## Adding a snapshot for a release
 
-**Before tagging** (see `RELEASING.md` — the tag's own CI requires its
-snapshot, so the snapshot commit must be the commit that gets tagged),
-snapshot the policies from the release commit:
+**Before measuring the release candidate**, snapshot its policies and commit
+the snapshot. The final tag must contain the same policy files and snapshot.
+See `RELEASING.md` for the order of the evidence commit and pull request.
 
 ```bash
 scripts/snapshot-policies.sh vX.Y.Z HEAD

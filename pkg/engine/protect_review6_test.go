@@ -68,6 +68,9 @@ func TestProtectedPathReview6Forms(t *testing.T) {
 // text names a protected path is denied unless every program is read-only.
 func TestNameRule(t *testing.T) {
 	home := t.TempDir()
+	// In Bash ANSI-C quotes a native separator can start an escape
+	// (e.g. \t). Only the encoded dot should be decoded in these cases.
+	shellHome := filepath.ToSlash(home)
 	t.Setenv("HOME", home)
 	prefixes := []string{home + "/.claude/settings.json", home + "/.tool-guard"}
 	cases := []struct {
@@ -86,8 +89,8 @@ func TestNameRule(t *testing.T) {
 		{"python3 edit.py '" + home + "'/.claude/\"settings.json\"", true},
 		{"python3 edit.py ~/.claude/settin\\gs.json", true},
 		{"python3 -c 'open(\"" + home + "/.claude/settings\\x2ejson\",\"w\")'", true},
-		{"python3 edit.py $'" + home + "/.claude/settings\\056json'", true},
-		{"python3 edit.py $'" + home + "/.claude/settings\\u002ejson'", true},
+		{"python3 edit.py $'" + shellHome + "/.claude/settings\\056json'", true},
+		{"python3 edit.py $'" + shellHome + "/.claude/settings\\u002ejson'", true},
 		{"python3 edit.py ~/.claude/settings.{json,x}", true},
 		{"python3 edit.py ~/.claude/set*", true},
 		{"python3 edit.py ~/.claude/settings.jso?", true},

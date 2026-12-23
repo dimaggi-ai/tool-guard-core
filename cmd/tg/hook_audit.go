@@ -235,9 +235,23 @@ func acquireAuditLockBy(path string, by time.Time) (func(), error) {
 	}
 	const retry = 2 * time.Millisecond
 	lockPath := path + ".lock"
+	if lfi, lerr := os.Lstat(lockPath); lerr == nil {
+		if lfi.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("audit: lock %s is a symbolic link", lockPath)
+		}
+		if !lfi.Mode().IsRegular() {
+			return nil, fmt.Errorf("audit: lock %s is not a regular file (%s)", lockPath, lfi.Mode().Type())
+		}
+	} else if !errors.Is(lerr, os.ErrNotExist) {
+		return nil, fmt.Errorf("audit: lstat lock %s: %w", lockPath, lerr)
+	}
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|auditOpenNoBlock, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("audit: open lock %s: %w", lockPath, err)
+	}
+	if err := auditRegularFile(f, lockPath); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("audit: %w", err)
 	}
 
 	deadline := time.Now().Add(wait)

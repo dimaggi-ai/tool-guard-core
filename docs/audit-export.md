@@ -161,11 +161,15 @@ copies only the JSONL), back it up separately if you want to match old
 records later, and keep agents from reading it, for example with
 `-protect-read-path FILE.judge-key`. If the hook cannot read or create the
 secret it says so on stderr and writes records without `input_hmac`; the
-decision does not change. `tg-proxy` records judge calls but has no key, so
-its records carry no `input_hmac`.
+decision does not change.
+
+`tg-proxy -audit-log FILE` keeps its secret in the same way. It derives the key
+when it loads the policies and replaces both together on a reload. If it cannot
+read or create the secret, it logs the error and writes records without
+`input_hmac` until a reload succeeds.
 
 To rotate the key, move `FILE.judge-key` away (or delete it); the next hook
-call creates a new secret. Rotation does not touch the chain: old records keep
+call, or the next policy reload of `tg-proxy`, creates a new secret. Rotation does not touch the chain: old records keep
 their `input_hmac` and `input_key_id`, and `tg verify` still passes, because
 the hash chain does not depend on the key. What changes is linkability: the
 same text gets a different `input_hmac` after rotation, so group by

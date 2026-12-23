@@ -8,6 +8,7 @@ package postgres
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	pg_query "github.com/pganalyze/pg_query_go/v5"
 
@@ -33,6 +34,8 @@ func (c classifier) Classify(sql string) (sqlguard.Classification, error) {
 
 	funcSet := map[string]struct{}{}
 	qualSet := map[string]struct{}{}
+	tableSet := map[string]struct{}{}
+	addTable := func(name string) { tableSet[name] = struct{}{} }
 	addFunc := func(qualified, last string) {
 		if last != "" {
 			funcSet[last] = struct{}{}
@@ -47,7 +50,6 @@ func (c classifier) Classify(sql string) (sqlguard.Classification, error) {
 			continue
 		}
 		kind := topLevelKind(raw.Stmt)
-		cl.TopLevelKinds = append(cl.TopLevelKinds, kind)
 
 		// Dynamic-SQL flag — set by ANY top-level form that constructs
 		// or runs SQL at runtime. Anonymous DO blocks, EXECUTE, PREPARE,
@@ -57,7 +59,7 @@ func (c classifier) Classify(sql string) (sqlguard.Classification, error) {
 			cl.UsesDynamicSQL = true
 		}
 		if kind == sqlguard.KindCreate {
-			// CREATE FUNCTION / PROCEDURE introduces a body that can run
+			// CREATE FUNCTION / PROCEDURE / TRIGGER introduces a body that can run
 			// arbitrary SQL at later invocation time. Treat as dynamic.
 			if isCreateRoutine(raw.Stmt) {
 				cl.UsesDynamicSQL = true
@@ -72,41 +74,57 @@ func (c classifier) Classify(sql string) (sqlguard.Classification, error) {
 			}
 		}
 
-		// Walk the whole statement tree to collect every FuncCall node
-		// so the policy can run a function-allowlist check. The walker
-		// is intentionally generic: it picks up FuncCall in any
-		// expression context (SELECT projection, WHERE clause,
-		// argument to another function, ORDER BY, etc.).
-		//
-		// During the same walk, detect modifying CTEs:
-		// InsertStmt/UpdateStmt/DeleteStmt/MergeStmt nodes nested
-		// inside a SELECT (or any "read" top-level) flag
-		// MutatesViaCTE — that's the Postgres data-modifying-CTE
-		// trick where the top-level looks like a benign SELECT but
-		// the CTE actually writes during execution.
+		// Walk every protobuf message in the statement tree to collect:
+		//  - FuncCall nodes (all function invocations)
+		//  - RangeVar nodes (including direct fields like InsertStmt.Relation,
+		//    UpdateStmt.Relation, DeleteStmt.Relation, IntoClause.Rel), except
+		//    those that refer to a CTE
+		//  - DropStmt table targets
+		//  - SelectStmt.IntoClause (SELECT ... INTO newtable creates a table)
+		//  - Nested DML inside a top-level SELECT (modifying CTEs)
 		isReadTop := kind == sqlguard.KindSelect
 		var seenMutating bool
-		walk(raw.Stmt, func(n *pg_query.Node) {
-			if fc := n.GetFuncCall(); fc != nil {
-				qualified, last := funcName(fc)
-				addFunc(qualified, last)
-			}
-			// Skip the root node itself when checking for nested
-			// mutations — the root's kind already covers the
-			// top-level case.
-			if n == raw.Stmt {
-				return
-			}
-			if isReadTop {
-				switch n.Node.(type) {
-				case *pg_query.Node_InsertStmt,
-					*pg_query.Node_UpdateStmt,
-					*pg_query.Node_DeleteStmt,
-					*pg_query.Node_MergeStmt:
+		var seenSelectInto bool
+
+		w := treeWalker{table: addTable, ctes: map[string]int{}}
+		w.visit = func(msg any) {
+			switch m := msg.(type) {
+			case *pg_query.FuncCall:
+				if m != nil {
+					qualified, last := funcName(m)
+					addFunc(qualified, last)
+				}
+			case *pg_query.DropStmt:
+				if m != nil && isTableObjectType(m.RemoveType) {
+					for _, obj := range m.Objects {
+						if name := objectNameList(obj); name != "" {
+							addTable(name)
+						}
+					}
+				}
+			case *pg_query.SelectStmt:
+				if m != nil && m.IntoClause != nil {
+					seenSelectInto = true
+				}
+			case *pg_query.InsertStmt,
+				*pg_query.UpdateStmt,
+				*pg_query.DeleteStmt,
+				*pg_query.MergeStmt:
+				if isReadTop {
 					seenMutating = true
 				}
 			}
-		})
+		}
+		w.walk(raw.Stmt.ProtoReflect(), nil)
+
+		// SELECT ... INTO newtable creates a new table in Postgres (equivalent
+		// to CREATE TABLE AS) — classify as KindCreate so it is never treated
+		// as a read-only SELECT.
+		if kind == sqlguard.KindSelect && seenSelectInto {
+			kind = sqlguard.KindCreate
+		}
+		cl.TopLevelKinds = append(cl.TopLevelKinds, kind)
+
 		if seenMutating {
 			cl.MutatesViaCTE = true
 		}
@@ -114,6 +132,7 @@ func (c classifier) Classify(sql string) (sqlguard.Classification, error) {
 
 	cl.Functions = sortedKeys(funcSet)
 	cl.FunctionsQualified = sortedKeys(qualSet)
+	cl.Tables = sortedKeys(tableSet)
 
 	// ReadOnly is derived for PG (the native parser doesn't expose it).
 	cl.ReadOnly = derivedReadOnly(&cl)
@@ -134,12 +153,13 @@ func sortedKeys(m map[string]struct{}) []string {
 }
 
 // derivedReadOnly: a Postgres statement is treated as read-only when it
-// is a single SELECT and is not flagged as dynamic-SQL or program-exec.
+// is a single SELECT and is not flagged as dynamic-SQL, program-exec, or
+// modifying-CTE.
 func derivedReadOnly(c *sqlguard.Classification) bool {
 	if !c.IsPureSelect() {
 		return false
 	}
-	if c.UsesDynamicSQL || c.UsesProgram {
+	if c.UsesDynamicSQL || c.UsesProgram || c.MutatesViaCTE {
 		return false
 	}
 	return true
@@ -149,8 +169,11 @@ func topLevelKind(node *pg_query.Node) sqlguard.Kind {
 	if node == nil || node.Node == nil {
 		return sqlguard.KindUnknown
 	}
-	switch node.Node.(type) {
+	switch n := node.Node.(type) {
 	case *pg_query.Node_SelectStmt:
+		if n.SelectStmt != nil && n.SelectStmt.IntoClause != nil {
+			return sqlguard.KindCreate
+		}
 		return sqlguard.KindSelect
 	case *pg_query.Node_InsertStmt:
 		return sqlguard.KindInsert
@@ -158,7 +181,10 @@ func topLevelKind(node *pg_query.Node) sqlguard.Kind {
 		return sqlguard.KindUpdate
 	case *pg_query.Node_DeleteStmt:
 		return sqlguard.KindDelete
+	case *pg_query.Node_MergeStmt:
+		return sqlguard.KindUpdate
 	case *pg_query.Node_CreateStmt,
+		*pg_query.Node_CreateTableAsStmt,
 		*pg_query.Node_CreateFunctionStmt,
 		*pg_query.Node_CreateRoleStmt,
 		*pg_query.Node_CreateSchemaStmt,
@@ -176,8 +202,14 @@ func topLevelKind(node *pg_query.Node) sqlguard.Kind {
 		*pg_query.Node_AlterFunctionStmt:
 		return sqlguard.KindAlter
 	case *pg_query.Node_GrantStmt:
+		if n.GrantStmt != nil && !n.GrantStmt.IsGrant {
+			return sqlguard.KindRevoke
+		}
 		return sqlguard.KindGrant
 	case *pg_query.Node_GrantRoleStmt:
+		if n.GrantRoleStmt != nil && !n.GrantRoleStmt.IsGrant {
+			return sqlguard.KindRevoke
+		}
 		return sqlguard.KindGrant
 	case *pg_query.Node_DoStmt:
 		return sqlguard.KindDo
@@ -205,7 +237,8 @@ func isCreateRoutine(node *pg_query.Node) bool {
 	if node == nil {
 		return false
 	}
-	if _, ok := node.Node.(*pg_query.Node_CreateFunctionStmt); ok {
+	switch node.Node.(type) {
+	case *pg_query.Node_CreateFunctionStmt, *pg_query.Node_CreateTrigStmt:
 		return true
 	}
 	return false
@@ -219,6 +252,45 @@ func isCopyProgram(node *pg_query.Node) bool {
 		return cs.CopyStmt.IsProgram
 	}
 	return false
+}
+
+func rangeVarName(rv *pg_query.RangeVar) (name string, qualified bool) {
+	if rv == nil || rv.Relname == "" {
+		return "", false
+	}
+	rel := strings.ToLower(rv.Relname)
+	if rv.Catalogname != "" && rv.Schemaname != "" {
+		return strings.ToLower(rv.Catalogname) + "." + strings.ToLower(rv.Schemaname) + "." + rel, true
+	}
+	if rv.Schemaname != "" {
+		return strings.ToLower(rv.Schemaname) + "." + rel, true
+	}
+	return rel, false
+}
+
+func isTableObjectType(ot pg_query.ObjectType) bool {
+	switch ot {
+	case pg_query.ObjectType_OBJECT_TABLE,
+		pg_query.ObjectType_OBJECT_VIEW,
+		pg_query.ObjectType_OBJECT_MATVIEW,
+		pg_query.ObjectType_OBJECT_FOREIGN_TABLE:
+		return true
+	}
+	return false
+}
+
+func objectNameList(n *pg_query.Node) string {
+	lst := n.GetList()
+	if lst == nil {
+		return ""
+	}
+	parts := make([]string, 0, len(lst.Items))
+	for _, item := range lst.Items {
+		if s := item.GetString_(); s != nil && s.Sval != "" {
+			parts = append(parts, strings.ToLower(s.Sval))
+		}
+	}
+	return strings.Join(parts, ".")
 }
 
 // funcName extracts the qualified and unqualified name from a FuncCall
@@ -235,7 +307,7 @@ func funcName(fc *pg_query.FuncCall) (qualified, last string) {
 			continue
 		}
 		if s := n.GetString_(); s != nil && s.Sval != "" {
-			parts = append(parts, s.Sval)
+			parts = append(parts, strings.ToLower(s.Sval))
 		}
 	}
 	if len(parts) == 0 {
@@ -244,9 +316,5 @@ func funcName(fc *pg_query.FuncCall) (qualified, last string) {
 	if len(parts) == 1 {
 		return parts[0], parts[0]
 	}
-	qualified = parts[0]
-	for i := 1; i < len(parts); i++ {
-		qualified += "." + parts[i]
-	}
-	return qualified, parts[len(parts)-1]
+	return strings.Join(parts, "."), parts[len(parts)-1]
 }

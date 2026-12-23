@@ -101,7 +101,6 @@ func TestPubStateNoRepositoryProgram(t *testing.T) {
 	cfg := [][2]string{
 		{"filter.x.clean", canary("clean", "cat")},
 		{"filter.x.smudge", canary("smudge", "cat")},
-		{"filter.x.process", canary("process", "exit 1")},
 		{"diff.x.textconv", canary("textconv", `cat "$1"`)},
 		{"diff.x.command", canary("diffcmd", "exit 0")},
 		{"diff.external", canary("external", "exit 0")},
@@ -133,10 +132,14 @@ func TestPubStateNoRepositoryProgram(t *testing.T) {
 	publishWrite(t, dir, ".gitattributes", "* filter=x diff=x\n")
 	publishWrite(t, dir, "v.txt", pubStateKeyLine())
 
-	// The canaries work: plain git runs each kind of program.
-	for _, args := range [][]string{{"add", "-A"}, {"commit", "-q", "-m", "v"}, {"status"}, {"diff", "HEAD~1"}} {
-		pubStateGitTry(dir, nil, "", args...)
+	// Establish both revisions before installing the deliberately failing
+	// process filter. Some Git versions abort staging when it exits.
+	for _, args := range [][]string{{"add", "-A"}, {"commit", "-q", "-m", "v"}, {"status"}, {"diff", "--ext-diff", "HEAD~1", "HEAD"}} {
+		if out, err := pubStateGitTry(dir, nil, "", args...); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
 	}
+	publishGit(t, dir, "config", "filter.x.process", canary("process", "exit 1"))
 	// A commit with a signature header, so log.showSignature runs gpg.
 	tree := strings.TrimSpace(publishGit(t, dir, "rev-parse", "HEAD^{tree}"))
 	parent := strings.TrimSpace(publishGit(t, dir, "rev-parse", "HEAD"))
@@ -175,7 +178,9 @@ func TestPubStateNoRepositoryProgram(t *testing.T) {
 	// gains a key, a staged key file, and the unpushed commit of v.txt.
 	publishWrite(t, dir, "k.txt", pubStateKeyLine())
 	publishWrite(t, dir, "s.txt", pubStateKeyLine())
-	pubStateGitTry(dir, nil, "", "add", "s.txt")
+	if out, err := pubStateGitTry(dir, nil, "", "-c", "filter.x.process=", "add", "s.txt"); err != nil {
+		t.Fatalf("stage s.txt: %v\n%s", err, out)
+	}
 	publishWrite(t, dir, "a.txt", "base\n"+pubStateKeyLine())
 	wipe()
 

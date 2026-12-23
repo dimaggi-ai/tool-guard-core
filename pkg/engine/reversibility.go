@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/dimaggi-ai/tool-guard-core/internal/lexer"
 	"github.com/dimaggi-ai/tool-guard-core/pkg/domain"
 	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard"
 )
@@ -345,7 +346,75 @@ func lowerTokens(s string) []string {
 // parses in no linked dialect, it falls back to a conservative keyword scan.
 // Either way, an unrecognized statement returns Unknown (caution), never
 // Reversible.
+//
+// The dialect of the server is not known here, so a text that dialects read
+// differently gets the worst class of its readings.
 func sqlReversibility(sql string) ReversibilityClass {
+	class := worst(sqlTextReversibility(sql), sqlServerReversibility(sql))
+	// PostgreSQL and SQL Server end a line comment at a carriage return, MySQL
+	// and SQLite do not.
+	if strings.Contains(sql, "\r") {
+		sql = strings.ReplaceAll(sql, "\r", "\n")
+		class = worst(class, sqlTextReversibility(sql))
+	}
+	if opened := openVersionComments(sql); opened != sql {
+		class = worst(class, sqlTextReversibility(opened))
+	}
+	return class
+}
+
+// openVersionComments removes the comment signs of MySQL version comments,
+// /*!80000 ... */ and /*M! ... */, whose content a server can execute. It keeps
+// the length of the text.
+func openVersionComments(sql string) string {
+	if !strings.Contains(sql, "/*!") && !strings.Contains(sql, "/*M!") {
+		return sql
+	}
+	b := []byte(sql)
+	open := false
+	for i := 0; i < len(b); {
+		rest := sql[i:]
+		switch {
+		case strings.HasPrefix(rest, "/*!"), strings.HasPrefix(rest, "/*M!"):
+			for sign := true; sign; i++ {
+				sign = b[i] != '!'
+				b[i] = ' '
+			}
+			for i < len(b) && b[i] >= '0' && b[i] <= '9' {
+				b[i] = ' '
+				i++
+			}
+			open = true
+		case strings.HasPrefix(rest, "/*"): // an ordinary comment
+			end := strings.Index(rest[2:], "*/")
+			if end < 0 {
+				return string(b)
+			}
+			i += end + 4
+		case open && strings.HasPrefix(rest, "*/"):
+			b[i], b[i+1] = ' ', ' '
+			i += 2
+			open = false
+		default:
+			i++
+		}
+	}
+	return string(b)
+}
+
+// sqlTextReversibility classifies one reading of the text. Each batch of T-SQL
+// is also judged on its own, because the client sends it on its own: a batch
+// that cannot run says nothing about the others.
+func sqlTextReversibility(sql string) ReversibilityClass {
+	class := sqlStatementsReversibility(sql)
+	for _, batch := range lexer.SplitBatches(sql) {
+		class = worst(class, sqlStatementsReversibility(batch))
+	}
+	return class
+}
+
+// sqlStatementsReversibility returns the worst class of the statements.
+func sqlStatementsReversibility(sql string) ReversibilityClass {
 	// Analyse each statement INDEPENDENTLY, splitting only on `;` that is real
 	// code (not inside a string, a quoted identifier, a dollar-quoted body, or a
 	// comment). Per-statement analysis is what keeps a sibling statement's WHERE
@@ -387,31 +456,69 @@ func sqlStatementReversibility(stmt string) ReversibilityClass {
 	// valid SQL and its structural signals (top-level kind, MutatesViaCTE) are
 	// reliable. The length-preserving skeleton (used for the WHERE test) is a
 	// separate view; only the parser gets this non-length-preserving copy.
-	cl, ok := classifySQL(sqlForParser(stmt))
-	if !ok || len(cl.TopLevelKinds) == 0 {
-		return kwd
+	class := kwd
+	if cl, ok := classifySQL(sqlForParser(stmt)); ok {
+		class = worst(class, sqlParsedReversibility(cl, view))
 	}
+	// A client can run the start of a statement with an open quote or comment, as
+	// in CALL p() \g SELECT 'a. When no server reads the whole statement, it is
+	// judged once more without the open part.
+	closedClass := class
+	for _, dialect := range sqlDialects() {
+		opts, ok := lexerOptions(dialect)
+		if !ok {
+			continue
+		}
+		closed := lexer.CloseText(stmt, opts)
+		if closed == stmt {
+			if sqlRunsOn(dialect, stmt) {
+				return class
+			}
+			continue
+		}
+		closedClass = worst(closedClass, sqlReadingReversibility(closed, opts))
+		if cl, err := sqlguard.Classify(dialect, closed); err == nil {
+			closedClass = worst(closedClass, sqlParsedReversibility(cl, view))
+		}
+	}
+	return closedClass
+}
+
+// sqlParsedReversibility returns the worst class of what a parser found in a
+// statement with this skeleton.
+func sqlParsedReversibility(cl sqlguard.Classification, view string) ReversibilityClass {
 	class := Reversible
 	if cl.MutatesViaCTE {
-		class = worst(class, Irreversible)
+		class = Irreversible
 	}
 	for _, k := range cl.TopLevelKinds {
 		class = worst(class, sqlKindReversibility(k, view))
 	}
-	return worst(class, kwd)
+	return class
 }
 
-// classifySQL runs the SQL through every linked sqlguard dialect (the list is
-// returned sorted, so the result is deterministic) and returns the first
-// classification that parses. Returns ok=false when no dialect is linked or
-// none parses the statement.
-func classifySQL(sql string) (sqlguard.Classification, bool) {
-	for _, dialect := range sqlguard.Dialects() {
-		if cl, err := sqlguard.Classify(dialect, sql); err == nil {
+// sqlDialects lists the linked sqlguard dialects in a fixed order. The tests
+// replace it.
+var sqlDialects = sqlguard.Dialects
+
+// classifySQL runs a statement through the linked sqlguard dialects and returns
+// the first classification that parses, or ok=false when there is none. A
+// dialect whose server finds a syntax error in the statement comes last: the
+// parsers accept such a text, but the words in it say nothing.
+func classifySQL(sql string) (first sqlguard.Classification, ok bool) {
+	for _, dialect := range sqlDialects() {
+		cl, err := sqlguard.Classify(dialect, sql)
+		if err != nil {
+			continue
+		}
+		if sqlRunsOn(dialect, sql) {
 			return cl, true
 		}
+		if !ok {
+			first, ok = cl, true
+		}
 	}
-	return sqlguard.Classification{}, false
+	return first, ok
 }
 
 // sqlKindReversibility maps a parsed top-level statement kind to a class.

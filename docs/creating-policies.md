@@ -59,8 +59,9 @@ policies — `tg lint`, `tg evaluate`, `tg simulate`, `tg coverage`,
 (`pkg/policyload`); the error identifies the nested field path where
 possible. Note the failure consequences differ: `tg-proxy` refuses to
 start on a load error, while `tg hook` in its default configuration
-fails **open** (no policy enforced) — see the upgrade notes in
-`operating.md`. This prevents a typo
+fails **closed** for `shell`, `filesystem_writes`, and `network_egress`
+(allowing other groups unless `-fail-closed` is set; `-fail-open` restores
+fail-open behavior) — see the upgrade notes in `operating.md`. This prevents a typo
 such as `scpoe` or `scope.tool_namse` from being discarded and accidentally
 turning a narrowly scoped policy into a global one.
 
@@ -178,6 +179,12 @@ Operators:
 | `exists` | Field presence. `value: true` fires when the field is present, `value: false` (or `not:`) when it is absent — e.g. "deny if no justification was supplied". |
 | `regex` | Go RE2; pattern compiled at policy load. No backreferences / lookaround. |
 
+> **Values that are not finite numbers:** `gt`, `gte`, `lt`, `lte`, `gt_field`
+> and `lt_field` fire when a parameter is `NaN`, infinite or outside the float64
+> range, also under `not`. For `eq` and `in`, two infinite values with the same
+> sign are equal, and `NaN` is not equal to any value, including `NaN`. The
+> built-in `amount` field reads such a value as 1e18.
+
 > **Missing-field contract:** `not_in` and `not_contains` fail **closed** — an
 > absent field is trivially "not in the allowlist" / "does not contain X", so a
 > deny rule using them fires rather than silently allowing. The positive
@@ -248,8 +255,10 @@ shell-meta / env-wrap / interpreter-substitution bypasses (`env`,
 
 ### Shell command classifier
 
-`command_classify` accepts a free-text shell command. It is opt-in and is not
-used by shipped policies. A match means the rule applies its effect; use an
+`command_classify` accepts a free-text shell command. Its `gh_read` profile
+is opt-in; the coding-agent profiles (`coding_agent_deny`, `coding_agent_ask`,
+`env_egress`, `credential_egress`, `credential_egress_hidden`) are used by the
+shipped coding-agent policies. A match means the rule applies its effect; use an
 `escalate` or `deny` effect, never `allow`. Validation does not reject an
 `allow` effect; that effect allows the unverified commands this condition matches.
 
@@ -492,7 +501,7 @@ may not write. Deny-only — it never rewrites or redacts.
 conditions:
   write_classify:
     path_field: parameters.file_path      # optional; file_path/path + arrays/nested edits also collected
-    content_field: parameters.content     # optional; default parameters.content
+    content_field: parameters.content     # optional; default: every known content field, see below
     require:
       allowed_path_prefixes: [/home/me/project/]   # every canonical form of every target must be under one of these
       denied_path_prefixes:  [/home/me/project/.git/, /etc/]
@@ -509,6 +518,18 @@ parity with `path_classify`/`shell_classify` and has no effect here).
 **Fail-closed:** a write whose path cannot be confirmed inside
 `allowed_path_prefixes` fires the rule — every canonical candidate (lexical
 and symlink-resolved) must independently match an allowed prefix.
+
+A relative target is read in the working directory that the call reports: the
+envelope's `cwd` field and a parameter such as `cwd`, `workdir` or
+`working_directory`. If the call reports several, the target is checked in
+each. If it reports none, the directory of the Tool Guard process is used.
+
+Without `content_field`, the content rules read every one of these parameters
+that the call has: `content`, `new_string`, `new_str`, `new_source`,
+`contents`, `text`, `body` and `patch`. Each pattern in `denied_content_regex`
+is matched against one field at a time. `max_bytes` applies to each field and
+to their sum. The rule fires if one of these fields is not text, or if the
+call has none of them.
 
 ### Read classifier
 
@@ -642,8 +663,8 @@ conditions:
 
 Host entries beginning with `.` are suffix matches (`.example.com` matches
 `api.example.com` and `example.com`); otherwise exact, case-insensitive.
-**Fail-closed:** a missing or unparseable URL fires the rule when any
-allow-list is set.
+**Fail-closed:** a missing or empty URL fires the rule when any allow-list is
+set. A URL that is not text or cannot be parsed always fires it.
 
 ### LLM classifier (multimodal)
 
@@ -753,7 +774,7 @@ conditions:
 
 `not:` may wrap a leaf condition (as above) but **not** a classifier
 (`sql_classify` / `path_classify` / `shell_classify` / `command_classify` / `llm_classify` /
-`write_classify` / `http_classify` / `secret_classify`).
+`write_classify` / `read_classify` / `http_classify` / `secret_classify`).
 Classifiers are fail-closed - they fire on malformed or adversarial input
 so a deny rule trips - and negating one inverts that into fail-OPEN.
 `ValidatePolicy` rejects any classifier under a `not:` node; express the
@@ -881,9 +902,11 @@ select findings, not effects. Use a separate low-severity `flag` rule for
 `exclude_rules` can list pinned rule IDs to omit from this condition.
 
 The default scan limit is 65,536 bytes. `max_bytes` accepts 0 for the default
-or 1 through 1,048,576. Bytes after the limit are not scanned. Successful scan diagnostics
-include `scanned_bytes`, `truncated`, and matched rule IDs, without captured
-values. Truncation alone does not match the condition. Logical conditions
+or 1 through 1,048,576. Bytes after the limit are not scanned. A text longer
+than the limit matches the condition even when no secret is found in the
+scanned part, because the rest could hold one. Raise `max_bytes` if your
+calls carry longer texts. Diagnostics include `scanned_bytes`, `truncated`,
+and matched rule IDs, without captured values. Logical conditions
 short-circuit, so a leaf that is not reached produces no diagnostic.
 
 Missing fields, nulls, scalar values other than strings, and invalid

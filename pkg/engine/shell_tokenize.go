@@ -681,6 +681,10 @@ func skipCommandSubst(s string, i int) int {
 	arith := i+1 < len(s) && s[i+1] == '(' // << is a shift there
 	var due []hereDocDue
 	for i < len(s) {
+		if next, ok := skipShellQuote(s, i); ok {
+			i = next
+			continue
+		}
 		switch s[i] {
 		case '#':
 			if shellCommentAt(s, i) {
@@ -710,9 +714,6 @@ func skipCommandSubst(s string, i int) int {
 				due = nil
 				continue
 			}
-		case '\'':
-			i = skipSingleQuoteRaw(s, i)
-			continue
 		case '"':
 			i = skipDoubleQuoteRaw(s, i)
 			continue
@@ -742,10 +743,11 @@ func skipCommandSubst(s string, i int) int {
 func skipParamExpansion(s string, i int) int {
 	depth := 0
 	for i < len(s) {
-		switch s[i] {
-		case '\'':
-			i = skipSingleQuoteRaw(s, i)
+		if next, ok := skipShellQuote(s, i); ok {
+			i = next
 			continue
+		}
+		switch s[i] {
 		case '"':
 			i = skipDoubleQuoteRaw(s, i)
 			continue
@@ -768,17 +770,57 @@ func skipParamExpansion(s string, i int) int {
 	return i
 }
 
+// skipShellQuoteEnd advances past a POSIX single-quoted ('...') or bash ANSI-C
+// single-quoted ($'...') region starting at s[i] (when outside double quotes).
+// It reports ok=true when s[i] begins either quote form, next as the index just
+// past the closing quote (or len(s) when unterminated), and closed=true iff a
+// matching closing quote was found.
+func skipShellQuoteEnd(s string, i int) (next int, closed bool, ok bool) {
+	if i >= len(s) {
+		return i, false, false
+	}
+	if s[i] == '$' && i+1 < len(s) && s[i+1] == '\'' {
+		j := i + 2
+		for j < len(s) {
+			if s[j] == '\\' && j+1 < len(s) {
+				j += 2
+				continue
+			}
+			if s[j] == '\'' {
+				return j + 1, true, true
+			}
+			j++
+		}
+		return len(s), false, true
+	}
+	if s[i] == '\'' {
+		j := i + 1
+		for j < len(s) && s[j] != '\'' {
+			j++
+		}
+		if j < len(s) {
+			return j + 1, true, true
+		}
+		return len(s), false, true
+	}
+	return i, false, false
+}
+
+// skipShellQuote advances past a single-quoted ('...') or ANSI-C ($'...')
+// region starting at s[i]. Returns (next, true) if s[i] begins either form, or
+// (i, false) otherwise. All shell quote scanners in pkg/engine should call this
+// helper (or skipShellQuoteEnd) rather than ad-hoc skipSingleQuoteRaw or manual
+// '\” loops so bash ANSI-C escapes like $'\” never desync quote tracking.
+func skipShellQuote(s string, i int) (int, bool) {
+	next, _, ok := skipShellQuoteEnd(s, i)
+	return next, ok
+}
+
 // skipSingleQuoteRaw returns the index just past the single-quoted region that
 // begins at s[i]=='\”. No escapes exist inside single quotes.
 func skipSingleQuoteRaw(s string, i int) int {
-	i++
-	for i < len(s) && s[i] != '\'' {
-		i++
-	}
-	if i < len(s) {
-		i++
-	}
-	return i
+	next, _, _ := skipShellQuoteEnd(s, i)
+	return next
 }
 
 // skipDollarSingleQuote returns the index just past a bash ANSI-C $'…' region
@@ -945,11 +987,15 @@ func extractSubsts(cmd string, body bool) []string {
 	for i < n {
 		c := cmd[i]
 		shell := !body && !inDQuote
+		if shell {
+			if next, ok := skipShellQuote(cmd, i); ok {
+				i = next
+				continue
+			}
+		}
 		switch {
 		case c == '\\':
 			i += 2 // escaped byte (over-skipping a literal '\' is harmless here)
-		case shell && c == '\'':
-			i = skipSingleQuoteRaw(cmd, i)
 		case !body && c == '"':
 			inDQuote = !inDQuote
 			i++
@@ -1062,22 +1108,19 @@ func shellUnclosed(text string) bool {
 	i := 0
 	inDQuote := false
 	for i < n {
+		if !inDQuote {
+			if end, closed, ok := skipShellQuoteEnd(text, i); ok {
+				if !closed {
+					return true
+				}
+				i = end
+				continue
+			}
+		}
 		c := cmd[i]
 		switch {
 		case c == '\\':
 			i += 2
-		case !inDQuote && c == '$' && i+1 < n && cmd[i+1] == '\'':
-			end := skipDollarSingleQuote(cmd, i+1)
-			if end > n {
-				return true
-			}
-			i = end
-		case !inDQuote && c == '\'':
-			end := skipSingleQuoteRaw(cmd, i)
-			if end > n {
-				return true
-			}
-			i = end
 		case c == '"':
 			inDQuote = !inDQuote
 			i++

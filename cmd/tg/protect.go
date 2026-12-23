@@ -270,7 +270,7 @@ rules:
         - write_classify:
             require:
               denied_content_regex:
-                - '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----'
+                - '-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----'
     effect: deny
     citation:
       excerpt: "A private key must not be written to disk by an agent."
@@ -315,10 +315,32 @@ rules:
 
 // codingAgentStarterPolicy renders the template for one machine. home is the
 // user's home directory; managedRoot is the directory holding the policy and
-// the audit chain.
+// the audit chain. List items containing __HOME__ or __MANAGED__ are emitted
+// as YAML double-quoted scalars so paths with ": ", "#", quotes, or
+// backslashes always produce valid YAML.
 func codingAgentStarterPolicy(home, managedRoot string) string {
-	out := strings.ReplaceAll(codingAgentStarterPolicyTemplate, "__MANAGED__", managedRoot)
-	return strings.ReplaceAll(out, "__HOME__", home)
+	lines := strings.Split(codingAgentStarterPolicyTemplate, "\n")
+	for i, line := range lines {
+		if !strings.Contains(line, "__HOME__") && !strings.Contains(line, "__MANAGED__") {
+			continue
+		}
+		trimmed := strings.TrimLeft(line, " \t")
+		if strings.HasPrefix(trimmed, "#") {
+			clean := strings.NewReplacer("\r", "", "\n", "")
+			s := strings.ReplaceAll(line, "__MANAGED__", clean.Replace(managedRoot))
+			lines[i] = strings.ReplaceAll(s, "__HOME__", clean.Replace(home))
+			continue
+		}
+		if prefix, rest, ok := strings.Cut(line, "- "); ok && strings.TrimSpace(prefix) == "" {
+			val := strings.ReplaceAll(rest, "__MANAGED__", managedRoot)
+			val = strings.ReplaceAll(val, "__HOME__", home)
+			lines[i] = prefix + "- " + strconv.Quote(val)
+			continue
+		}
+		s := strings.ReplaceAll(line, "__MANAGED__", managedRoot)
+		lines[i] = strings.ReplaceAll(s, "__HOME__", home)
+	}
+	return strings.Join(lines, "\n")
 }
 
 type protectPaths struct {
@@ -512,13 +534,16 @@ func runProtect(args []string, stdout, stderr io.Writer) int {
 			originalMode = uint32(info.Mode().Perm())
 		}
 	}
+	installedBytes := encoded
 	if changed {
 		if err := writeConfigFile(p.config, encoded, 0o600); err != nil {
 			fmt.Fprintln(stderr, "protect:", err)
 			return 1
 		}
+	} else if existed {
+		installedBytes = original
 	}
-	state := protectState{Version: 2, Target: target, ConfigPath: p.config, PolicyPath: p.policy, AuditPath: p.audit, BackupPath: p.backup, Command: p.tg, Args: claudeHookArgs(p), InstalledSHA256: digest(encoded), OriginalExisted: existed, OriginalMode: originalMode, ExactRestoreSafe: exactRestoreSafe}
+	state := protectState{Version: 2, Target: target, ConfigPath: p.config, PolicyPath: p.policy, AuditPath: p.audit, BackupPath: p.backup, Command: p.tg, Args: claudeHookArgs(p), InstalledSHA256: digest(installedBytes), OriginalExisted: existed, OriginalMode: originalMode, ExactRestoreSafe: exactRestoreSafe}
 	if !firstInstall {
 		state.OriginalExisted = prior.OriginalExisted
 		state.OriginalMode = prior.OriginalMode

@@ -655,9 +655,7 @@ func TestProtectedPathCheckHasATimeLimit(t *testing.T) {
 	}
 
 	// A check that is too slow is a denial.
-	old := protectBudget
-	protectBudget = time.Nanosecond
-	defer func() { protectBudget = old }()
+	expireProtectBudget(t)
 	var slow strings.Builder
 	for i := 0; i < 60; i++ {
 		fmt.Fprintf(&slow, "cd /tmp/d%d ; ", i)
@@ -671,6 +669,4 @@ func TestProtectedPathCheckHasATimeLimit(t *testing.T) {
 	if !hit || !strings.Contains(why, "did not end in") {
 		t.Errorf("slow check: hit = %v, reason %q", hit, why)
 	}
-	// The check goes on after the deny; it must not run into the next test.
-	protectRunning.Wait()
 }

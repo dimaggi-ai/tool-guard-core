@@ -289,3 +289,47 @@ func TestEvalPathClassify_Wildcard(t *testing.T) {
 		}
 	}
 }
+
+// H1 regression: "**" must only consume components starting at index i, never
+// rewinding to index 0 and re-matching an earlier component.
+func TestEvalPathClassify_DeepGlobNoRewindAndWindowsDriveCase(t *testing.T) {
+	cond := domain.Condition{
+		PathClassify: &domain.PathClassify{
+			Field: "parameters.path",
+			Require: domain.PathRequire{
+				CleanFirst:               true,
+				AllowedCanonicalPrefixes: []string{"/var/data/**/data"},
+			},
+		},
+	}
+	if !engine.EvalCondition(cond, pathFields("/var/data/secrets/passwords.txt")) {
+		t.Fatal("/var/data/secrets/passwords.txt falsely matched /var/data/**/data")
+	}
+	for _, okPath := range []string{
+		"/var/data/a/b/data/x",
+		"/var/data/data/x",
+		"/var/data/data",
+	} {
+		if engine.EvalCondition(cond, pathFields(okPath)) {
+			t.Errorf("%q should match /var/data/**/data", okPath)
+		}
+	}
+
+	winDeny := domain.Condition{
+		PathClassify: &domain.PathClassify{
+			Field: "parameters.path",
+			Require: domain.PathRequire{
+				DeniedCanonicalPrefixes: []string{`C:\Users\alice\secrets`},
+			},
+		},
+	}
+	for _, p := range []string{
+		`c:\Users\alice\secrets\key.pem`,
+		`c:/Users/alice/secrets/key.pem`,
+		`C:/Users/alice/secrets/key.pem`,
+	} {
+		if !engine.EvalCondition(winDeny, pathFields(p)) {
+			t.Errorf("Windows drive-letter case mismatch: %q did not match C:\\Users\\alice\\secrets", p)
+		}
+	}
+}

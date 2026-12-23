@@ -4,15 +4,11 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/dimaggi-ai/tool-guard-core/internal/lexer"
 	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard"
 )
 
 const dialectPostgres = "postgres"
-
-var pgQuirks = DialectQuirks{
-	DollarQuotes:           true,
-	DoubleQuoteIdentifiers: true,
-}
 
 func init() {
 	sqlguard.Register(&pgClassifier{})
@@ -26,30 +22,35 @@ func (p pgClassifier) Classify(in string) (sqlguard.Classification, error) {
 	if strings.TrimSpace(in) == "" {
 		return sqlguard.Classification{}, fmt.Errorf("postgres parse: empty input")
 	}
-	stripped, err := StripCommentsAndStrings(in, pgQuirks)
+	tokens, err := lexer.Lex(in, lexer.PostgresOptions)
 	if err != nil {
-		return sqlguard.Classification{}, fmt.Errorf("postgres parse: %w", err)
+		return sqlguard.Classification{}, fmt.Errorf("postgres parse: %w", mapLexerErr(err))
 	}
-	parts := SplitTopLevelStatements(stripped)
-	if len(parts) == 0 {
+	stmts := lexer.SplitStatements(tokens, false)
+	if len(stmts) == 0 {
 		return sqlguard.Classification{}, fmt.Errorf("postgres parse: no statements")
 	}
-	cl := sqlguard.Classification{Dialect: dialectPostgres, StmtCount: len(parts)}
+	cl := sqlguard.Classification{Dialect: dialectPostgres, StmtCount: len(stmts)}
 
-	for _, part := range parts {
-		first := FirstKeyword(part)
-		// WITH ... AS (...) <DML> — the post-CTE keyword is the
-		// REAL top-level statement. Pre-fix, "WITH x AS (SELECT 1)
-		// DELETE FROM users" was classified as a SELECT because
-		// the WITH-keyword wins. KeywordPastWith returns the first
-		// non-trivia keyword after the balanced CTE definitions;
-		// for plain SELECT-CTEs it returns SELECT.
+	for _, stmt := range stmts {
+		first := lexer.FirstKeyword(stmt)
+		// WITH ... AS (...) <DML> — the post-CTE keyword is the REAL
+		// top-level statement. If the WITH clause is malformed or
+		// cannot be resolved to a trailing statement keyword, fail
+		// closed with a parse error rather than falling back to SELECT.
 		if first == "WITH" {
-			if past := KeywordPastWith(part); past != "" {
-				first = past
+			past, ok := lexer.KeywordPastWith(stmt)
+			if !ok {
+				return sqlguard.Classification{}, fmt.Errorf("postgres parse: malformed WITH clause")
 			}
+			first = past
 		}
 		kind := pgKeywordToKind(first)
+		// SELECT ... INTO newtable creates a table in Postgres (equivalent
+		// to CREATE TABLE AS) — it is a mutation, not a read-only SELECT.
+		if kind == sqlguard.KindSelect && lexer.HasSelectInto(stmt) {
+			kind = sqlguard.KindCreate
+		}
 		cl.TopLevelKinds = append(cl.TopLevelKinds, kind)
 
 		switch kind {
@@ -58,40 +59,43 @@ func (p pgClassifier) Classify(in string) (sqlguard.Classification, error) {
 		}
 
 		// CREATE FUNCTION / PROCEDURE / TRIGGER bodies hold arbitrary SQL.
-		if kind == sqlguard.KindCreate && ContainsAnyCI(part, []string{
-			"create function", "create or replace function",
-			"create procedure", "create or replace procedure",
-			"create trigger",
-		}) {
+		if kind == sqlguard.KindCreate && isPGCreateRoutine(stmt) {
 			cl.UsesDynamicSQL = true
 		}
 
 		// COPY ... FROM/TO PROGRAM is the shell-via-DB primitive.
-		if kind == sqlguard.KindCopy && ContainsAnyCI(part, []string{
-			"from program", "to program",
-		}) {
+		if kind == sqlguard.KindCopy && (lexer.ContainsKeywordSeq(stmt, "FROM", "PROGRAM") ||
+			lexer.ContainsKeywordSeq(stmt, "TO", "PROGRAM")) {
 			cl.UsesProgram = true
 		}
 
-		// Modifying CTE detection (same state machine as MSSQL).
-		if kind == sqlguard.KindSelect && HasModifyingCTE(part) {
+		// Modifying CTE detection.
+		if kind == sqlguard.KindSelect && lexer.HasModifyingCTE(stmt) {
 			cl.MutatesViaCTE = true
 		}
 	}
 
-	for _, fn := range CollectFunctions(stripped) {
-		cl.Functions = append(cl.Functions, fn)
-		cl.FunctionsQualified = append(cl.FunctionsQualified, fn)
-	}
-	cl.Tables = CollectTables(stripped)
+	cl.Functions, cl.FunctionsQualified = lexer.CollectFunctions(stmts)
+	cl.Tables = lexer.CollectTables(stmts, lexer.PostgresTables)
 
 	cl.ReadOnly = cl.IsPureSelect() && !cl.UsesDynamicSQL && !cl.UsesProgram && !cl.MutatesViaCTE
 	return cl, nil
 }
 
+func isPGCreateRoutine(stmt []lexer.Token) bool {
+	return lexer.ContainsKeywordSeq(stmt, "CREATE", "FUNCTION") ||
+		lexer.ContainsKeywordSeq(stmt, "CREATE", "OR", "REPLACE", "FUNCTION") ||
+		lexer.ContainsKeywordSeq(stmt, "CREATE", "PROCEDURE") ||
+		lexer.ContainsKeywordSeq(stmt, "CREATE", "OR", "REPLACE", "PROCEDURE") ||
+		lexer.ContainsKeywordSeq(stmt, "CREATE", "TRIGGER") ||
+		lexer.ContainsKeywordSeq(stmt, "CREATE", "OR", "REPLACE", "TRIGGER") ||
+		lexer.ContainsKeywordSeq(stmt, "CREATE", "CONSTRAINT", "TRIGGER") ||
+		lexer.ContainsKeywordSeq(stmt, "CREATE", "OR", "REPLACE", "CONSTRAINT", "TRIGGER")
+}
+
 func pgKeywordToKind(kw string) sqlguard.Kind {
 	switch kw {
-	case "SELECT", "WITH", "TABLE", "VALUES":
+	case "SELECT", "TABLE", "VALUES":
 		return sqlguard.KindSelect
 	case "INSERT":
 		return sqlguard.KindInsert

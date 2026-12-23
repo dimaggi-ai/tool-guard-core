@@ -38,7 +38,7 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/Readiness"}
         "503":
-          description: Fail-closed mode is enabled and no policies are loaded.
+          description: Fail-closed mode is enabled and no policies are loaded, or the audit writer is poisoned (auditPoisoned) and cannot safely append further traces.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Readiness"}
@@ -104,10 +104,10 @@ paths:
             schema: {$ref: "#/components/schemas/ActionEnvelope"}
       responses:
         "200":
-          description: Evaluation completed without a pending escalation.
+          description: Evaluation completed without a pending escalation. A denial by a policy is also status 200; read action_taken.
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/EvaluationResult"}
+              schema: {$ref: "#/components/schemas/CompletedEvaluation"}
         "202":
           description: Action requires operator resolution.
           content:
@@ -118,24 +118,24 @@ paths:
           description: An unconditional protected-path boundary denied the action.
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/EvaluationResult"}
+              schema: {$ref: "#/components/schemas/DeniedEvaluation"}
         "405": {$ref: "#/components/responses/MethodNotAllowed"}
         "413": {$ref: "#/components/responses/RequestTooLarge"}
         "429":
           description: The configured evaluation rate limit denied the action.
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/EvaluationResult"}
+              schema: {$ref: "#/components/schemas/DeniedEvaluation"}
         "500":
           description: The evaluator panicked and was failed closed.
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/EvaluationResult"}
+              schema: {$ref: "#/components/schemas/DeniedEvaluation"}
         "503":
           description: Fail-closed mode is enabled and no policies are loaded.
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/EvaluationResult"}
+              schema: {$ref: "#/components/schemas/DeniedEvaluation"}
   /escalations:
     get:
       tags: [Escalations]
@@ -231,7 +231,7 @@ components:
       schema: {type: string, minLength: 1}
   responses:
     BadRequest:
-      description: Invalid JSON, excessive nesting, or invalid mode.
+      description: Invalid JSON, a duplicate object key, excessive nesting, or invalid mode.
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
@@ -335,7 +335,11 @@ components:
       type: object
       description: Versioned action context evaluated immediately before tool execution.
       properties:
-        envelope_id: {type: string}
+        envelope_id:
+          type: string
+          pattern: '^[^/\\]*$'
+          not: {enum: ['.', '..']}
+          description: The proxy generates an ID if omitted or empty. IDs cannot contain a slash or backslash or equal "." or "..".
         timestamp: {type: string, format: date-time}
         agent_id: {type: string}
         session_id: {type: string}
@@ -359,6 +363,9 @@ components:
         integration_type: {type: string}
         proxy_version: {type: string}
         tls_verified: {type: boolean}
+        cwd:
+          type: string
+          description: Working directory of the calling agent when the tool call was proposed; path classifiers resolve relative targets against this directory.
         integrity:
           type: object
           properties:
@@ -379,16 +386,20 @@ components:
         rules_triggered: {type: integer, minimum: 0}
         rule_results:
           type: array
+          description: Per-rule evaluation outcomes (always a JSON array, never null).
           items: {$ref: "#/components/schemas/RuleResult"}
         applied_rule_results:
           type: array
-          description: Matched rules that contributed to the action actually applied; excludes shadow-only gating telemetry when enforcement controls the action.
+          description: Matched rules that contributed to the action actually applied; excludes shadow-only gating telemetry when enforcement controls the action. Always a JSON array when present.
           items: {$ref: "#/components/schemas/RuleResult"}
-        primary_citation: {$ref: "#/components/schemas/Citation"}
+        primary_citation:
+          allOf:
+            - $ref: "#/components/schemas/Citation"
+          description: Optional citation for the rule that owns the aggregate raw decision; omitted when no rule produced a citation.
         applied_primary_citation:
           allOf:
             - $ref: "#/components/schemas/Citation"
-          description: Citation for the rule that controls action_taken; may differ from primary_citation when a stricter shadow rule owns the raw decision.
+          description: Optional citation for the rule that controls action_taken; may differ from primary_citation when a stricter shadow rule owns the raw decision and is omitted when no applied rule produced a citation.
         is_near_miss: {type: boolean}
         suggested_response: {type: string}
         decision_receipt:
@@ -397,15 +408,31 @@ components:
       allOf:
         - $ref: "#/components/schemas/EvaluationResultFields"
       unevaluatedProperties: false
+    CompletedEvaluation:
+      allOf:
+        - $ref: "#/components/schemas/EvaluationResultFields"
+        - type: object
+          properties:
+            action_taken: {enum: [allowed, flagged, denied, allowed_shadow]}
+      unevaluatedProperties: false
+    DeniedEvaluation:
+      allOf:
+        - $ref: "#/components/schemas/EvaluationResultFields"
+        - type: object
+          properties:
+            decision: {const: denied}
+            action_taken: {const: denied}
+      unevaluatedProperties: false
     EscalatedEvaluation:
       allOf:
         - $ref: "#/components/schemas/EvaluationResultFields"
         - type: object
           required: [envelope_id, escalation_id, poll_url]
           properties:
-            envelope_id: {type: string}
-            escalation_id: {type: string}
-            poll_url: {type: string}
+            action_taken: {const: escalated}
+            envelope_id: {type: string, minLength: 1}
+            escalation_id: {type: string, minLength: 1}
+            poll_url: {type: string, minLength: 1}
       unevaluatedProperties: false
     RuleResult:
       type: object

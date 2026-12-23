@@ -1865,7 +1865,7 @@ func publishGitEnv() []string {
 		"GIT_NO_LAZY_FETCH=1",
 		"GIT_PAGER=cat",
 	}
-	for _, k := range []string{"PATH", "HOME"} {
+	for _, k := range []string{"PATH", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "SystemRoot"} {
 		if v, ok := os.LookupEnv(k); ok {
 			env = append(env, k+"="+v)
 		}

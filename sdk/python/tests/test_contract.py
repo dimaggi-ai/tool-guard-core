@@ -1,7 +1,7 @@
 """
 test_contract.py — Real engine contract test.
 
-Builds the ``tg`` binary from source (``go build -o /tmp/tg ./cmd/tg``),
+Builds the ``tg`` binary from source (``go build ./cmd/tg``),
 creates a tiny policy dir (one deny policy on issue_refund > $500, allow
 otherwise), runs the SDK in CLI mode pointing at that binary, and asserts the
 SDK's decisions match what the raw engine returns for several calls.
@@ -43,7 +43,6 @@ from toolguard.types import Decision
 REPO_ROOT = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "..", "..")
 )
-TG_BIN = "/tmp/tg_sdk_contract_test"
 
 
 def _skip_or_fail(reason: str) -> None:
@@ -122,7 +121,7 @@ rules:
 # ---------------------------------------------------------------------------
 
 @pytest.fixture(scope="session")
-def tg_binary():
+def tg_binary(tmp_path_factory):
     """Build tg once per test session.  Skip if go is unavailable."""
     if not shutil.which("go"):
         _skip_or_fail("go not on PATH — skipping contract tests")
@@ -134,8 +133,9 @@ def tg_binary():
             f"tool-guard-core source not found at {REPO_ROOT} — skipping contract tests"
         )
 
+    bin_path = str(tmp_path_factory.mktemp("bin") / "tg")
     result = subprocess.run(
-        ["go", "build", "-o", TG_BIN, "./cmd/tg"],
+        ["go", "build", "-o", bin_path, "./cmd/tg"],
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
@@ -146,11 +146,11 @@ def tg_binary():
             f"go build failed (exit {result.returncode}): {result.stderr[:500]}"
         )
 
-    yield TG_BIN
+    yield bin_path
 
     # Cleanup: remove the binary after the session.
     try:
-        os.unlink(TG_BIN)
+        os.unlink(bin_path)
     except OSError:
         pass
 
@@ -162,7 +162,7 @@ def _free_port() -> int:
 
 
 @pytest.fixture(scope="session")
-def tg_proxy_binary():
+def tg_proxy_binary(tmp_path_factory):
     """Build tg-proxy once per session. Same skip/fail semantics as tg_binary."""
     if not shutil.which("go"):
         _skip_or_fail("go not on PATH — skipping proxy shadow-mode contract test")
@@ -174,7 +174,7 @@ def tg_proxy_binary():
             f"tool-guard-core source not found at {REPO_ROOT} — skipping proxy contract test"
         )
 
-    bin_path = "/tmp/tg_proxy_sdk_contract_test"
+    bin_path = str(tmp_path_factory.mktemp("bin") / "tg-proxy")
     result = subprocess.run(
         ["go", "build", "-o", bin_path, "./cmd/tg-proxy"],
         cwd=REPO_ROOT,

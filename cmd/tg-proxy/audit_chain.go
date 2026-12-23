@@ -41,11 +41,23 @@ type diskAuditLog struct {
 }
 
 func openDiskAuditLog(path string) (*diskAuditLog, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, err
 	}
 	return &diskAuditLog{File: f, path: path}, nil
+}
+
+// closeAuditLog closes the currently active audit file handle under auditMu.
+// Used on server shutdown so post-rotation handles are closed instead of the
+// stale initial handle captured before rotation.
+func (p *proxy) closeAuditLog() {
+	p.auditMu.Lock()
+	defer p.auditMu.Unlock()
+	if p.auditLog != nil {
+		_ = p.auditLog.Close()
+		p.auditLog = nil
+	}
 }
 
 // recoverAuditTail returns the last parseable DecisionTrace from the
@@ -124,6 +136,9 @@ func (p *proxy) auditCandidatesNewestFirst() []string {
 	var rots []rotated
 	prefix := base + "."
 	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
 		name := e.Name()
 		if !strings.HasPrefix(name, prefix) {
 			continue
@@ -152,7 +167,7 @@ func (p *proxy) openAuditLog() error {
 	p.auditNeedsSeparator = false
 	dir := filepath.Dir(p.auditPath)
 	if dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
 	}
@@ -496,21 +511,25 @@ func (p *proxy) rotateAuditLocked() error {
 	}
 	// From this point on, best-effort recovery should leave p.auditLog pointing
 	// at an inspectable file, but the caller will poison it on every error.
-	idx := 1
-	for {
-		candidate := fmt.Sprintf("%s.%d", p.auditPath, idx)
-		if _, err := os.Stat(candidate); errors.Is(err, os.ErrNotExist) {
-			if err := p.auditRotation.rename(p.auditPath, candidate); err != nil {
-				p.reopenAuditLocked() // recover; ignore reopen err — already broken
-				return fmt.Errorf("%w: rename to %s: %v", errAuditRotationStateUncertain, candidate, err)
-			}
-			break
-		}
-		idx++
-		if idx > 1<<20 {
-			p.reopenAuditLocked()
-			return fmt.Errorf("%w: rotation index overflow (>%d existing rotations)", errAuditRotationStateUncertain, idx)
-		}
+	// Select the next rotation index monotonically from existing directory
+	// entries (maxExistingIndex + 1) and verify the target does not exist via
+	// os.Lstat so we never follow dangling symlinks or spin on EACCES/ELOOP.
+	idx, err := p.nextRotationIndex()
+	if err != nil {
+		p.reopenAuditLocked()
+		return fmt.Errorf("%w: %v", errAuditRotationStateUncertain, err)
+	}
+	candidate := fmt.Sprintf("%s.%d", p.auditPath, idx)
+	if _, lerr := os.Lstat(candidate); lerr == nil {
+		p.reopenAuditLocked()
+		return fmt.Errorf("%w: rotation target %s already exists", errAuditRotationStateUncertain, candidate)
+	} else if !errors.Is(lerr, os.ErrNotExist) {
+		p.reopenAuditLocked()
+		return fmt.Errorf("%w: lstat rotation target %s: %v", errAuditRotationStateUncertain, candidate, lerr)
+	}
+	if err := p.auditRotation.rename(p.auditPath, candidate); err != nil {
+		p.reopenAuditLocked() // recover; ignore reopen err — already broken
+		return fmt.Errorf("%w: rename to %s: %v", errAuditRotationStateUncertain, candidate, err)
 	}
 	f, err := openDiskAuditLog(p.auditPath)
 	if err != nil {
@@ -535,6 +554,36 @@ func (p *proxy) rotateAuditLocked() error {
 	}
 	log.Printf("tg-proxy: rotated audit log → %s.%d", p.auditPath, idx)
 	return nil
+}
+
+// nextRotationIndex returns maxExistingIndex + 1 across directory entries
+// matching <base>.<N> (including symlinks and directories so a newly rotated
+// segment never collides with an existing entry or backfills a deleted gap).
+func (p *proxy) nextRotationIndex() (int, error) {
+	dir, base := filepath.Split(p.auditPath)
+	if dir == "" {
+		dir = "."
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, fmt.Errorf("list audit directory %q for rotation: %w", dir, err)
+	}
+	prefix := base + "."
+	maxIdx := 0
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		n, err := strconv.Atoi(strings.TrimPrefix(name, prefix))
+		if err != nil || n < 1 {
+			continue
+		}
+		if n > maxIdx {
+			maxIdx = n
+		}
+	}
+	return maxIdx + 1, nil
 }
 
 // reopenAuditLocked re-opens p.auditPath in append mode after a

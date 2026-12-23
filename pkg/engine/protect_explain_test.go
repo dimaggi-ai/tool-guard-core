@@ -8,6 +8,25 @@ import (
 	"testing"
 )
 
+func TestShellHitReasonTextWordBoundary(t *testing.T) {
+	prefix := strings.Repeat("p", 128)
+	cases := []struct {
+		word, want string
+	}{
+		{strings.Repeat("x", 119), strings.Repeat("x", 119)},
+		{strings.Repeat("x", 120), strings.Repeat("x", 120)},
+		{strings.Repeat("x", 121), strings.Repeat("x", 120) + "…"},
+		{strings.Repeat("x", 119) + "é", strings.Repeat("x", 119) + "\xc3…"},
+	}
+	for _, c := range cases {
+		actual := shellHitReasonText(c.word, c.word, "is inside", prefix, nil)
+		want := fmt.Sprintf("word %q is inside protected path %s,", c.want, prefix)
+		if !strings.Contains(actual, want) {
+			t.Errorf("shellHitReasonText(%q) = %q, want it to contain %q", c.word, actual, want)
+		}
+	}
+}
+
 // The reason of a shell protected-path deny names the protected path that
 // was reached and the word of the command that reaches it, never a program
 // name, an unrelated word or the whole command.

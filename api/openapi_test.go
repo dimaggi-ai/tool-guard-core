@@ -70,7 +70,7 @@ func TestEvaluationSchemasAllowOnlyDeclaredComposedProperties(t *testing.T) {
 	doc := loadContract(t)
 	components := asMap(t, doc["components"], "components")
 	schemas := asMap(t, components["schemas"], "components.schemas")
-	for _, name := range []string{"EvaluationResult", "EscalatedEvaluation"} {
+	for _, name := range []string{"EvaluationResult", "CompletedEvaluation", "EscalatedEvaluation", "DeniedEvaluation"} {
 		schema := asMap(t, schemas[name], "components.schemas."+name)
 		if schema["unevaluatedProperties"] != false {
 			t.Errorf("%s must close the composed schema with unevaluatedProperties:false", name)
@@ -106,6 +106,76 @@ func TestEvaluationSchemasAllowOnlyDeclaredComposedProperties(t *testing.T) {
 	citationRef := asMap(t, allOf[0], "EvaluationResultFields.properties.applied_primary_citation.allOf[0]")
 	if citationRef["$ref"] != "#/components/schemas/Citation" {
 		t.Errorf("applied_primary_citation ref=%v, want Citation", citationRef["$ref"])
+	}
+}
+
+func TestEvaluateResponseSchemasMatchStatus(t *testing.T) {
+	doc := loadContract(t)
+	evaluate := asMap(t, asMap(t, doc["paths"], "paths")["/evaluate"], "paths./evaluate")
+	responses := asMap(t, asMap(t, evaluate["post"], "/evaluate.post")["responses"], "/evaluate.responses")
+	for code, name := range map[string]string{
+		"200": "CompletedEvaluation", "202": "EscalatedEvaluation", "403": "DeniedEvaluation",
+		"429": "DeniedEvaluation", "500": "DeniedEvaluation", "503": "DeniedEvaluation",
+	} {
+		response := asMap(t, responses[code], code)
+		content := asMap(t, response["content"], code+".content")
+		media := asMap(t, content["application/json"], code+".application/json")
+		if ref := asMap(t, media["schema"], code+".schema")["$ref"]; ref != "#/components/schemas/"+name {
+			t.Errorf("/evaluate %s schema=%v, want %s", code, ref, name)
+		}
+	}
+
+	schemas := asMap(t, asMap(t, doc["components"], "components")["schemas"], "components.schemas")
+	variant := func(name string) map[string]any {
+		schema := asMap(t, schemas[name], name)
+		allOf, ok := schema["allOf"].([]any)
+		if !ok || len(allOf) != 2 || schema["unevaluatedProperties"] != false {
+			t.Fatalf("%s must be a closed two-part composition", name)
+		}
+		if ref := asMap(t, allOf[0], name+".allOf[0]")["$ref"]; ref != "#/components/schemas/EvaluationResultFields" {
+			t.Fatalf("%s base ref=%v", name, ref)
+		}
+		return asMap(t, allOf[1], name+".allOf[1]")
+	}
+
+	// The proxy answers an escalation with 202, so 200 lists every other action.
+	actions := map[any]bool{}
+	for _, action := range asMap(t, schemas["ActionTaken"], "ActionTaken")["enum"].([]any) {
+		actions[action] = action != "escalated"
+	}
+	completed := asMap(t, variant("CompletedEvaluation")["properties"], "CompletedEvaluation.properties")
+	for _, action := range asMap(t, completed["action_taken"], "action_taken")["enum"].([]any) {
+		if !actions[action] {
+			t.Errorf("CompletedEvaluation allows action_taken %v", action)
+		}
+		delete(actions, action)
+	}
+	delete(actions, "escalated")
+	if len(actions) != 0 {
+		t.Errorf("CompletedEvaluation misses action_taken %v", actions)
+	}
+
+	denied := asMap(t, variant("DeniedEvaluation")["properties"], "DeniedEvaluation.properties")
+	for _, field := range []string{"decision", "action_taken"} {
+		if got := asMap(t, denied[field], field)["const"]; got != "denied" {
+			t.Errorf("DeniedEvaluation.%s const=%v, want denied", field, got)
+		}
+	}
+
+	escalated := variant("EscalatedEvaluation")
+	properties := asMap(t, escalated["properties"], "EscalatedEvaluation.properties")
+	if got := asMap(t, properties["action_taken"], "action_taken")["const"]; got != "escalated" {
+		t.Errorf("EscalatedEvaluation.action_taken const=%v, want escalated", got)
+	}
+	required := map[any]bool{}
+	list, _ := escalated["required"].([]any)
+	for _, name := range list {
+		required[name] = true
+	}
+	for _, field := range []string{"envelope_id", "escalation_id", "poll_url"} {
+		if !required[field] || asMap(t, properties[field], field)["minLength"] != 1 {
+			t.Errorf("EscalatedEvaluation.%s must be required and non-empty", field)
+		}
 	}
 }
 
@@ -386,4 +456,68 @@ func pathsFromContract(paths map[string]any) []string {
 		result = append(result, path)
 	}
 	return result
+}
+
+func TestActionEnvelopeIncludesCwdAndIntegrity(t *testing.T) {
+	doc := loadContract(t)
+	components := asMap(t, doc["components"], "components")
+	schemas := asMap(t, components["schemas"], "components.schemas")
+	env := asMap(t, schemas["ActionEnvelope"], "components.schemas.ActionEnvelope")
+	props := asMap(t, env["properties"], "ActionEnvelope.properties")
+
+	cwd := asMap(t, props["cwd"], "ActionEnvelope.properties.cwd")
+	if cwd["type"] != "string" {
+		t.Errorf("ActionEnvelope.cwd type=%v, want string", cwd["type"])
+	}
+	integrity := asMap(t, props["integrity"], "ActionEnvelope.properties.integrity")
+	intProps := asMap(t, integrity["properties"], "ActionEnvelope.integrity.properties")
+	for _, field := range []string{"hash", "signed_by"} {
+		f := asMap(t, intProps[field], "ActionEnvelope.integrity."+field)
+		if f["type"] != "string" {
+			t.Errorf("ActionEnvelope.integrity.%s type=%v, want string", field, f["type"])
+		}
+	}
+}
+
+func TestActionEnvelopeIDRejectsPathSeparators(t *testing.T) {
+	doc := loadContract(t)
+	components := asMap(t, doc["components"], "components")
+	schemas := asMap(t, components["schemas"], "components.schemas")
+	env := asMap(t, schemas["ActionEnvelope"], "components.schemas.ActionEnvelope")
+	props := asMap(t, env["properties"], "ActionEnvelope.properties")
+	id := asMap(t, props["envelope_id"], "ActionEnvelope.properties.envelope_id")
+	excluded := asMap(t, id["not"], "envelope_id.not")
+	dots, ok := excluded["enum"].([]any)
+	if !ok || len(dots) != 2 || dots[0] != "." || dots[1] != ".." {
+		t.Fatalf("unexpected excluded dot segments: %v", dots)
+	}
+	pattern, ok := id["pattern"].(string)
+	if !ok {
+		t.Fatalf("ActionEnvelope.envelope_id pattern = %T, want string", id["pattern"])
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		t.Fatalf("ActionEnvelope.envelope_id pattern %q: %v", pattern, err)
+	}
+	for value, want := range map[string]bool{
+		"": true, "env-1": true, "urn:env.1_a b": true,
+		"/": false, `\`: false, "a/b": false, `a\b`: false, "../env": false, "env\n/b": false,
+	} {
+		if got := re.MatchString(value); got != want {
+			t.Errorf("envelope_id %q matches = %v, want %v", value, got, want)
+		}
+	}
+}
+
+func TestReadyz503DocumentsAuditPoisoned(t *testing.T) {
+	doc := loadContract(t)
+	paths := asMap(t, doc["paths"], "paths")
+	readyz := asMap(t, paths["/readyz"], "paths./readyz")
+	get := asMap(t, readyz["get"], "/readyz.get")
+	responses := asMap(t, get["responses"], "/readyz.responses")
+	r503 := asMap(t, responses["503"], "/readyz.responses.503")
+	desc, _ := r503["description"].(string)
+	if !strings.Contains(desc, "auditPoisoned") {
+		t.Errorf("/readyz 503 description %q does not document auditPoisoned", desc)
+	}
 }

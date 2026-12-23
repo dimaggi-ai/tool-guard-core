@@ -256,6 +256,103 @@ func TestUnsupportedDialect(t *testing.T) {
 	}
 }
 
+func TestRevokeClassifiedAsKindRevoke(t *testing.T) {
+	cases := []string{
+		"REVOKE ALL ON users FROM PUBLIC",
+		"REVOKE SELECT ON users FROM agent",
+		"REVOKE admin FROM bob",
+	}
+	for _, sql := range cases {
+		t.Run(sql, func(t *testing.T) {
+			cl, err := sqlguard.Classify("postgres", sql)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if len(cl.TopLevelKinds) != 1 || cl.TopLevelKinds[0] != sqlguard.KindRevoke {
+				t.Errorf("top_level=%v, want [REVOKE]", cl.TopLevelKinds)
+			}
+			if cl.ReadOnly {
+				t.Errorf("REVOKE marked ReadOnly=true")
+			}
+		})
+	}
+}
+
+func TestSelectIntoIsMutation(t *testing.T) {
+	cases := []string{
+		"SELECT * INTO newtable FROM users",
+		"SELECT id INTO TEMP TABLE tmp_users FROM users",
+		"SELECT id INTO UNLOGGED TABLE copy_u FROM public.users",
+		"(SELECT 1 AS x INTO t1)",
+		"WITH a AS (SELECT 1) (SELECT 1 AS x INTO t1)",
+		"(SELECT 1 AS x INTO t1) UNION SELECT 2",
+		"SELECT insert INTO t1 FROM a",
+	}
+	for _, sql := range cases {
+		t.Run(short(sql), func(t *testing.T) {
+			cl, err := sqlguard.Classify("postgres", sql)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if cl.IsPureSelect() || cl.ReadOnly {
+				t.Errorf("SELECT INTO classified as pure SELECT/ReadOnly: %+v", cl)
+			}
+			if len(cl.TopLevelKinds) != 1 || cl.TopLevelKinds[0] != sqlguard.KindCreate {
+				t.Errorf("top_level=%v, want [CREATE]", cl.TopLevelKinds)
+			}
+		})
+	}
+}
+
+func TestTablesCollected(t *testing.T) {
+	cases := []struct {
+		sql        string
+		wantTables []string
+	}{
+		{"SELECT * FROM users", []string{"users"}},
+		{"SELECT * FROM pg_catalog.pg_authid", []string{"pg_catalog.pg_authid"}},
+		{`SELECT * FROM "pg_authid"`, []string{"pg_authid"}},
+		{"TABLE pg_authid", []string{"pg_authid"}},
+		{"SELECT u.id, p.amount FROM users u JOIN payments p ON p.user_id = u.id", []string{"payments", "users"}},
+		{"INSERT INTO logs VALUES (1)", []string{"logs"}},
+		{"UPDATE users SET email = 'x'", []string{"users"}},
+		{"DELETE FROM users", []string{"users"}},
+		{"DROP TABLE users", []string{"users"}},
+		{"COPY users FROM '/tmp/x.csv'", []string{"users"}},
+		{"SELECT * INTO newtable FROM users", []string{"newtable", "users"}},
+		// CTE names excluded when unqualified; schema-qualified tables preserved.
+		{"WITH q AS (SELECT 1) SELECT * FROM q", nil},
+		{"WITH a AS (SELECT * FROM users) SELECT * FROM a", []string{"users"}},
+		{"WITH pg_authid AS (SELECT 1) SELECT * FROM pg_catalog.pg_authid", []string{"pg_catalog.pg_authid"}},
+	}
+	for _, tc := range cases {
+		t.Run(short(tc.sql), func(t *testing.T) {
+			cl, err := sqlguard.Classify("postgres", tc.sql)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if !reflect.DeepEqual(cl.Tables, tc.wantTables) {
+				t.Errorf("tables = %v, want %v", cl.Tables, tc.wantTables)
+			}
+		})
+	}
+}
+
+func TestModifyingCTENotReadOnly(t *testing.T) {
+	for _, sql := range []string{
+		"WITH d AS (DELETE FROM users RETURNING id) SELECT * FROM d",
+		"WITH d AS (WITH x AS (SELECT 1) DELETE FROM users RETURNING id) SELECT * FROM d",
+	} {
+		cl, err := sqlguard.Classify("postgres", sql)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if !cl.MutatesViaCTE || cl.ReadOnly {
+			t.Errorf("%q: expected MutatesViaCTE=true, ReadOnly=false; got %+v", sql, cl)
+		}
+	}
+}
+
 // short truncates SQL to a stable label for subtest names.
 func short(s string) string {
 	s = strings.ReplaceAll(s, "\n", " ")
@@ -263,4 +360,44 @@ func short(s string) string {
 		s = s[:47] + "..."
 	}
 	return s
+}
+
+// TestCTEScopes checks that a CTE hides a table of the same name only where the
+// CTE is visible, and never the target of a write.
+func TestCTEScopes(t *testing.T) {
+	for _, tc := range []struct{ sql, tables string }{
+		{"WITH x AS (SELECT * FROM users) SELECT * FROM x", "users"},
+		{"WITH users AS (SELECT 1 AS i) SELECT * FROM users", ""},
+		{"WITH users AS (SELECT 1 AS i), a AS (SELECT * FROM users) SELECT * FROM a", ""},
+		{"WITH RECURSIVE users AS (SELECT 1 AS i UNION ALL SELECT i FROM users) SELECT * FROM users", ""},
+		{"WITH users AS (SELECT 1 AS i) SELECT * FROM users; SELECT * FROM users", "users"},
+		{"WITH users AS (SELECT 1 AS i) SELECT * FROM a WHERE i IN (SELECT i FROM users)", "a"},
+		{"WITH users AS (SELECT * FROM users) SELECT * FROM users", "users"},
+		{"WITH a AS (SELECT * FROM users), users AS (SELECT 1 AS i) SELECT * FROM a, users", "users"},
+		{"SELECT * FROM users, (WITH users AS (SELECT 1 AS i) SELECT * FROM users) x", "users"},
+		{"SELECT * FROM (WITH users AS (SELECT 1 AS i) SELECT * FROM users) x, users", "users"},
+		{"WITH a AS (WITH users AS (SELECT 1 AS i) SELECT * FROM users) SELECT * FROM a, users", "users"},
+		{"WITH RECURSIVE a AS (SELECT * FROM users), users AS (SELECT 1 AS i) SELECT * FROM a", ""},
+		{"WITH users AS (SELECT 1 AS i) SELECT * FROM public.users", "public.users"},
+		{"WITH users AS (SELECT 1 AS i) INSERT INTO users SELECT * FROM users", "users"},
+		{"WITH users AS (SELECT 1 AS i) UPDATE users SET a = 1", "users"},
+		{"WITH users AS (SELECT 1 AS i) DELETE FROM users", "users"},
+		{"WITH users AS (SELECT 1 AS i) MERGE INTO users USING users AS u ON true WHEN MATCHED THEN DELETE", "users"},
+		{"WITH users AS (SELECT 1 AS i) SELECT * INTO users FROM users", "users"},
+		{"WITH d AS (DELETE FROM users RETURNING *) SELECT * FROM d", "users"},
+		{"SELECT * FROM a AS b FOR UPDATE OF b", "a"},
+		{`WITH users AS (SELECT 1 AS i) SELECT * FROM "users"`, ""},
+		{"WITH Users AS (SELECT 1 AS i) SELECT * FROM uSERS", ""},
+		{`WITH users AS (SELECT 1 AS i) SELECT * FROM "USERS"`, "users"},
+		{`WITH "Users" AS (SELECT 1 AS i) SELECT * FROM users`, "users"},
+		{`WITH "a.b" AS (SELECT 1 AS i) SELECT * FROM a.b`, "a.b"},
+		{"WITH \"\u212a\" AS (SELECT 1 AS i) SELECT * FROM k", "k"},
+	} {
+		cl, err := sqlguard.Classify("postgres", tc.sql)
+		if err != nil {
+			t.Errorf("%q: %v", tc.sql, err)
+		} else if got := strings.Join(cl.Tables, " "); got != tc.tables {
+			t.Errorf("%q: tables %q, want %q", tc.sql, got, tc.tables)
+		}
+	}
 }

@@ -482,6 +482,47 @@ func (r *pubReader) read(cmd string, depth int, vars *pubVars) []PublishStep {
 			}
 		}
 		fr := &stack[len(stack)-1]
+		addSteps := func(steps []PublishStep, markCreated bool) {
+			for _, step := range steps {
+				if markCreated && step.Kind == "gh" && creates[si] {
+					step.MaybeCreated = true
+				}
+				own := append([][]string{step.Dirs}, step.AltDirs...)
+				var lists [][]string
+				for _, l := range fr.cur.lists {
+					for _, o := range own {
+						lists = append(lists, append(slices.Clone(l), o...))
+					}
+				}
+				if len(lists) > pubMaxDirLists {
+					lists = lists[:1]
+					step.DirUnknown = true
+				}
+				step.Dirs = lists[0]
+				step.AltDirs = lists[1:]
+				if len(step.AltDirs) == 0 {
+					step.AltDirs = nil
+				}
+				step.DirUnknown = step.DirUnknown || fr.cur.unknown
+				out = append(out, step)
+			}
+		}
+		// Command substitutions inside words and expanding here-documents
+		// execute in a subshell with the current directory and variables.
+		for _, t := range seg.toks {
+			if t.kind == tokWord && t.unresolved {
+				for _, sub := range extractCommandSubsts(t.raw) {
+					addSteps(r.read(sub, depth+1, vars.clone()), false)
+				}
+			}
+		}
+		for _, d := range segDocs[si] {
+			if d.expands {
+				for _, sub := range d.substs() {
+					addSteps(r.read(sub, depth+1, vars.clone()), false)
+				}
+			}
+		}
 		words := commandWords(seg.toks)
 		// A reserved word or "{" before the command: `then git push`,
 		// `{ git add -A`, `! git push`, `function f { git push`.
@@ -586,29 +627,7 @@ func (r *pubReader) read(cmd string, depth int, vars *pubVars) []PublishStep {
 				}
 			}
 			sc := pubSegCtx{segs: segs, docs: segDocs, si: si}
-			for _, step := range r.simple(alt, sc, vars, depth, gitEnv) {
-				if step.Kind == "gh" && creates[si] {
-					step.MaybeCreated = true
-				}
-				own := append([][]string{step.Dirs}, step.AltDirs...)
-				var lists [][]string
-				for _, l := range fr.cur.lists {
-					for _, o := range own {
-						lists = append(lists, append(slices.Clone(l), o...))
-					}
-				}
-				if len(lists) > pubMaxDirLists {
-					lists = lists[:1]
-					step.DirUnknown = true
-				}
-				step.Dirs = lists[0]
-				step.AltDirs = lists[1:]
-				if len(step.AltDirs) == 0 {
-					step.AltDirs = nil
-				}
-				step.DirUnknown = step.DirUnknown || fr.cur.unknown
-				out = append(out, step)
-			}
+			addSteps(r.simple(alt, sc, vars, depth, gitEnv), true)
 		}
 	}
 	return out

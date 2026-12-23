@@ -85,8 +85,8 @@ as a report (see the bypass template) and becomes a regression test.
 **Out of scope:**
 
 - Downstream consumers (your application's policies, your audit storage
-  backend, your secret management). Tool Guard's job is to enforce; the
-  surrounding system is yours.
+  backend, your secret management). Tool Guard's job is to decide and
+  record; enforcing that decision and securing the surrounding system is yours.
 - Behavior under deliberate misconfiguration (e.g. `-fail-closed=false`
   in your proxy embedding code, or an audit storage backend that loses
   writes).

@@ -297,15 +297,20 @@ func evaluate(base string, env envelope) (*proxyDecision, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	b, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("tg-proxy %d: %s", resp.StatusCode, string(b))
-	}
-	var d proxyDecision
-	if err := json.Unmarshal(b, &d); err != nil {
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
 		return nil, err
 	}
-	return &d, nil
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusAccepted, http.StatusForbidden,
+		http.StatusTooManyRequests, http.StatusInternalServerError,
+		http.StatusServiceUnavailable:
+		var d proxyDecision
+		if err := json.Unmarshal(b, &d); err == nil && d.Decision != "" && d.ActionTaken != "" {
+			return &d, nil
+		}
+	}
+	return nil, fmt.Errorf("tg-proxy %d: %s", resp.StatusCode, string(b))
 }
 
 func callTool(base string, args map[string]any) (*toolResp, error) {

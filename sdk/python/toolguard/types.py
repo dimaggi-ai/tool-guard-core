@@ -265,6 +265,7 @@ class VerifiedContext:
 
     @classmethod
     def from_dict(cls, d: dict) -> "VerifiedContext":
+        d = d or {}
         ab = d.get("agent_budget")
         av = d.get("agent_velocity")
         jc = d.get("justification")
@@ -292,10 +293,10 @@ class VerifiedContext:
             agent_velocity=AgentVelocityContext.from_dict(av) if av else None,
             justification=JustificationContext.from_dict(jc) if jc else None,
             content_risk=d.get("content_risk", ""),
-            content_categories=d.get("content_categories", []),
+            content_categories=d.get("content_categories") or [],
             content_classifier_tier=d.get("content_classifier_tier", ""),
             counter_agent_risk=d.get("counter_agent_risk", ""),
-            counter_agent_categories=d.get("counter_agent_categories", []),
+            counter_agent_categories=d.get("counter_agent_categories") or [],
             counter_agent_reasoning=d.get("counter_agent_reasoning", ""),
         )
 
@@ -325,13 +326,14 @@ class SessionStateContext:
 
     @classmethod
     def from_dict(cls, d: dict) -> "SessionStateContext":
+        d = d or {}
         return cls(
             cumulative_amount=d.get("cumulative_amount", 0.0),
             actions_in_session=d.get("actions_in_session", 0),
             escalations_in_session=d.get("escalations_in_session", 0),
             denied_in_session=d.get("denied_in_session", 0),
-            tool_sequence=d.get("tool_sequence", []),
-            amount_trajectory=d.get("amount_trajectory", []),
+            tool_sequence=d.get("tool_sequence") or [],
+            amount_trajectory=d.get("amount_trajectory") or [],
         )
 
 
@@ -357,9 +359,10 @@ class EnvelopeContext:
 
     @classmethod
     def from_dict(cls, d: dict) -> "EnvelopeContext":
+        d = d or {}
         return cls(
-            verified=VerifiedContext.from_dict(d.get("verified", {})),
-            session_state=SessionStateContext.from_dict(d.get("session_state", {})),
+            verified=VerifiedContext.from_dict(d.get("verified") or {}),
+            session_state=SessionStateContext.from_dict(d.get("session_state") or {}),
             agent_supplied=d.get("agent_supplied"),
         )
 
@@ -407,6 +410,10 @@ class ActionEnvelope:
     proxy_version: str = ""
     tls_verified: bool = False
 
+    # Calling-agent working directory and integrity metadata (omitempty in Go)
+    cwd: str = ""
+    integrity: Optional[Dict[str, Any]] = None
+
     def to_dict(self) -> dict:
         """Serialize to a dict matching the Go JSON wire format exactly."""
         d: dict = {
@@ -440,10 +447,15 @@ class ActionEnvelope:
             d["proxy_version"] = self.proxy_version
         if self.tls_verified:
             d["tls_verified"] = self.tls_verified
+        if self.cwd:
+            d["cwd"] = self.cwd
+        if self.integrity is not None:
+            d["integrity"] = self.integrity
         return d
 
     @classmethod
     def from_dict(cls, d: dict) -> "ActionEnvelope":
+        d = d or {}
         return cls(
             envelope_id=d.get("envelope_id", str(uuid.uuid4())),
             timestamp=d.get("timestamp", datetime.now(timezone.utc).isoformat()),
@@ -459,10 +471,12 @@ class ActionEnvelope:
             tool_group=d.get("tool_group", ""),
             parameters=d.get("parameters"),
             parameters_redacted=d.get("parameters_redacted"),
-            context=EnvelopeContext.from_dict(d.get("context", {})),
+            context=EnvelopeContext.from_dict(d.get("context") or {}),
             integration_type=d.get("integration_type", IntegrationType.SDK),
             proxy_version=d.get("proxy_version", ""),
             tls_verified=d.get("tls_verified", False),
+            cwd=d.get("cwd", ""),
+            integrity=d.get("integrity"),
         )
 
 
@@ -563,6 +577,7 @@ class Citation:
 
     @classmethod
     def from_dict(cls, d: dict) -> "Citation":
+        d = d or {}
         return cls(
             document_id=d.get("document_id", ""),
             document_title=d.get("document_title", ""),
@@ -610,6 +625,7 @@ class RuleResult:
 
     @classmethod
     def from_dict(cls, d: dict) -> "RuleResult":
+        d = d or {}
         return cls(
             rule_id=d.get("rule_id", ""),
             rule_name=d.get("rule_name", ""),
@@ -618,7 +634,7 @@ class RuleResult:
             matched=d.get("matched", False),
             effect=d.get("effect", ""),
             severity=d.get("severity", ""),
-            citation=Citation.from_dict(d.get("citation", {})),
+            citation=Citation.from_dict(d.get("citation") or {}),
             details=d.get("details", ""),
         )
 
@@ -653,6 +669,10 @@ class EvaluationResult:
     applied_rule_results: List[RuleResult] = field(default_factory=list)
     applied_primary_citation: Optional[Citation] = None
     decision_receipt: Optional[DecisionReceipt] = None
+    # Added in 0.9 for HTTP 202 Accepted escalation responses from tg-proxy.
+    envelope_id: Optional[str] = None
+    escalation_id: Optional[str] = None
+    poll_url: Optional[str] = None
 
     def to_dict(self) -> dict:
         d: dict = {
@@ -676,6 +696,12 @@ class EvaluationResult:
             d["suggested_response"] = self.suggested_response
         if self.decision_receipt is not None:
             d["decision_receipt"] = self.decision_receipt.to_dict()
+        if self.envelope_id:
+            d["envelope_id"] = self.envelope_id
+        if self.escalation_id:
+            d["escalation_id"] = self.escalation_id
+        if self.poll_url:
+            d["poll_url"] = self.poll_url
         return d
 
     @classmethod
@@ -688,6 +714,10 @@ class EvaluationResult:
         # real "allowed" decision instead of surfacing the problem. Raise
         # instead: the caller (evaluate_raw/evaluate) has no principled
         # decision to fall back to here either.
+        if not isinstance(d, dict):
+            raise ValueError(
+                f"malformed EvaluationResult: expected dict, got {type(d).__name__}"
+            )
         missing = [k for k in ("decision", "action_taken") if k not in d]
         if missing:
             raise ValueError(
@@ -705,17 +735,20 @@ class EvaluationResult:
             policies_matched=d.get("policies_matched", 0),
             rules_evaluated=d.get("rules_evaluated", 0),
             rules_triggered=d.get("rules_triggered", 0),
-            rule_results=[RuleResult.from_dict(r) for r in d.get("rule_results", [])],
+            rule_results=[RuleResult.from_dict(r) for r in (d.get("rule_results") or [])],
             applied_rule_results=[
-                RuleResult.from_dict(r) for r in d.get("applied_rule_results", [])
+                RuleResult.from_dict(r) for r in (d.get("applied_rule_results") or [])
             ],
-            primary_citation=Citation.from_dict(pc) if pc else None,
+            primary_citation=Citation.from_dict(pc) if isinstance(pc, dict) else None,
             applied_primary_citation=(
-                Citation.from_dict(applied_pc) if applied_pc else None
+                Citation.from_dict(applied_pc) if isinstance(applied_pc, dict) else None
             ),
             is_near_miss=d.get("is_near_miss", False),
             suggested_response=d.get("suggested_response", ""),
             decision_receipt=DecisionReceipt.from_dict(dr) if isinstance(dr, dict) else None,
+            envelope_id=d.get("envelope_id"),
+            escalation_id=d.get("escalation_id"),
+            poll_url=d.get("poll_url"),
         )
 
 
@@ -758,6 +791,7 @@ class Escalation:
 
     @classmethod
     def from_dict(cls, d: dict) -> "Escalation":
+        d = d or {}
         resolution_receipt = d.get("resolution_receipt")
         return cls(
             id=d.get("id", ""),
@@ -767,8 +801,8 @@ class Escalation:
             resolved_at=d.get("resolved_at", ""),
             approver=d.get("approver", ""),
             approver_reason=d.get("approver_reason", ""),
-            envelope=ActionEnvelope.from_dict(d.get("envelope", {})),
-            decision=EvaluationResult.from_dict(d.get("decision", {})),
+            envelope=ActionEnvelope.from_dict(d.get("envelope") or {}),
+            decision=EvaluationResult.from_dict(d.get("decision") or {}),
             resolution_receipt=(
                 DecisionReceipt.from_dict(resolution_receipt)
                 if isinstance(resolution_receipt, dict)

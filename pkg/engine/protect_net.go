@@ -1563,6 +1563,12 @@ func sigmaText(s string) string {
 	return sb.String()
 }
 
+// A plain single-quoted drive path keeps its backslashes in Bash. When
+// these are the only backslashes, treating them as letter escapes can
+// turn a single cd operand into a fictitious two-operand directory change.
+// Keep the native, numeric-escape and exact Bash readings below.
+var literalDriveChange = lazyRegexp(`^[ \t]*(?:cd|pushd|chdir)[ \t]+'[A-Za-z]:\\[A-Za-z0-9_./~\\-]*'[ \t]*(?:(?:&&|\|\||;|\n)[^\\]*)?$`)
+
 // decodedTexts is the decoded reading: quotes removed (and a $ before a
 // quote), escapes decoded, the other backslashes removed. A NUL gives two
 // texts: the text up to it, and the whole text without it.
@@ -1572,6 +1578,9 @@ func decodedTexts(s string) []string {
 	// characters: a newline there separates commands in a later reading.
 	for i := 0; i+1 < len(s); i++ {
 		if s[i] == '\\' && strings.IndexByte(netLetterEscapes, s[i+1]) >= 0 {
+			if netWindows && literalDriveChange.MatchString(s) {
+				break
+			}
 			for _, d := range decodeText(s, true) {
 				if !containsString(out, d) {
 					out = append(out, d)
@@ -1604,6 +1613,18 @@ func decodedTexts(s string) []string {
 func netUnquote(s string) (string, bool) {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
+		if next, closed, ok := skipShellQuoteEnd(s, i); ok {
+			if !closed {
+				return "", false
+			}
+			if s[i] == '$' {
+				b.WriteString(netDollarBody(s[i+2 : next-1]))
+			} else {
+				b.WriteString(s[i+1 : next-1])
+			}
+			i = next - 1
+			continue
+		}
 		c := s[i]
 		switch {
 		case c == '\\':
@@ -1613,26 +1634,6 @@ func netUnquote(s string) (string, bool) {
 					b.WriteByte(s[i])
 				}
 			}
-		case c == '$' && i+1 < len(s) && s[i+1] == '\'':
-			j := i + 2
-			for j < len(s) && s[j] != '\'' {
-				if s[j] == '\\' {
-					j++
-				}
-				j++
-			}
-			if j >= len(s) {
-				return "", false
-			}
-			b.WriteString(netDollarBody(s[i+2 : j]))
-			i = j
-		case c == '\'':
-			j := strings.IndexByte(s[i+1:], '\'')
-			if j < 0 {
-				return "", false
-			}
-			b.WriteString(s[i+1 : i+1+j])
-			i += j + 1
 		case c == '"':
 			i++
 			for ; i < len(s) && s[i] != '"'; i++ {
@@ -3289,13 +3290,14 @@ var netStreamRe = streamTargetRe
 // is part of an ordinary redirection followed by its operand.
 func redirectOperatorsAreOrdinary(cmd string) bool {
 	for i := 0; i < len(cmd); i++ {
+		if next, ok := skipShellQuote(cmd, i); ok {
+			i = next - 1
+			continue
+		}
 		c := cmd[i]
 		switch c {
 		case '\\':
 			i++
-			continue
-		case '\'':
-			i = skipSingleQuoteRaw(cmd, i) - 1
 			continue
 		case '"':
 			i = skipDoubleQuoteRaw(cmd, i) - 1
@@ -4451,12 +4453,13 @@ func netGlobWordByte(c byte) bool {
 // the group that starts at i (a ' or " quote, a backquote, $( or ${, or a
 // parenthesis), or -1 when it does not end.
 func netSkipQuoted(s string, i int) int {
-	switch s[i] {
-	case '\'':
-		if k := strings.IndexByte(s[i+1:], '\''); k >= 0 {
-			return i + k + 2
+	if next, closed, ok := skipShellQuoteEnd(s, i); ok {
+		if !closed {
+			return -1
 		}
-		return -1
+		return next
+	}
+	switch s[i] {
 	case '"', '`':
 		q := s[i]
 		for k := i + 1; k < len(s); k++ {
@@ -4484,7 +4487,7 @@ func netSkipQuoted(s string, i int) int {
 		switch c := s[k]; {
 		case c == '\\':
 			k++
-		case c == '\'' || c == '"' || c == '`':
+		case c == '\'' || c == '"' || c == '`' || (c == '$' && k+1 < len(s) && s[k+1] == '\''):
 			e := netSkipQuoted(s, k)
 			if e < 0 {
 				return -1
@@ -4533,7 +4536,7 @@ func netZshGlobText(s string, ext bool) (string, []string, bool) {
 		sb.WriteString(netGlobDyn)
 		changed = true
 		for i < len(s) && netGlobWordByte(s[i]) {
-			if s[i] == '\'' || s[i] == '"' || s[i] == '$' && i+1 < len(s) && (s[i+1] == '(' || s[i+1] == '{') {
+			if s[i] == '\'' || s[i] == '"' || s[i] == '$' && i+1 < len(s) && (s[i+1] == '\'' || s[i+1] == '(' || s[i+1] == '{') {
 				if e := netSkipQuoted(s, i); e > 0 {
 					i = e
 					continue
@@ -4575,7 +4578,7 @@ func netZshGlobText(s string, ext bool) (string, []string, bool) {
 			i = end
 			wordStart = false
 			continue
-		case c == '\'' || c == '"' || c == '`' || c == '$' && i+1 < len(s) && (s[i+1] == '(' || s[i+1] == '{'):
+		case c == '\'' || c == '"' || c == '`' || c == '$' && i+1 < len(s) && (s[i+1] == '\'' || s[i+1] == '(' || s[i+1] == '{'):
 			e := netSkipQuoted(s, i)
 			if e < 0 {
 				sb.WriteString(s[i:])

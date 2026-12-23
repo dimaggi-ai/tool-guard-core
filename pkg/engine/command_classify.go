@@ -238,11 +238,12 @@ func commandHasComment(cmd string) bool {
 	wordStart := true
 	for i := 0; i < len(cmd); i++ {
 		c := cmd[i]
-		if quote == '\'' {
-			if c == quote {
-				quote = 0
+		if quote == 0 {
+			if next, ok := skipShellQuote(cmd, i); ok {
+				i = next - 1
+				wordStart = false
+				continue
 			}
-			continue
 		}
 		if c == '\\' && (quote == 0 || (i+1 < len(cmd) && isDquoteEscape(cmd[i+1]))) {
 			if i+1 < len(cmd) && cmd[i+1] != '\n' {
@@ -260,7 +261,7 @@ func commandHasComment(cmd string) bool {
 		if c == '#' && wordStart {
 			return true
 		}
-		if c == '\'' || c == '"' {
+		if c == '"' {
 			quote = c
 		}
 		wordStart = strings.ContainsRune(" \t\n;&|()<>", rune(c))
@@ -344,18 +345,22 @@ func classifyCommandSegment(tokens []shellToken) (bool, string) {
 // unquoted `=` or `:`) and history expansion (`!` outside single quotes).
 // Empty quotes do not end a word start or separate an `=` from what precedes it.
 func commandLiteral(raw string) bool {
-	var quote byte
+	double := false
 	start, afterAssign := true, false
 	for i := 0; i < len(raw); i++ {
-		c := raw[i]
-		if quote == '\'' {
-			if c == quote {
-				quote = 0
+		if !double {
+			if next, closed, ok := skipShellQuoteEnd(raw, i); ok {
+				if raw[i] == '$' || !closed {
+					return false
+				}
+				if next > i+2 {
+					start, afterAssign = false, false
+				}
+				i = next - 1
 				continue
 			}
-			start, afterAssign = false, false
-			continue
 		}
+		c := raw[i]
 		if c == '\\' {
 			i++
 			if i == len(raw) {
@@ -364,9 +369,9 @@ func commandLiteral(raw string) bool {
 			start, afterAssign = false, false
 			continue
 		}
-		if quote == '"' {
-			if c == quote {
-				quote = 0
+		if double {
+			if c == '"' {
+				double = false
 				continue
 			}
 			if c == '!' {
@@ -375,8 +380,8 @@ func commandLiteral(raw string) bool {
 			start, afterAssign = false, false
 			continue
 		}
-		if c == '\'' || c == '"' {
-			quote = c
+		if c == '"' {
+			double = true
 			continue
 		}
 		if strings.ContainsRune("*?[]~^#!", rune(c)) || c == '=' && (start || afterAssign) {
@@ -384,7 +389,7 @@ func commandLiteral(raw string) bool {
 		}
 		start, afterAssign = false, c == '=' || c == ':'
 	}
-	return quote == 0
+	return !double
 }
 
 // Flags are a deliberately small subset of gh 2.102.0 (2026-09-30) manual pages:

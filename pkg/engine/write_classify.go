@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/dimaggi-ai/tool-guard-core/pkg/domain"
 )
@@ -15,6 +16,9 @@ import (
 // keys and array/nested edit shapes (reusing collectFilePaths), and
 // canonicalized (absolute + optional symlink resolution) the same way the
 // protected-path primitive does, so a relative or symlinked write is matched.
+// Relative targets resolve against the caller's reported working directory
+// (fields["cwd"] and parameters workdir aliases), falling back to the process
+// working directory when none is supplied.
 func evalWriteClassifyWithDetail(w *domain.WriteClassify, fields map[string]interface{}) (bool, string) {
 	req := w.Require
 
@@ -27,13 +31,25 @@ func evalWriteClassifyWithDetail(w *domain.WriteClassify, fields map[string]inte
 			// and can't confirm it's clear of the deny-list.
 			return true, "write_classify: a path predicate is set but no write path was found in this call"
 		}
+		workDirs := writeWorkDirs(fields)
 		// Canonicalize the prefixes too (absolute + symlink-resolved), exactly
 		// like the target paths — otherwise a relative or symlinked prefix
 		// fails open. Mirrors protect.go's expandPrefixes.
 		denied := expandPrefixes(req.DeniedPathPrefixes)
 		allowed := expandPrefixes(req.AllowedPathPrefixes)
 		for _, t := range targets {
-			cands := canonicalCandidates(t)
+			var cands []string
+			if len(workDirs) == 0 {
+				cands = canonicalCandidates(t)
+			} else {
+				for _, base := range workDirs {
+					for _, c := range canonicalCandidatesBase(base, t) {
+						if !containsString(cands, c) {
+							cands = append(cands, c)
+						}
+					}
+				}
+			}
 			// Denied prefixes: any candidate under any denied prefix fires.
 			for _, cand := range cands {
 				for _, p := range denied {
@@ -69,36 +85,68 @@ func evalWriteClassifyWithDetail(w *domain.WriteClassify, fields map[string]inte
 
 	// ── Content predicates ───────────────────────────────────────────
 	if req.MaxBytes > 0 || len(req.DeniedContentRegex) > 0 {
-		contentStr, ok := writeContent(w, fields)
+		contents, ok := writeContents(w, fields)
 		if !ok {
-			// A content predicate is set but we can't see the bytes being
+			// A content predicate is set but we can't see all bytes being
 			// written (wrong type, or no content field present) → fail closed.
 			return true, "write_classify: a content predicate is set but no readable content field was found in this call"
 		}
-		if req.MaxBytes > 0 && len(contentStr) > req.MaxBytes {
-			return true, fmt.Sprintf("write_classify: content is %d bytes, over the %d-byte cap", len(contentStr), req.MaxBytes)
+		totalBytes := 0
+		for _, contentStr := range contents {
+			totalBytes += len(contentStr)
+			if req.MaxBytes > 0 && len(contentStr) > req.MaxBytes {
+				return true, fmt.Sprintf("write_classify: content is %d bytes, over the %d-byte cap", len(contentStr), req.MaxBytes)
+			}
+			for _, pat := range req.DeniedContentRegex {
+				re, err := compiledRegex(pat)
+				if err != nil {
+					return true, fmt.Sprintf("write_classify: denied_content_regex %q did not compile: %v", pat, err)
+				}
+				if re.MatchString(contentStr) {
+					return true, fmt.Sprintf("write_classify: content matches denied pattern %q", pat)
+				}
+			}
 		}
-		for _, pat := range req.DeniedContentRegex {
-			re, err := compiledRegex(pat)
-			if err != nil {
-				return true, fmt.Sprintf("write_classify: denied_content_regex %q did not compile: %v", pat, err)
-			}
-			if re.MatchString(contentStr) {
-				return true, fmt.Sprintf("write_classify: content matches denied pattern %q", pat)
-			}
+		if req.MaxBytes > 0 && totalBytes > req.MaxBytes {
+			return true, fmt.Sprintf("write_classify: combined content is %d bytes, over the %d-byte cap", totalBytes, req.MaxBytes)
 		}
 	}
 
 	return false, ""
 }
 
-// writeContent returns the bytes being written and whether they were found as
-// a string. It reads the configured ContentField, or — when none is set — the
-// content-carrying fields real coding-agent write tools use (Write.content,
-// Edit.new_string, NotebookEdit.new_source, apply_patch.patch, …). A present
-// but non-string value returns ok=false so a content predicate fails closed
-// rather than stringifying an object it can't reason about.
-func writeContent(w *domain.WriteClassify, fields map[string]interface{}) (string, bool) {
+// writeWorkDirs returns the caller-reported working directories from
+// fields["cwd"] and parameters workdir aliases (cwd, workdir, working_dir,
+// working_directory). Returns nil when none are supplied so callers fall back
+// to the process working directory.
+func writeWorkDirs(fields map[string]interface{}) []string {
+	var dirs []string
+	if v, ok := fields["cwd"]; ok {
+		if s, ok := v.(string); ok {
+			if trimmed := strings.TrimSpace(s); trimmed != "" {
+				dirs = append(dirs, trimmed)
+			}
+		}
+	}
+	if params := parseParamsFromFields(fields); params != nil {
+		for _, d := range paramWorkDirs(params) {
+			if !containsString(dirs, d) {
+				dirs = append(dirs, d)
+			}
+		}
+	}
+	return dirs
+}
+
+// writeContents returns all content strings being written and whether every
+// present content field was readable as a string or []byte. It reads the
+// configured ContentField, or — when none is set — ALL present content-carrying
+// fields real coding-agent write tools use (Write.content, Edit.new_string,
+// NotebookEdit.new_source, apply_patch.patch, …). Inspecting every present
+// field closes decoy bypasses where an empty "content": "" masks a secret or
+// oversized payload in "new_string". Any present non-string value or absence
+// of all content fields returns ok=false so content predicates fail closed.
+func writeContents(w *domain.WriteClassify, fields map[string]interface{}) ([]string, bool) {
 	var keys []string
 	if w.ContentField != "" {
 		keys = []string{w.ContentField}
@@ -107,6 +155,7 @@ func writeContent(w *domain.WriteClassify, fields map[string]interface{}) (strin
 			keys = append(keys, "parameters."+k)
 		}
 	}
+	var out []string
 	for _, k := range keys {
 		v, ok := resolveField(k, fields)
 		if !ok {
@@ -114,16 +163,17 @@ func writeContent(w *domain.WriteClassify, fields map[string]interface{}) (strin
 		}
 		switch s := v.(type) {
 		case string:
-			return s, true
+			out = append(out, s)
 		case []byte:
-			return string(s), true
+			out = append(out, string(s))
+		default:
+			return nil, false
 		}
 	}
-	// A key that was present but non-string falls through to here, as does a
-	// call with no content key at all — both force fail-closed (the predicate
-	// can't be evaluated on bytes we can't see). A governed write tool is
-	// expected to carry its content in one of these fields.
-	return "", false
+	if len(out) == 0 {
+		return nil, false
+	}
+	return out, true
 }
 
 // collectWriteTargets gathers the write path(s) from the configured

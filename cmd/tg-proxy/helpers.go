@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -9,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dimaggi-ai/tool-guard-core/internal/jsoncheck"
 	"github.com/dimaggi-ai/tool-guard-core/pkg/audit"
 	"github.com/dimaggi-ai/tool-guard-core/pkg/domain"
 	"github.com/dimaggi-ai/tool-guard-core/pkg/engine"
@@ -37,23 +37,42 @@ func errBody(msg string) map[string]any { return map[string]any{"error": msg} }
 // but far below what would let an attacker stack-overflow the decoder.
 // The caller chooses maxDepth via the -max-envelope-depth flag.
 func validateJSONDepth(body []byte, maxDepth int) error {
-	dec := json.NewDecoder(bytes.NewReader(body))
-	depth := 0
-	for {
-		tok, err := dec.Token()
-		if err != nil {
-			break
-		}
-		if d, ok := tok.(json.Delim); ok {
-			switch d {
-			case '{', '[':
-				depth++
-				if depth > maxDepth {
-					return fmt.Errorf("JSON nesting depth %d exceeds maximum %d", depth, maxDepth)
-				}
-			case '}', ']':
-				depth--
+	return jsoncheck.ValidateDepth(body, maxDepth)
+}
+
+// envelopeJSONCheckOpts configures strict JSON duplicate-key and depth checks
+// for /evaluate envelopes. Exact duplicate keys are rejected at every nesting
+// depth; case-folded duplicates are also rejected on struct-decoded envelope
+// objects (top-level ActionEnvelope, integrity, context, context.verified, and
+// context.session_state) because Go's encoding/json matches struct fields
+// case-insensitively.
+func envelopeJSONCheckOpts(maxDepth int) jsoncheck.Options {
+	return jsoncheck.Options{
+		MaxDepth: maxDepth,
+		FoldCase: func(path []string) bool {
+			if len(path) == 0 {
+				return true
 			}
+			if len(path) == 1 {
+				return strings.EqualFold(path[0], "context") || strings.EqualFold(path[0], "integrity")
+			}
+			if strings.EqualFold(path[0], "context") {
+				return strings.EqualFold(path[1], "verified") || strings.EqualFold(path[1], "session_state")
+			}
+			return false
+		},
+	}
+}
+
+// validateEnvelopeJSON enforces both the nesting depth cap and recursive
+// duplicate-key rejection before decoding an ActionEnvelope.
+func validateEnvelopeJSON(body []byte, maxDepth int) error {
+	if err := validateJSONDepth(body, maxDepth); err != nil {
+		return err
+	}
+	if json.Valid(body) {
+		if err := jsoncheck.CheckDuplicateKeys(body, envelopeJSONCheckOpts(maxDepth)); err != nil {
+			return fmt.Errorf("duplicate JSON key: %w", err)
 		}
 	}
 	return nil

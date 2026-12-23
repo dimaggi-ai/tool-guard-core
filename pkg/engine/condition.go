@@ -494,6 +494,54 @@ func compareIn(fieldVal, listVal interface{}) bool {
 		for _, s := range v {
 			list = append(list, s)
 		}
+	case []int:
+		for _, n := range v {
+			list = append(list, n)
+		}
+	case []int64:
+		for _, n := range v {
+			list = append(list, n)
+		}
+	case []int32:
+		for _, n := range v {
+			list = append(list, n)
+		}
+	case []int16:
+		for _, n := range v {
+			list = append(list, n)
+		}
+	case []int8:
+		for _, n := range v {
+			list = append(list, n)
+		}
+	case []uint:
+		for _, n := range v {
+			list = append(list, n)
+		}
+	case []uint64:
+		for _, n := range v {
+			list = append(list, n)
+		}
+	case []uint32:
+		for _, n := range v {
+			list = append(list, n)
+		}
+	case []uint16:
+		for _, n := range v {
+			list = append(list, n)
+		}
+	case []uint8:
+		for _, n := range v {
+			list = append(list, n)
+		}
+	case []float64:
+		for _, n := range v {
+			list = append(list, n)
+		}
+	case []float32:
+		for _, n := range v {
+			list = append(list, n)
+		}
 	case string:
 		// Try JSON array
 		if err := json.Unmarshal([]byte(v), &list); err != nil {
@@ -567,6 +615,20 @@ func parseFloat64(v interface{}) *float64 {
 	case int64:
 		f = float64(n)
 	case int32:
+		f = float64(n)
+	case int16:
+		f = float64(n)
+	case int8:
+		f = float64(n)
+	case uint:
+		f = float64(n)
+	case uint64:
+		f = float64(n)
+	case uint32:
+		f = float64(n)
+	case uint16:
+		f = float64(n)
+	case uint8:
 		f = float64(n)
 	case json.Number:
 		var err error

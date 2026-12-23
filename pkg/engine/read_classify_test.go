@@ -526,11 +526,11 @@ func TestReadClassifyMixedForms(t *testing.T) {
 // naming the credential directory in tilde form read as protection and
 // protected nothing.
 func TestPathPrefix_TildeSpellingIsExpanded(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		t.Skip("no home directory to resolve against")
-	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	marker := "/tg-tilde-check"
+	unrelatedDir := t.TempDir()
 	cases := []struct {
 		name      string
 		prefix    string
@@ -541,14 +541,24 @@ func TestPathPrefix_TildeSpellingIsExpanded(t *testing.T) {
 		{"bare tilde prefix", "~", "~" + marker + "/id_rsa", true},
 		{"absolute prefix, tilde param", home + marker, "~" + marker + "/id_rsa", true},
 		{"tilde prefix, absolute param", "~" + marker, home + marker + "/id_rsa", true},
-		{"unrelated param", "~" + marker, "/tmp" + marker + "/id_rsa", false},
+		{"unrelated param", "~" + marker, unrelatedDir + marker + "/id_rsa", false},
+		{"sibling prefix", "~" + marker, home + marker + "2/id_rsa", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			leaf := domain.ReadClassify{Require: domain.ReadRequire{DeniedPathPrefixes: []string{tc.prefix}}}
-			fired, reason := evalRead(t, &leaf, map[string]interface{}{"file_path": tc.param}, "/tmp")
+			fired, reason := evalRead(t, &leaf, map[string]interface{}{"file_path": tc.param}, unrelatedDir)
 			if fired != tc.wantFired {
 				t.Fatalf("fired=%v want=%v prefix=%q param=%q reason=%q", fired, tc.wantFired, tc.prefix, tc.param, reason)
+			}
+			fields := map[string]interface{}{"parameters.file_path": tc.param, "cwd": unrelatedDir}
+			fired, reason = evalWriteClassifyWithDetail(&domain.WriteClassify{Require: domain.WriteRequire{DeniedPathPrefixes: []string{tc.prefix}}}, fields)
+			if fired != tc.wantFired {
+				t.Fatalf("write denied: fired=%v want=%v prefix=%q param=%q reason=%q", fired, tc.wantFired, tc.prefix, tc.param, reason)
+			}
+			fired, reason = evalWriteClassifyWithDetail(&domain.WriteClassify{Require: domain.WriteRequire{AllowedPathPrefixes: []string{tc.prefix}}}, fields)
+			if fired != !tc.wantFired {
+				t.Fatalf("write allowed: fired=%v want=%v prefix=%q param=%q reason=%q", fired, !tc.wantFired, tc.prefix, tc.param, reason)
 			}
 		})
 	}

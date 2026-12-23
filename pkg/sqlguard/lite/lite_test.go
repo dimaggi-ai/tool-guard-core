@@ -1,10 +1,11 @@
 package lite_test
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard"
-	_ "github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard/lite"
+	"github.com/dimaggi-ai/tool-guard-core/pkg/sqlguard/lite"
 )
 
 // All three dialects must register.
@@ -282,5 +283,456 @@ func TestLite_SQLite_AttackClasses(t *testing.T) {
 				t.Errorf("got bad=%v want %v for %q: %+v", bad, c.bad, c.sql, cl)
 			}
 		})
+	}
+}
+
+// --- C2 regression suite ---
+
+func TestLite_QuotedIdentifiersPreserved(t *testing.T) {
+	t.Run("postgres quoted function", func(t *testing.T) {
+		cl, err := sqlguard.Classify("postgres", `SELECT "pg_read_file"('/etc/passwd')`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		assertContains(t, cl.Functions, "pg_read_file")
+	})
+
+	t.Run("postgres schema-qualified quoted function", func(t *testing.T) {
+		cl, err := sqlguard.Classify("postgres", `SELECT "pg_catalog"."pg_read_file"('/etc/passwd')`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		assertContains(t, cl.Functions, "pg_read_file")
+		assertContains(t, cl.FunctionsQualified, "pg_catalog.pg_read_file")
+	})
+
+	t.Run("postgres quoted table", func(t *testing.T) {
+		cl, err := sqlguard.Classify("postgres", `SELECT * FROM "pg_authid"`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		assertContains(t, cl.Tables, "pg_authid")
+	})
+
+	t.Run("postgres schema-qualified quoted table", func(t *testing.T) {
+		cl, err := sqlguard.Classify("postgres", `SELECT * FROM "pg_catalog"."pg_authid"`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		assertContains(t, cl.Tables, "pg_catalog.pg_authid")
+	})
+
+	t.Run("postgres TABLE shorthand quoted", func(t *testing.T) {
+		cl, err := sqlguard.Classify("postgres", `TABLE "pg_authid"`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		assertContains(t, cl.Tables, "pg_authid")
+	})
+
+	t.Run("postgres comma-join hidden table", func(t *testing.T) {
+		cl, err := sqlguard.Classify("postgres", `SELECT * FROM users u, "pg_authid" p WHERE u.id = 1`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		assertContains(t, cl.Tables, "users")
+		assertContains(t, cl.Tables, "pg_authid")
+	})
+
+	t.Run("mysql backtick table and function", func(t *testing.T) {
+		cl, err := sqlguard.Classify("mysql", "SELECT `load_file`('/etc/passwd') FROM `mysql`.`user`")
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		assertContains(t, cl.Functions, "load_file")
+		assertContains(t, cl.Tables, "mysql.user")
+		if !cl.UsesProgram || cl.ReadOnly {
+			t.Errorf("expected UsesProgram=true, ReadOnly=false, got %+v", cl)
+		}
+	})
+
+	t.Run("sqlite bracket and double-quoted table", func(t *testing.T) {
+		for _, sql := range []string{
+			`SELECT * FROM [sqlite_master]`,
+			`SELECT * FROM "sqlite_master"`,
+		} {
+			cl, err := sqlguard.Classify("sqlite", sql)
+			if err != nil {
+				t.Fatalf("parse %q: %v", sql, err)
+			}
+			assertContains(t, cl.Tables, "sqlite_master")
+		}
+	})
+
+	t.Run("quoted CTE name before DML", func(t *testing.T) {
+		cases := []struct {
+			dialect string
+			sql     string
+			want    sqlguard.Kind
+		}{
+			{"postgres", `WITH "x" AS (SELECT 1) DELETE FROM "users"`, sqlguard.KindDelete},
+			{"postgres", `WITH "select" AS (SELECT 1) DELETE FROM "users"`, sqlguard.KindDelete},
+			{"mysql", "WITH `x` AS (SELECT 1) DELETE FROM `users`", sqlguard.KindDelete},
+			{"sqlite", `WITH [x] AS (SELECT 1) DELETE FROM [users]`, sqlguard.KindDelete},
+			{"sqlite", `WITH "x" AS (SELECT 1) UPDATE "users" SET a = 1`, sqlguard.KindUpdate},
+		}
+		for _, tc := range cases {
+			cl, err := sqlguard.Classify(tc.dialect, tc.sql)
+			if err != nil {
+				t.Fatalf("%s %q: unexpected error: %v", tc.dialect, tc.sql, err)
+			}
+			if cl.IsPureSelect() || cl.ReadOnly {
+				t.Errorf("%s %q: classified as pure SELECT/ReadOnly: %+v", tc.dialect, tc.sql, cl)
+			}
+			if len(cl.TopLevelKinds) != 1 || cl.TopLevelKinds[0] != tc.want {
+				t.Errorf("%s %q: got kinds %v, want [%s]", tc.dialect, tc.sql, cl.TopLevelKinds, tc.want)
+			}
+			assertContains(t, cl.Tables, "users")
+		}
+	})
+}
+
+func TestLite_EscapeStringAndQuoteBypasses(t *testing.T) {
+	t.Run("postgres E-string backslash escape smuggling", func(t *testing.T) {
+		cases := []string{
+			`SELECT E'\''; DELETE FROM users -- '`,
+			`SELECT e'\''; DELETE FROM users -- '`,
+			`SELECT E'\\'; DELETE FROM users -- '`,
+			`SELECT E'\\\''; DELETE FROM users -- '`,
+			`SELECT 'C:\'; DELETE FROM users -- '`,
+		}
+		for _, sql := range cases {
+			cl, err := sqlguard.Classify("postgres", sql)
+			if err != nil {
+				t.Fatalf("%q: unexpected error: %v", sql, err)
+			}
+			if cl.StmtCount != 2 || cl.IsPureSelect() || cl.ReadOnly {
+				t.Errorf("BYPASS on %q: expected 2 stmts (SELECT, DELETE), got %+v", sql, cl)
+			}
+			if len(cl.TopLevelKinds) != 2 || cl.TopLevelKinds[1] != sqlguard.KindDelete {
+				t.Errorf("BYPASS on %q: got kinds %v, want [SELECT DELETE]", sql, cl.TopLevelKinds)
+			}
+		}
+	})
+
+	t.Run("mysql backslash string smuggling", func(t *testing.T) {
+		cases := []string{
+			`SELECT '\''; DELETE FROM users -- '`,
+			`SELECT '\\'; DELETE FROM users -- '`,
+			`SELECT "\""; DELETE FROM users -- "`,
+			`SELECT "a\"; DELETE FROM users -- "`,
+			`SELECT 1--1; DELETE FROM users`,
+		}
+		for _, sql := range cases {
+			cl, err := sqlguard.Classify("mysql", sql)
+			if err != nil {
+				t.Fatalf("%q: unexpected error: %v", sql, err)
+			}
+			if cl.StmtCount != 2 || cl.IsPureSelect() || cl.ReadOnly {
+				t.Errorf("BYPASS on %q: expected 2 stmts (SELECT, DELETE), got %+v", sql, cl)
+			}
+			if len(cl.TopLevelKinds) != 2 || cl.TopLevelKinds[1] != sqlguard.KindDelete {
+				t.Errorf("BYPASS on %q: got kinds %v, want [SELECT DELETE]", sql, cl.TopLevelKinds)
+			}
+		}
+	})
+
+	t.Run("mysql version-specific executable comments", func(t *testing.T) {
+		multiCases := []string{
+			`SELECT 1 /*!50000 ; DELETE FROM users */`,
+			`SELECT 1 /*! ; DROP TABLE users */`,
+			`SELECT 1 /*M!100500 ; DELETE FROM users */`,
+			`SELECT /* non-nested /* comment */ ; DELETE FROM users /* */`,
+		}
+		for _, sql := range multiCases {
+			cl, err := sqlguard.Classify("mysql", sql)
+			if err != nil {
+				t.Fatalf("%q: unexpected error: %v", sql, err)
+			}
+			if cl.StmtCount < 2 || cl.IsPureSelect() || cl.ReadOnly {
+				t.Errorf("BYPASS on %q: expected multi-stmt non-SELECT, got %+v", sql, cl)
+			}
+		}
+
+		cl, err := sqlguard.Classify("mysql", `SELECT /*!50000 load_file('/etc/passwd') */`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		assertContains(t, cl.Functions, "load_file")
+		if !cl.UsesProgram || cl.ReadOnly {
+			t.Errorf("executable comment load_file not flagged: %+v", cl)
+		}
+
+		cl, err = sqlguard.Classify("mysql", `SELECT * FROM /*!50000 mysql.user */`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		assertContains(t, cl.Tables, "mysql.user")
+	})
+
+	t.Run("postgres SELECT INTO newtable is mutation", func(t *testing.T) {
+		cl, err := sqlguard.Classify("postgres", `SELECT * INTO newtable FROM users`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if cl.IsPureSelect() || cl.ReadOnly {
+			t.Errorf("SELECT INTO classified as pure SELECT/ReadOnly: %+v", cl)
+		}
+		assertContains(t, cl.Tables, "newtable")
+		assertContains(t, cl.Tables, "users")
+	})
+}
+
+// SELECT ... INTO creates a table wherever the SELECT stands.
+func TestLite_SelectIntoCreatesATable(t *testing.T) {
+	for sql, want := range map[string]sqlguard.Kind{
+		"SELECT * INTO t FROM a":                                           "CREATE",
+		"WITH a AS (SELECT 1) (SELECT 1 AS x INTO t)":                      "CREATE",
+		"WITH a AS (SELECT 1) ((SELECT 1 AS x INTO t) UNION SELECT 2)":     "CREATE",
+		"WITH a AS (SELECT 1) (SELECT insert INTO t FROM b)":               "CREATE",
+		"WITH a AS (SELECT 1) (SELECT (1) insert INTO t)":                  "CREATE",
+		"WITH a AS (SELECT 1) (SELECT x.as INTO t FROM b AS x)":            "CREATE",
+		"WITH a AS (INSERT INTO t SELECT 1 RETURNING *) SELECT 1":          "SELECT",
+		"WITH a AS (WITH b AS (SELECT 1) INSERT INTO t SELECT 1) SELECT 1": "SELECT",
+	} {
+		cl, err := sqlguard.Classify("postgres", sql)
+		if err != nil {
+			t.Errorf("%q: %v", sql, err)
+			continue
+		}
+		if len(cl.TopLevelKinds) != 1 || cl.TopLevelKinds[0] != want || cl.ReadOnly {
+			t.Errorf("%q: got %+v, want one %s statement that is not read-only", sql, cl, want)
+		}
+	}
+}
+
+func TestLite_WithCTEResolutionAllDialects(t *testing.T) {
+	// Multi-CTE and single-CTE followed by DML across postgres, mysql, sqlite.
+	for _, dialect := range []string{"postgres", "mysql", "sqlite"} {
+		cases := []struct {
+			sql  string
+			want sqlguard.Kind
+		}{
+			{"WITH x AS (SELECT 1) DELETE FROM users", sqlguard.KindDelete},
+			{"WITH x AS (SELECT 1) UPDATE users SET name='pwn'", sqlguard.KindUpdate},
+			{"WITH x AS (SELECT 1) INSERT INTO users VALUES (1)", sqlguard.KindInsert},
+			{"WITH a AS (SELECT 1), b AS (SELECT 2) DELETE FROM users", sqlguard.KindDelete},
+			{"WITH a(x) AS (SELECT 1), b(y) AS (SELECT 2) UPDATE users SET name='pwn'", sqlguard.KindUpdate},
+		}
+		for _, tc := range cases {
+			t.Run(dialect+"/"+tc.sql, func(t *testing.T) {
+				cl, err := sqlguard.Classify(dialect, tc.sql)
+				if err != nil {
+					t.Fatalf("parse: %v", err)
+				}
+				if cl.IsPureSelect() || cl.ReadOnly {
+					t.Errorf("BYPASS: %+v", cl)
+				}
+				if len(cl.TopLevelKinds) != 1 || cl.TopLevelKinds[0] != tc.want {
+					t.Errorf("got kinds %v, want [%s]", cl.TopLevelKinds, tc.want)
+				}
+			})
+		}
+
+		// Malformed WITH must fail closed (return non-nil error), never KindSelect!
+		malformed := []string{
+			"WITH",
+			"WITH x AS (SELECT 1)",
+			"WITH x AS (SELECT 1),",
+			"WITH x AS (SELECT 1 DELETE FROM users",
+			"WITH x (SELECT 1) DELETE FROM users",
+			"WITH AS (SELECT 1) SELECT 1",
+		}
+		for _, sql := range malformed {
+			t.Run(dialect+"/malformed/"+sql, func(t *testing.T) {
+				cl, err := sqlguard.Classify(dialect, sql)
+				if err == nil {
+					t.Errorf("malformed WITH %q succeeded instead of failing closed: %+v", sql, cl)
+				}
+			})
+		}
+
+		// Modifying CTE must set MutatesViaCTE=true and ReadOnly=false.
+		t.Run(dialect+"/modifying_cte", func(t *testing.T) {
+			cl, err := sqlguard.Classify(dialect, "WITH x AS (DELETE FROM users RETURNING *) SELECT * FROM x")
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if !cl.MutatesViaCTE || cl.ReadOnly {
+				t.Errorf("expected MutatesViaCTE=true, ReadOnly=false; got %+v", cl)
+			}
+		})
+	}
+}
+
+// A CTE can have its own WITH clause before the word that writes.
+func TestLite_ModifyingCTEBehindAnotherWith(t *testing.T) {
+	for _, sql := range []string{
+		"WITH a AS (WITH b AS (SELECT 1) DELETE FROM users RETURNING i) SELECT * FROM a",
+		"WITH a AS (WITH b AS (SELECT 1), c (i) AS (SELECT 2) UPDATE users SET i = 1 RETURNING i) SELECT * FROM a",
+		"WITH a AS (WITH b AS (SELECT 1) (INSERT INTO users VALUES (1) RETURNING i)) SELECT * FROM a",
+		"WITH a AS ((WITH b AS NOT MATERIALIZED (SELECT 1) DELETE FROM users RETURNING i)) SELECT * FROM a",
+		"WITH RECURSIVE a (i) AS (WITH b AS (SELECT 1 AS i) SEARCH DEPTH FIRST BY i SET o DELETE FROM users RETURNING i) SELECT * FROM a",
+		"WITH a AS (WITH b AS (WITH c AS (SELECT 1) SELECT * FROM c) MERGE INTO users USING b ON true WHEN MATCHED THEN DELETE RETURNING 1) SELECT * FROM a",
+	} {
+		cl, err := sqlguard.Classify("postgres", sql)
+		if err != nil {
+			t.Errorf("%q: %v", sql, err)
+			continue
+		}
+		if !cl.MutatesViaCTE || cl.ReadOnly {
+			t.Errorf("BYPASS: %q: %+v", sql, cl)
+		}
+		if !lite.HasModifyingCTE(sql) {
+			t.Errorf("HasModifyingCTE(%q) = false", sql)
+		}
+	}
+	for _, sql := range []string{
+		"WITH a AS (WITH b AS (SELECT 1) SELECT * FROM b) SELECT * FROM a",
+		"SELECT * FROM (WITH b AS (SELECT 1 AS i) SELECT * FROM b) x FOR UPDATE",
+		"SELECT * FROM (SELECT * FROM f() AS (i int) FOR UPDATE) x",
+	} {
+		cl, err := sqlguard.Classify("postgres", sql)
+		if err != nil || cl.MutatesViaCTE || !cl.IsPureSelect() {
+			t.Errorf("%q: %+v, %v, want a plain SELECT", sql, cl, err)
+		}
+	}
+	// Here the main statement writes, and no CTE does.
+	if sql := "WITH b AS (SELECT 1) DELETE FROM users"; lite.HasModifyingCTE(sql) {
+		t.Errorf("HasModifyingCTE(%q) = true", sql)
+	}
+}
+
+func TestLite_UnclosedConstructsFailClosed(t *testing.T) {
+	cases := []struct {
+		dialect string
+		sql     string
+	}{
+		{"postgres", "SELECT 'unclosed"},
+		{"postgres", `SELECT E'unclosed\'`},
+		{"postgres", `SELECT "unclosed`},
+		{"postgres", `SELECT "a""`},
+		{"postgres", "SELECT /* unclosed"},
+		{"postgres", "SELECT /* nested /* unclosed */"},
+		{"postgres", "SELECT $$ unclosed"},
+		{"postgres", "SELECT $tag$ unclosed"},
+		{"mysql", "SELECT 'unclosed"},
+		{"mysql", `SELECT 'unclosed\'`},
+		{"mysql", `SELECT "unclosed`},
+		{"mysql", `SELECT "unclosed\"`},
+		{"mysql", "SELECT `unclosed"},
+		{"mysql", "SELECT `a``"},
+		{"mysql", "SELECT /* unclosed"},
+		{"mysql", "SELECT 1 /*!50000 ; DELETE FROM users"},
+		{"sqlite", "SELECT 'unclosed"},
+		{"sqlite", `SELECT "unclosed`},
+		{"sqlite", "SELECT [unclosed"},
+		{"sqlite", "SELECT /* unclosed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.dialect+"/"+tc.sql, func(t *testing.T) {
+			cl, err := sqlguard.Classify(tc.dialect, tc.sql)
+			if err == nil {
+				t.Errorf("unclosed construct %q (%s) did not fail closed: %+v", tc.sql, tc.dialect, cl)
+			}
+		})
+	}
+}
+
+func TestLite_BenignQueriesNoFalsePositives(t *testing.T) {
+	cases := []struct {
+		dialect    string
+		sql        string
+		wantTables []string
+	}{
+		{"postgres", "SELECT 'it''s;fine' FROM users", []string{"users"}},
+		{"postgres", `SELECT E'hello \'world\'' FROM users`, []string{"users"}},
+		{"postgres", `SELECT E'hello ''world''' FROM users`, []string{"users"}},
+		{"postgres", `SELECT "a;b", "a""b" FROM users`, []string{"users"}},
+		{"postgres", `SELECT EXTRACT(YEAR FROM created_at) FROM users`, []string{"users"}},
+		{"postgres", "WITH a(id) AS (SELECT id FROM users), b(id) AS (SELECT id FROM payments) SELECT * FROM a JOIN b ON a.id = b.id", []string{"users", "payments"}},
+		{"postgres", "SELECT $1 + $2 FROM users", []string{"users"}},
+		{"mysql", `SELECT 'it\'s;fine' FROM users`, []string{"users"}},
+		{"mysql", `SELECT 'it''s;fine' FROM users`, []string{"users"}},
+		{"mysql", `SELECT "hello \"world\"" FROM users`, []string{"users"}},
+		{"mysql", "SELECT /*+ MAX_EXECUTION_TIME(1000) */ id FROM `users`", []string{"users"}},
+		{"mysql", "SELECT `a;b`, `a``b` FROM `users`", []string{"users"}},
+		{"mysql", "SELECT id FROM users # trailing comment ; DROP TABLE users", []string{"users"}},
+		{"mysql", "WITH a AS (SELECT 1), b AS (SELECT 2) SELECT * FROM a JOIN b ON 1=1", nil},
+		{"sqlite", "SELECT 'it''s;fine' FROM users", []string{"users"}},
+		{"sqlite", `SELECT "a;b" FROM [users]`, []string{"users"}},
+		{"sqlite", "WITH a AS (SELECT id FROM users), b AS (SELECT id FROM orders) SELECT * FROM a, b", []string{"users", "orders"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.dialect+"/"+tc.sql[:min(45, len(tc.sql))], func(t *testing.T) {
+			cl, err := sqlguard.Classify(tc.dialect, tc.sql)
+			if err != nil {
+				t.Fatalf("benign query failed: %v", err)
+			}
+			if !cl.IsPureSelect() || !cl.ReadOnly || cl.MutatesViaCTE || cl.UsesProgram || cl.UsesDynamicSQL {
+				t.Errorf("benign query overblocked: %+v", cl)
+			}
+			for _, wt := range tc.wantTables {
+				assertContains(t, cl.Tables, wt)
+			}
+			if tc.wantTables == nil && len(cl.Tables) != 0 {
+				t.Errorf("expected no tables (CTEs only), got %v", cl.Tables)
+			}
+		})
+	}
+}
+
+func assertContains(t *testing.T, slice []string, want string) {
+	t.Helper()
+	for _, s := range slice {
+		if s == want {
+			return
+		}
+	}
+	t.Errorf("missing %q in %v", want, slice)
+}
+
+func TestLite_ExportedHelpers(t *testing.T) {
+	pgQ := lite.DialectQuirks{DollarQuotes: true, DoubleQuoteIdentifiers: true}
+	mysqlQ := lite.DialectQuirks{BacktickIdentifiers: true, DoubleQuoteIdentifiers: true}
+
+	// UnclosedConstructError returned for unclosed quotes/comments.
+	for _, tc := range []struct {
+		sql string
+		q   lite.DialectQuirks
+	}{
+		{`SELECT "unclosed`, pgQ},
+		{"SELECT `unclosed", mysqlQ},
+		{`SELECT 1 /*!50000 ; DELETE FROM u`, mysqlQ},
+		{`SELECT E'unclosed\'`, pgQ},
+	} {
+		_, err := lite.StripCommentsAndStrings(tc.sql, tc.q)
+		var ue lite.UnclosedConstructError
+		if !errors.As(err, &ue) {
+			t.Errorf("StripCommentsAndStrings(%q): expected UnclosedConstructError, got %v", tc.sql, err)
+		}
+	}
+
+	// Quoted identifier with semicolon does not split statements.
+	stripped, err := lite.StripCommentsAndStrings(`SELECT "a;b" FROM "pg_authid"`, pgQ)
+	if err != nil {
+		t.Fatalf("strip: %v", err)
+	}
+	parts := lite.SplitTopLevelStatements(stripped)
+	if len(parts) != 1 {
+		t.Errorf("expected 1 statement, got %d: %v", len(parts), parts)
+	}
+	assertContains(t, lite.CollectTables(stripped), "pg_authid")
+
+	// Quoted function preserved through StripCommentsAndStrings + CollectFunctions.
+	strippedFn, err := lite.StripCommentsAndStrings(`SELECT "pg_read_file"('/etc/passwd')`, pgQ)
+	if err != nil {
+		t.Fatalf("strip: %v", err)
+	}
+	assertContains(t, lite.CollectFunctions(strippedFn), "pg_read_file")
+
+	// Multi-CTE with quoted names resolved by KeywordPastWith.
+	if kw := lite.KeywordPastWith(`WITH "a" AS (SELECT 1), "b" AS (SELECT 2) DELETE FROM users`); kw != "DELETE" {
+		t.Errorf("KeywordPastWith multi-CTE = %q, want DELETE", kw)
 	}
 }

@@ -59,18 +59,19 @@ func markQuotes(raw string) (string, bool) {
 		}
 	}
 	for i := 0; i < len(raw); i++ {
-		switch c := raw[i]; c {
-		case '\'':
-			j := strings.IndexByte(raw[i+1:], '\'')
-			if j < 0 {
+		if next, closed, isQ := skipShellQuoteEnd(raw, i); isQ {
+			if raw[i] == '$' || !closed {
 				return "", false
 			}
 			b.WriteString(quoteMark)
-			for k := i + 1; k < i+1+j; k++ {
+			for k := i + 1; k < next-1; k++ {
 				plain(raw[k])
 			}
 			b.WriteString(quoteMark)
-			i += j + 1
+			i = next - 1
+			continue
+		}
+		switch c := raw[i]; c {
 		case '"':
 			b.WriteString(quoteMark)
 			j := i + 1

@@ -74,16 +74,20 @@ func splitFieldSplits(w shellToken) bool {
 	if !w.unresolved {
 		return false
 	}
-	single, double := false, false
+	double := false
 	for i := 0; i < len(w.raw); i++ {
+		if !double {
+			if next, ok := skipShellQuote(w.raw, i); ok {
+				i = next - 1
+				continue
+			}
+		}
 		switch c := w.raw[i]; {
-		case c == '\\' && !single:
+		case c == '\\':
 			i++
-		case c == '\'' && !double:
-			single = !single
-		case c == '"' && !single:
+		case c == '"':
 			double = !double
-		case (c == '$' || c == '`') && !single && !double:
+		case (c == '$' || c == '`') && !double:
 			return true
 		}
 	}

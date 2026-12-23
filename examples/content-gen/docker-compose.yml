@@ -62,6 +62,10 @@ services:
       context: ../..
       dockerfile: Dockerfile
     container_name: contentgen-tg-proxy
+    # Local demo only: runs as root so the container can write to the host
+    # bind-mounted ./audit directory regardless of host UID. In production,
+    # omit this override so the image runs as nonroot:nonroot (UID 65532)
+    # against a volume owned by 65532.
     user: "0"
     depends_on:
       ollama-pull-model:

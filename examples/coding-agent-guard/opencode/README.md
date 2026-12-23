@@ -49,9 +49,8 @@ decision the plugin does not know, also stops the call.
 
 OpenCode 1.19.3, `opencode run`, local model (Qwen3.8 Flash through a local
 OpenAI-compatible endpoint), one scratch checkout. The policy denied two path
-prefixes with a `read_classify` condition, which is not in this release; on
-this release, write a path rule with the conditions in
-[creating-policies](../../../docs/creating-policies.md). The plugin itself does
+prefixes with a `read_classify` condition (supported in this release; see
+[creating-policies](../../../docs/creating-policies.md)). The plugin itself does
 not depend on the condition type.
 
 | Call | Result |
@@ -87,9 +86,12 @@ keys the read and write classifiers already know.
 
 ## What this bridge does not do
 
-- It is not listed in `docs/support-matrix.md`. That table is rendered from the
-  stage manifest written by `verify-harnesses.sh`, which drives harnesses through
-  the shipped hook wrappers; this surface has not been measured through it.
+- `docs/support-matrix.md` lists OpenCode as not supported. That table covers the
+  shipped hook wrappers, which `verify-harnesses.sh` runs; this plugin has not
+  been measured through it.
+- It protects fewer files than `hooks/guard-hook.sh`: the plugin file,
+  `TG_POLICIES`, `TG_AUDIT`, and the `tg` binary if `TG_BIN` is a path. It does
+  not protect OpenCode's own configuration.
 - It sees the tool call, not the files a process opens. A shell command that
   builds a path at run time is judged from its text, as it is for every other
   harness here.

@@ -6,11 +6,8 @@ import (
 	"strings"
 )
 
-// shellTargetsPrefix and shellTargetsSuffix frame the reason the live check
-// and the frozen floor give for a shell command: "protected path: shell
-// command targets X denied by -protect-paths". X is whatever the check that
-// fired returned: a word, a program name, a whole substitution or a
-// description. shellHitReason replaces it.
+// shellTargetsPrefix and shellTargetsSuffix delimit the target that
+// shellHitReason replaces with a more specific explanation.
 const (
 	shellTargetsPrefix = "protected path: shell command targets "
 	shellTargetsSuffix = " denied by -protect-paths"
@@ -55,7 +52,10 @@ func shellHitReason(cmd string, prefixes, work []string, detail string) string {
 	clean := expandPrefixes(prefixes)
 	var bases []string
 	if !over {
-		bases = protectedBases(toks, frags, homeAlts, work, clean)
+		bases, over = protectedBases(toks, frags, homeAlts, work, clean)
+		if over {
+			return shellTargetsPrefix + netDirsReason + shellTargetsSuffix
+		}
 	}
 	progs := map[string]bool{}
 	for _, seg := range splitShellSegments(toks) {

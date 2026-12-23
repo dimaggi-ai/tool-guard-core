@@ -49,7 +49,7 @@ found=""
 for target in linux/amd64 linux/arm64 darwin/arm64 darwin/amd64 windows/amd64 windows/arm64; do
   bin="$out/tg-${target%/*}-${target#*/}"
   (cd "$src" && CGO_ENABLED=0 GOFLAGS= GOEXPERIMENT= GOAMD64=v1 GOARM64=v8.0 \
-    GOTOOLCHAIN="$toolchain" GOOS="${target%/*}" GOARCH="${target#*/}" \
+    GOENV=off GOWORK=off GOTOOLCHAIN="$toolchain" GOOS="${target%/*}" GOARCH="${target#*/}" \
     go build -trimpath -o "$bin" ./cmd/tg)
   sum=$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$bin")
   if [ "$sum" = "$want" ]; then

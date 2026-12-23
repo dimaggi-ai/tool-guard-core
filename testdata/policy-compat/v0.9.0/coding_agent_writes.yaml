@@ -45,7 +45,7 @@ rules:
           resolve_symlinks: true
           max_bytes: 5242880   # 5 MiB — an agent editing source never needs more
           denied_content_regex:
-            - '(?i)-----BEGIN (RSA|OPENSSH|EC|DSA|PGP) PRIVATE KEY-----'
+            - '(?i)-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----'
     effect: deny
     effect_config:
       severity: high

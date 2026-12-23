@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,6 +18,10 @@ type workflowContract struct {
 }
 
 type workflowJobSpec struct {
+	If          string             `yaml:"if"`
+	With        map[string]string  `yaml:"with"`
+	Continue    bool               `yaml:"continue-on-error"`
+	Environment any                `yaml:"environment"`
 	Uses        string             `yaml:"uses"`
 	Needs       any                `yaml:"needs"`
 	Permissions map[string]string  `yaml:"permissions"`
@@ -25,10 +30,128 @@ type workflowJobSpec struct {
 }
 
 type workflowStepSpec struct {
-	Name string         `yaml:"name"`
-	Uses string         `yaml:"uses"`
-	With map[string]any `yaml:"with"`
-	Run  string         `yaml:"run"`
+	If       string         `yaml:"if"`
+	Continue bool           `yaml:"continue-on-error"`
+	Name     string         `yaml:"name"`
+	Uses     string         `yaml:"uses"`
+	With     map[string]any `yaml:"with"`
+	Run      string         `yaml:"run"`
+}
+
+const coreRepositoryGuard = "github.repository == 'dimaggi-ai/tool-guard-core'"
+
+func assertCurrentAttempt(t *testing.T, job workflowJobSpec, source string) {
+	t.Helper()
+	// A plain equality check lets a stale partial rerun finish as skipped.
+	guard := coreRepositoryGuard + " && success() && fromJSON(" +
+		source + " == format('{0}/{1}', github.run_id, github.run_attempt) " +
+		"&& 'true' || 'Run all jobs and confirm this attempt')"
+	if job.If != guard || job.Continue {
+		t.Errorf("must reject stale approvals before runner allocation, got %q", job.If)
+	}
+	if job.Uses != "" {
+		return
+	}
+	want := "${{ " + source + " != format('{0}/{1}', github.run_id, github.run_attempt) }}"
+	if len(job.Steps) == 0 || job.Steps[0].If != want || job.Steps[0].Continue ||
+		!strings.HasSuffix(strings.TrimSpace(job.Steps[0].Run), "\nexit 1") {
+		t.Fatal("first step must stop stale attempts")
+	}
+	// Status functions can run after a failed first step. Require the same
+	// attempt even for cleanup, diagnostics and artifact uploads.
+	approved := " && " + source + " == format('{0}/{1}', github.run_id, github.run_attempt)"
+	for _, step := range job.Steps[1:] {
+		switch step.If {
+		case "", "matrix.os == 'ubuntu-latest'", "always()" + approved, "failure()" + approved:
+		default:
+			t.Errorf("review attempt guard for %q condition %q", step.Name, step.If)
+		}
+	}
+}
+
+func TestReleaseWorkflowRequiresLocalValidation(t *testing.T) {
+	entries, err := os.ReadDir(filepath.Join("..", "..", ".github", "workflows"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		switch entry.Name() {
+		case "checks.yml", "release.yml", "ci.yml", "policy-protection.yml",
+			"local-validation.yml", "nightly-stress.yml", "govulncheck-weekly.yml":
+		default:
+			if ext := filepath.Ext(entry.Name()); ext == ".yml" || ext == ".yaml" {
+				t.Errorf("include %s in the approval contract before adding it", entry.Name())
+			}
+		}
+	}
+	load := func(file string) workflowContract {
+		return loadWorkflow(t, filepath.Join("..", "..", ".github", "workflows", file))
+	}
+	for _, file := range []string{"ci.yml", "policy-protection.yml", "local-validation.yml"} {
+		w := load(file)
+		if _, ok := w.On["workflow_call"]; !ok || len(w.On) != 1 {
+			t.Errorf("%s must only run through its caller", file)
+		}
+		if file != "local-validation.yml" {
+			for _, job := range w.Jobs {
+				assertCurrentAttempt(t, job, "inputs.approval")
+			}
+		}
+	}
+	for _, file := range []string{"ci.yml", "policy-protection.yml", "nightly-stress.yml", "govulncheck-weekly.yml", "release.yml"} {
+		for _, job := range load(file).Jobs {
+			for _, step := range job.Steps {
+				if step.Uses != "" {
+					_, pin, ok := strings.Cut(step.Uses, "@")
+					if !ok || len(pin) != 40 || strings.Trim(pin, "0123456789abcdef") != "" {
+						t.Errorf("%s unpinned action %s", file, step.Uses)
+					}
+				}
+			}
+		}
+	}
+	main := map[string]any{"branches": []any{"main"}}
+	if !reflect.DeepEqual(load("checks.yml").On, map[string]any{"push": main, "pull_request": main}) ||
+		!reflect.DeepEqual(load("release.yml").On, map[string]any{"push": map[string]any{"tags": []any{"v*.*.*"}}}) {
+		t.Fatal("unexpected CI or release triggers")
+	}
+	read := map[string]string{"actions": "read"}
+	assertWorkflowPermissions(t, "local validation", load("local-validation.yml").Permissions, read)
+	gate := load("local-validation.yml").Jobs["confirm"]
+	if gate.Environment != "local-validation" || gate.If != coreRepositoryGuard || gate.Continue || len(gate.Steps) != 1 ||
+		gate.Steps[0].If != "" || gate.Steps[0].Continue || gate.Steps[0].Run == "" {
+		t.Fatal("local validation requires a protected environment and a receipt check")
+	}
+	for _, file := range []string{"checks.yml", "release.yml", "nightly-stress.yml", "govulncheck-weekly.yml"} {
+		w := load(file)
+		assertWorkflowPermissions(t, file, w.Jobs["local-validation"].Permissions, read)
+		validation := w.Jobs["local-validation"]
+		if validation.Uses != "./.github/workflows/local-validation.yml" || validation.If != coreRepositoryGuard || validation.Continue {
+			t.Errorf("%s must call the shared local validation workflow", file)
+		}
+		for name, job := range w.Jobs {
+			if name == "local-validation" {
+				continue
+			}
+			assertCurrentAttempt(t, job, "needs.local-validation.outputs.approval")
+			if !slices.Contains(workflowNeeds(job.Needs), "local-validation") {
+				t.Errorf("%s job %s must depend directly on local validation", file, name)
+			}
+		}
+		if file == "nightly-stress.yml" || file == "govulncheck-weekly.yml" {
+			_, manual := w.On["workflow_dispatch"]
+			if !manual || len(w.On) != 1 || len(w.Jobs) != 2 {
+				t.Errorf("%s must only run manual checks after approval", file)
+			}
+			continue
+		}
+		for name, child := range map[string]string{"verify": "ci.yml", "policy-protection": "policy-protection.yml"} {
+			if w.Jobs[name].Uses != "./.github/workflows/"+child ||
+				w.Jobs[name].With["approval"] != "${{ needs.local-validation.outputs.approval }}" {
+				t.Errorf("%s must call %s", file, child)
+			}
+		}
+	}
 }
 
 func TestReleaseWorkflowReusesFullCI(t *testing.T) {
@@ -113,12 +236,12 @@ func TestReleaseWorkflowReusesFullCI(t *testing.T) {
 
 func assertStableTagPreflight(t *testing.T, preflight workflowJobSpec) {
 	t.Helper()
-	if len(preflight.Steps) == 0 {
+	if len(preflight.Steps) < 2 {
 		t.Fatal("release preflight has no steps")
 	}
-	first := preflight.Steps[0]
+	first := preflight.Steps[1]
 	if first.Name != "Reject unsupported tag shapes" || !strings.Contains(first.Run, `^v[0-9]+\.[0-9]+\.[0-9]+$`) {
-		t.Errorf("first release preflight step does not reject tags outside stable vN.N.N semver")
+		t.Errorf("release preflight must reject unsupported tags immediately after confirming the attempt")
 	}
 }
 

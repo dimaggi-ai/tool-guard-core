@@ -153,6 +153,18 @@ func evalSecretClassifyWithDetail(c *domain.SecretClassify, fields map[string]in
 			ids = append(ids, f.RuleID)
 		}
 	}
+	if len(ids) == 0 && result.Truncated {
+		maxBytes := c.MaxBytes
+		if maxBytes <= 0 {
+			maxBytes = defaultSecretMaxBytes
+		}
+		if maxBytes > maximumSecretMaxBytes {
+			maxBytes = maximumSecretMaxBytes
+		}
+		// Fail closed on truncation so padding a payload past max_bytes cannot
+		// hide a secret in the unscanned suffix.
+		return true, fmt.Sprintf("secret_classify: input truncated at %d bytes (fail-closed) scanned_bytes=%d truncated=true", maxBytes, result.ScannedBytes)
+	}
 	// Diagnostics contain rule IDs and scan metadata, never captured values.
 	detail := fmt.Sprintf("secret_classify: rules=%s scanned_bytes=%d truncated=%t", strings.Join(ids, ","), result.ScannedBytes, result.Truncated)
 	return len(ids) > 0, detail

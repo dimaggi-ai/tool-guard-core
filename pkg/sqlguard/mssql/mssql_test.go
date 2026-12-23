@@ -72,13 +72,17 @@ func TestMultiStatement(t *testing.T) {
 
 func TestGoBatchSeparator(t *testing.T) {
 	// T-SQL: GO is a batch separator, not a statement
-	sqlStr := "SELECT 1\nGO\nDROP TABLE users\nGO"
-	cl, err := sqlguard.Classify("mssql", sqlStr)
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	if cl.StmtCount != 2 {
-		t.Fatalf("expected 2 statements (split by GO), got %d", cl.StmtCount)
+	for _, sqlStr := range []string{
+		"SELECT 1\nGO\nDROP TABLE users\nGO",
+		"SELECT 1\nGO 5\nDROP TABLE users\nGO 2",
+	} {
+		cl, err := sqlguard.Classify("mssql", sqlStr)
+		if err != nil {
+			t.Fatalf("%q: parse: %v", sqlStr, err)
+		}
+		if cl.StmtCount != 2 {
+			t.Errorf("%q: expected 2 statements (split by GO), got %d", sqlStr, cl.StmtCount)
+		}
 	}
 }
 
@@ -196,6 +200,132 @@ func TestFunctionsCollected(t *testing.T) {
 		if !found {
 			t.Errorf("missing %q in %v", w, cl.Functions)
 		}
+	}
+}
+
+func TestMSSQL_TablesPopulated(t *testing.T) {
+	cases := []struct {
+		name   string
+		sql    string
+		expect []string
+	}{
+		{"plain select", "SELECT * FROM users", []string{"users"}},
+		{"bracket schema.table", "SELECT * FROM [dbo].[users]", []string{"dbo.users"}},
+		{"double-quoted schema.table", `SELECT * FROM "dbo"."users"`, []string{"dbo.users"}},
+		{"join", "SELECT * FROM [dbo].[users] u JOIN [dbo].[orders] o ON u.id = o.user_id", []string{"dbo.users", "dbo.orders"}},
+		{"insert", "INSERT INTO [dbo].[audit] (id) VALUES (1)", []string{"dbo.audit"}},
+		{"update", "UPDATE [dbo].[users] SET name = 'x'", []string{"dbo.users"}},
+		{"delete", "DELETE FROM [dbo].[users] WHERE id = 1", []string{"dbo.users"}},
+		{"merge", "MERGE [dbo].[users] AS t USING [dbo].[src] AS s ON t.id = s.id WHEN MATCHED THEN DELETE", []string{"dbo.users", "dbo.src"}},
+		{"cte excluded", "WITH q AS (SELECT * FROM [dbo].[users]) SELECT * FROM q", []string{"dbo.users"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cl, err := sqlguard.Classify("mssql", tc.sql)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			got := map[string]struct{}{}
+			for _, tbl := range cl.Tables {
+				got[tbl] = struct{}{}
+			}
+			for _, want := range tc.expect {
+				if _, ok := got[want]; !ok {
+					t.Errorf("%q: missing table %q (got %v)", tc.sql, want, cl.Tables)
+				}
+			}
+		})
+	}
+}
+
+func TestMSSQL_WithThenDML_NotSelect(t *testing.T) {
+	cases := []struct {
+		sql  string
+		want sqlguard.Kind
+	}{
+		{"WITH x AS (SELECT 1) DELETE FROM users", sqlguard.KindDelete},
+		{"WITH [x] AS (SELECT 1) DELETE FROM [dbo].[users]", sqlguard.KindDelete},
+		{`WITH "x" AS (SELECT 1) UPDATE "dbo"."users" SET a = 1`, sqlguard.KindUpdate},
+		{"WITH a AS (SELECT 1), b AS (SELECT 2) INSERT INTO users VALUES (1)", sqlguard.KindInsert},
+		{"WITH a AS (SELECT 1), b AS (SELECT 2) MERGE INTO users USING src ON users.id=src.id WHEN MATCHED THEN DELETE", sqlguard.KindUpdate},
+	}
+	for _, tc := range cases {
+		t.Run(short(tc.sql), func(t *testing.T) {
+			cl, err := sqlguard.Classify("mssql", tc.sql)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if cl.IsPureSelect() || cl.ReadOnly {
+				t.Errorf("BYPASS: %q classified as pure SELECT/ReadOnly: %+v", tc.sql, cl)
+			}
+			if len(cl.TopLevelKinds) != 1 || cl.TopLevelKinds[0] != tc.want {
+				t.Errorf("got kinds %v, want [%s]", cl.TopLevelKinds, tc.want)
+			}
+		})
+	}
+
+	// Malformed WITH must fail closed.
+	for _, bad := range []string{
+		"WITH",
+		"WITH x AS (SELECT 1)",
+		"WITH x AS (SELECT 1),",
+		"WITH x AS (SELECT 1 DELETE FROM users",
+	} {
+		if cl, err := sqlguard.Classify("mssql", bad); err == nil {
+			t.Errorf("malformed WITH %q succeeded instead of failing closed: %+v", bad, cl)
+		}
+	}
+}
+
+func TestMSSQL_QuotedPrimitivesAndUnclosedFailClosed(t *testing.T) {
+	// Bracket-quoted xp_cmdshell must still flag UsesProgram.
+	cl, err := sqlguard.Classify("mssql", "EXEC [xp_cmdshell] 'whoami'")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if !cl.UsesProgram || !cl.UsesDynamicSQL {
+		t.Errorf("bracketed xp_cmdshell not flagged: %+v", cl)
+	}
+
+	// Modifying CTE sets ReadOnly = false.
+	cl, err = sqlguard.Classify("mssql", "WITH d AS (DELETE FROM users OUTPUT deleted.id) SELECT * FROM d")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if !cl.MutatesViaCTE || cl.ReadOnly {
+		t.Errorf("expected MutatesViaCTE=true, ReadOnly=false; got %+v", cl)
+	}
+
+	// SELECT ... INTO newtable creates a table -> not pure SELECT / not ReadOnly.
+	cl, err = sqlguard.Classify("mssql", "SELECT * INTO [dbo].[copied] FROM [dbo].[users]")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if cl.IsPureSelect() || cl.ReadOnly {
+		t.Errorf("SELECT INTO classified as pure SELECT/ReadOnly: %+v", cl)
+	}
+
+	// Unclosed constructs must fail closed.
+	for _, bad := range []string{
+		"SELECT 'unclosed",
+		"SELECT [unclosed",
+		"SELECT [a]]",
+		`SELECT "unclosed`,
+		"SELECT /* unclosed",
+		"SELECT /* nested /* unclosed */",
+	} {
+		if cl, err := sqlguard.Classify("mssql", bad); err == nil {
+			t.Errorf("unclosed construct %q did not fail closed: %+v", bad, cl)
+		}
+	}
+
+	// Benign doubled bracket escape must succeed.
+	cl, err = sqlguard.Classify("mssql", "SELECT [a]]b] FROM [dbo].[users]")
+	if err != nil {
+		t.Fatalf("benign doubled bracket failed: %v", err)
+	}
+	if !cl.IsPureSelect() || !cl.ReadOnly {
+		t.Errorf("benign doubled bracket overblocked: %+v", cl)
 	}
 }
 

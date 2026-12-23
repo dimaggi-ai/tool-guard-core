@@ -129,7 +129,7 @@ type proxy struct {
 	// no policy can turn it off. Empty = disabled.
 	protectPaths []string
 
-	eval *engine.Evaluator
+	eval *engine.Evaluator // guarded by mu, replaced together with policies
 
 	startedAt time.Time
 
@@ -180,17 +180,27 @@ func main() {
 		rateLimitRPS      = flag.Float64("rate-limit-rps", 0, "per-agent steady-state limit (req/s); 0 disables rate limiting")
 		rateLimitBurst    = flag.Float64("rate-limit-burst", 50, "per-agent burst capacity used when -rate-limit-rps > 0")
 		rateLimitKeyBy    = flag.String("rate-limit-key-by", "agent_id", "envelope field to key the limiter on: agent_id | session_id | org_id")
-		velocityTrack     = flag.Bool("velocity-track", false, "compute sliding-window monetary velocity (1h/24h sum+count) per key and inject it into context.verified.agent_velocity — closes the amount-fragmentation bypass; never overwrites a caller-supplied agent_velocity block")
+		velocityTrack     = flag.Bool("velocity-track", false, "compute sliding-window monetary velocity (1h/24h sum+count) per key and authoritatively overwrite the monetary fields of context.verified.agent_velocity — closes the amount-fragmentation bypass")
 		velocityKeyBy     = flag.String("velocity-key-by", "agent_id", "envelope field to key velocity windows on: agent_id | session_id | org_id")
 		toolsYAML         = flag.String("tools-yaml", "", "path to a tools.yaml function classification registry (enables sql_classify {denied,allowed}_function_classes)")
-		approverToken     = flag.String("approver-token", "", "static bearer token required on POST /escalations/<id>/{approve,deny}; empty disables the endpoints")
+		approverToken     = flag.String("approver-token", "", "static bearer token required on POST /escalations/<id>/{approve,deny} and on POST /reload; empty disables the escalation endpoints and leaves /reload without a token")
 		approverTokenFile = flag.String("approver-token-file", "", "read the approver token from this file instead of the command line (keeps it out of /proc cmdline); mutually exclusive with -approver-token")
 		escalationTimeout = flag.Int("escalation-default-timeout-min", 15, "default timeout (minutes) for an escalation that doesn't specify one")
 		protectPaths      = flag.String("protect-paths", "", "comma list of path prefixes; a write-capable tool targeting one is denied BEFORE policy eval, unconditionally (self-protection that a policy cannot disable)")
-		protectSelf       = flag.Bool("protect-self", false, "also protect the -policy-dir, the -audit-log path, and the running binary's directory from writes (prepends them to -protect-paths)")
+		protectSelf       = flag.Bool("protect-self", false, "also protect -policy-dir, -audit-log and its directory, -approver-token-file, -tools-yaml, and the running binary's directory from writes (prepends them to -protect-paths)")
 		version           = flag.Bool("version", false, "print build version and exit")
 	)
 	flag.Parse()
+
+	if flag.NArg() > 0 {
+		log.Fatalf("tg-proxy: unexpected positional arguments: %v", flag.Args())
+	}
+	if *auditRotateBytes < 0 {
+		log.Fatalf("tg-proxy: -audit-rotate-bytes must be >= 0 (got %d)", *auditRotateBytes)
+	}
+	if *escalationTimeout < 0 {
+		log.Fatalf("tg-proxy: -escalation-default-timeout-min must be >= 0 (got %d)", *escalationTimeout)
+	}
 
 	if *version {
 		info, ok := debug.ReadBuildInfo()
@@ -280,22 +290,14 @@ func main() {
 	}
 
 	// Resolve the protected-path list. -protect-self prepends the policy
-	// dir, the audit-log path, and the running binary's directory so an
-	// agent under the proxy cannot rewrite the very policies/audit/binary
-	// enforcing it. These are enforced BEFORE policy eval and unconditionally.
+	// dir, the audit-log path and its directory (protecting rotated segments
+	// and judge key), approver-token-file, tools-yaml, and the running
+	// binary's directory so an agent under the proxy cannot rewrite the very
+	// policies/audit/secrets/binary enforcing it. Enforced BEFORE policy eval
+	// and unconditionally.
 	protectList := splitCommaPaths(*protectPaths)
 	if *protectSelf {
-		var self []string
-		if *policyDir != "" {
-			self = append(self, *policyDir)
-		}
-		if *auditPath != "" {
-			self = append(self, *auditPath)
-		}
-		if exe, err := os.Executable(); err == nil {
-			self = append(self, filepath.Dir(exe))
-		}
-		protectList = append(self, protectList...)
+		protectList = append(selfProtectPaths(*policyDir, *auditPath, *approverTokenFile, *toolsYAML), protectList...)
 	}
 	if len(protectList) > 0 {
 		log.Printf("tg-proxy: protected paths (unconditional deny before eval): %v", protectList)
@@ -335,7 +337,9 @@ func main() {
 	if err := p.openAuditLog(); err != nil {
 		log.Fatalf("tg-proxy: open audit log %q: %v", *auditPath, err)
 	}
-	defer p.auditLog.Close()
+	// Close the CURRENT audit handle under auditMu on shutdown (after the
+	// escalation reaper stops via LIFO defer order below).
+	defer p.closeAuditLog()
 
 	if err := p.reload(); err != nil {
 		log.Fatalf("tg-proxy: initial policy load from %q: %v", *policyDir, err)
@@ -375,10 +379,18 @@ func main() {
 		}
 	}()
 
-	// Reap expired escalations every 30s.
+	// Reap expired escalations every 30s. Registered after defer p.closeAuditLog()
+	// so LIFO defer execution cancels and awaits the reaper before closing the
+	// active audit file descriptor.
 	reaperCtx, reaperCancel := context.WithCancel(context.Background())
-	defer reaperCancel()
+	var reaperWG sync.WaitGroup
+	reaperWG.Add(1)
+	defer func() {
+		reaperCancel()
+		reaperWG.Wait()
+	}()
 	go func() {
+		defer reaperWG.Done()
 		t := time.NewTicker(30 * time.Second)
 		defer t.Stop()
 		for {
@@ -412,6 +424,35 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("tg-proxy: serve: %v", err)
 	}
+}
+
+// selfProtectPaths builds the unconditional protected-path prefix list for
+// -protect-self. Protects policy dir, audit path and its parent directory
+// (covering rotated .1/.2 segments and .judge-key), approver token file,
+// tools.yaml registry, and the running binary's directory.
+func selfProtectPaths(policyDir, auditPath, approverTokenFile, toolsYAML string) []string {
+	var self []string
+	if policyDir != "" {
+		self = append(self, policyDir)
+	}
+	if auditPath != "" {
+		self = append(self, auditPath)
+		if auditDir := filepath.Dir(auditPath); auditDir != "" && auditDir != "." {
+			self = append(self, auditDir)
+		} else if abs, err := filepath.Abs(auditPath); err == nil {
+			self = append(self, filepath.Dir(abs))
+		}
+	}
+	if approverTokenFile != "" {
+		self = append(self, approverTokenFile)
+	}
+	if toolsYAML != "" {
+		self = append(self, toolsYAML)
+	}
+	if exe, err := os.Executable(); err == nil {
+		self = append(self, filepath.Dir(exe))
+	}
+	return self
 }
 
 // ── handlers ───────────────────────────────────────────────────────────────

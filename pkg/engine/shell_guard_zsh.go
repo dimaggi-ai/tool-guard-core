@@ -38,17 +38,21 @@ var zshEmulateShRe = lazyRegexp(`(^|[\s;&|(){}])emulate\s+(-\S+\s+)*["']?(sh|ksh
 // may stand among the other flags, as in $=~v) outside quotes. Inside double
 // quotes zsh does not read the value as a pattern.
 func zshTildeExpansion(raw string) bool {
-	single, double := false, false
+	double := false
 	for i := 0; i < len(raw); i++ {
+		if !double {
+			if next, ok := skipShellQuote(raw, i); ok {
+				i = next - 1
+				continue
+			}
+		}
 		c := raw[i]
 		switch {
-		case c == '\\' && !single && i+1 < len(raw):
+		case c == '\\' && i+1 < len(raw):
 			i++
-		case c == '\'' && !double:
-			single = !single
-		case c == '"' && !single:
+		case c == '"':
 			double = !double
-		case c == '$' && !single && !double:
+		case c == '$' && !double:
 			j := i + 1
 			if j < len(raw) && raw[j] == '{' {
 				j++

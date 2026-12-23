@@ -28,23 +28,45 @@ func review090dTree(t *testing.T) (home, cdir, file string, dirs []string) {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		dirs = append(dirs, d)
+		// These directories are direct children of the event cwd; use their
+		// base names so the fixture is independent of the temporary root length.
+		dirs = append(dirs, filepath.Base(d))
 	}
 	return home, cdir, file, dirs
 }
 
 // review090dRun runs the hook with an absolute policy path, so a test can
-// change the working directory of the process first.
-func review090dRun(t *testing.T, ev map[string]interface{}, file string) (string, string) {
+// change the working directory of the process after resolving the policy.
+func review090dRun(t *testing.T, ev map[string]interface{}, file, hookDir string) (string, string) {
 	t.Helper()
 	pol, err := filepath.Abs(review090bShellPolicy())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return review090bRun(t, ev, pol, "-protect-path", file)
+	if _, err := os.Stat(pol); err != nil {
+		t.Fatal(err)
+	}
+	if hookDir != "" {
+		t.Chdir(hookDir)
+	}
+	got, reason := review090bRun(t, ev, pol, "-protect-path", file)
+	if strings.Contains(reason, "the policy did not load") || strings.Contains(reason, "no policy loaded") || strings.Contains(reason, "the policy set could not be hashed") {
+		t.Fatal(reason)
+	}
+	// Only the protected-path check, or the documented apply_patch nesting
+	// limit, may count as protection. Any other denial hides a failed check.
+	if strings.Contains(reason, "could not check this call") || strings.Contains(reason, "failing closed") || strings.Contains(reason, "internal error:") {
+		t.Fatal(reason)
+	}
+	if got == "deny" && !strings.HasPrefix(reason, "protected path:") && !strings.Contains(reason, "apply_patch holds a patch nested deeper than 16 levels") {
+		t.Fatalf("denied for another reason: %s", reason)
+	}
+	return got, reason
 }
 
 func TestReview090dProtectedPathBypasses(t *testing.T) {
+	empty := t.TempDir()
+	other, _, _, _ := review090dTree(t)
 	home, cdir, file, dirs := review090dTree(t)
 	L := "{json,{1..70}}"
 	x := "echo x > $X"
@@ -139,15 +161,45 @@ func TestReview090dProtectedPathBypasses(t *testing.T) {
 		{"apply_patch key root", toolEv("apply_patch", "/tmp", map[string]interface{}{"patch": patch, "root": cdir})},
 		{"apply_patch key path", toolEv("apply_patch", "/tmp", map[string]interface{}{"patch": patch, "path": cdir})},
 	}
-	// Each case runs with the hook in the event cwd and in /tmp.
+	// An explicit event cwd uses an empty second working directory; a missing
+	// event cwd uses the second populated fixture.
 	for _, c := range cases {
 		c := c
-		for _, hookDir := range []string{home, "/tmp"} {
+		second := empty
+		if _, ok := c.ev["cwd"]; !ok {
+			second = other
+			t.Run(c.name+" hook in empty", func(t *testing.T) {
+				decision, reason := review090dRun(t, c.ev, file, empty)
+				if decision != "allow" {
+					t.Errorf("decision %q (%s), want allow", decision, reason)
+				}
+			})
+		}
+		for _, hookDir := range []struct {
+			name string
+			dir  string
+		}{{"home", home}, {"other", second}} {
 			hookDir := hookDir
-			t.Run(c.name+" hook in "+filepath.Base(hookDir), func(t *testing.T) {
-				t.Chdir(hookDir)
-				if got, reason := review090dRun(t, c.ev, file); got != "deny" {
+			t.Run(c.name+" hook in "+hookDir.name, func(t *testing.T) {
+				got, reason := review090dRun(t, c.ev, file, hookDir.dir)
+				if strings.Contains(reason, "a command too large to check") {
+					t.Error("command too large to check")
+				}
+				if c.name == "70 directories then cd lnk .." {
+					t.Logf("reason: %s", reason)
+					const want = `it cannot read the word "../settings.{json,{1..70}}"`
+					if !strings.Contains(reason, want) {
+						t.Errorf("reason %q does not contain %q", reason, want)
+					}
+				}
+				if got != "deny" {
 					t.Errorf("decision %q (%s), want deny", got, reason)
+				}
+				if _, ok := c.ev["cwd"]; !ok {
+					t.Logf("reason: %s", reason)
+					if !strings.HasPrefix(reason, "protected path:") {
+						t.Errorf("reason %q does not start with %q", reason, "protected path:")
+					}
 				}
 			})
 		}
@@ -194,13 +246,8 @@ func TestReview090dProcSelfCwdWrite(t *testing.T) {
 	for _, c := range cases {
 		c := c
 		t.Run(c.name, func(t *testing.T) {
-			pol, err := filepath.Abs(review090bShellPolicy())
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Chdir(c.hookDir)
-			got, reason := review090bRun(t, write(c.eventCwd, c.target), pol, "-protect-path", file)
-			if (c.want == "deny") != (got == "deny") {
+			got, reason := review090dRun(t, write(c.eventCwd, c.target), file, c.hookDir)
+			if got != c.want {
 				t.Errorf("decision %q (%s), want %s", got, reason, c.want)
 			}
 		})
@@ -235,7 +282,15 @@ func TestReview090dNoFalsePositives(t *testing.T) {
 	for _, c := range cases {
 		c := c
 		t.Run(c.name, func(t *testing.T) {
-			if got, reason := review090dRun(t, c.ev, file); got == "deny" {
+			if got, reason := review090dRun(t, c.ev, file, ""); got == "deny" {
+				t.Errorf("decision deny (%s), want not deny", reason)
+			}
+		})
+	}
+	for _, hookDir := range []string{home, t.TempDir()} {
+		hookDir := hookDir
+		t.Run("70 directories hook in "+filepath.Base(hookDir), func(t *testing.T) {
+			if got, reason := review090dRun(t, bashEv("ls "+strings.Join(dirs, " "), home), file, hookDir); got == "deny" {
 				t.Errorf("decision deny (%s), want not deny", reason)
 			}
 		})
@@ -260,15 +315,13 @@ func TestReview090dPathologicalWords(t *testing.T) {
 	for _, c := range cases {
 		c := c
 		t.Run(c.name, func(t *testing.T) {
-			// The floor, the check of 22ed838, spends most of the time on
-			// "40000 open braces": 0.63 s of 1.03 s in a race build on 2
-			// cores. So that case has 5 s, and every other case 2 s.
+			// Leave headroom for the large brace case on race builds.
 			limit := 2 * time.Second
 			if c.name == "40000 open braces" {
 				limit = 5 * time.Second
 			}
 			start := time.Now()
-			got, reason := review090dRun(t, bashEv(c.cmd, home), file)
+			got, reason := review090dRun(t, bashEv(c.cmd, home), file, "")
 			review090Took(t, time.Since(start), limit, reason)
 			if strings.Contains(reason, "did not end in") {
 				t.Errorf("denied on the time limit: %s", reason)

@@ -643,16 +643,20 @@ func guardUsesVarQuoted(raw string, vars map[string]bool, quotes bool) bool {
 	if len(vars) == 0 {
 		return false
 	}
-	single, double := false, false
+	double := false
 	for i := 0; i < len(raw); i++ {
+		if quotes && !double {
+			if next, ok := skipShellQuote(raw, i); ok {
+				i = next - 1
+				continue
+			}
+		}
 		switch ch := raw[i]; {
-		case ch == '\\' && !single:
+		case ch == '\\':
 			i++
-		case ch == '\'' && !double && quotes:
-			single = !single
-		case ch == '"' && !single && quotes:
+		case ch == '"' && quotes:
 			double = !double
-		case ch == '$' && !single:
+		case ch == '$':
 			j := i + 1
 			if j < len(raw) && raw[j] == '{' {
 				j++

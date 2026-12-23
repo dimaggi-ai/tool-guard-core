@@ -18,8 +18,10 @@ import (
 // writes.
 const judgeCollectorKey = "\x00judge_collector"
 
-// judgeCollector gathers the judge records of one rule evaluation.
+// judgeCollector gathers the judge records of one rule evaluation and holds
+// the key for their input hashes.
 type judgeCollector struct {
+	key     *judgeInputKey
 	records []domain.JudgeRecord
 }
 
@@ -37,28 +39,52 @@ func addJudgeRecord(fields map[string]interface{}, rec domain.JudgeRecord) {
 // guessing. The chain therefore holds HMAC-SHA256(key, input) and the id
 // of the key, never the input. Whoever holds the key can test a guess;
 // whoever holds only the chain cannot.
+type judgeInputKey struct {
+	key []byte // empty: no hash
+	id  string
+}
+
+func newJudgeInputKey(key []byte) *judgeInputKey {
+	if len(key) == 0 {
+		return &judgeInputKey{}
+	}
+	return &judgeInputKey{key: append([]byte(nil), key...), id: JudgeInputKeyID(key)}
+}
+
+// hash returns the keyed hash of a judged input and the id of the key.
+func (k *judgeInputKey) hash(prompt, imageURL string) (string, string) {
+	if k == nil || len(k.key) == 0 {
+		return "", ""
+	}
+	return JudgeInputHMAC(k.key, prompt, imageURL), k.id
+}
+
 var (
 	judgeKeyMu sync.RWMutex
-	judgeKey   []byte
-	judgeKeyID string
+	judgeKey   *judgeInputKey
 )
+
+// processJudgeKey returns the key set with SetJudgeInputKey.
+func processJudgeKey() *judgeInputKey {
+	judgeKeyMu.RLock()
+	defer judgeKeyMu.RUnlock()
+	return judgeKey
+}
 
 // judgeKeyIDLabel separates the key id from any other hash of the key.
 const judgeKeyIDLabel = "tool-guard judge input key id v1\x00"
 
-// SetJudgeInputKey sets the key for InputHMAC in judge records. A nil or
-// empty key turns the hash off: records then carry no input hash. The
-// caller derives the key (tg hook derives it from a secret kept next to its
-// audit log and the policy-set hash; see docs/audit-export.md).
+// SetJudgeInputKey sets the key for InputHMAC in the judge records of every
+// evaluator made with NewEvaluator. A nil or empty key turns the hash off:
+// records then carry no input hash. The caller derives the key (tg hook
+// derives it from a secret kept next to its audit log and the policy-set hash;
+// see docs/audit-export.md). A process that reloads policies while it
+// evaluates uses NewEvaluatorWithJudgeKey instead.
 func SetJudgeInputKey(key []byte) {
+	k := newJudgeInputKey(key)
 	judgeKeyMu.Lock()
 	defer judgeKeyMu.Unlock()
-	if len(key) == 0 {
-		judgeKey, judgeKeyID = nil, ""
-		return
-	}
-	judgeKey = append([]byte(nil), key...)
-	judgeKeyID = JudgeInputKeyID(key)
+	judgeKey = k
 }
 
 // JudgeInputKeyID is the public id of a judge input key: the first 16 hex
@@ -86,15 +112,6 @@ func JudgeInputHMAC(key []byte, prompt, imageURL string) string {
 	return "hmac-sha256:" + hex.EncodeToString(mac.Sum(nil))
 }
 
-func judgeInputHash(prompt, imageURL string) (string, string) {
-	judgeKeyMu.RLock()
-	defer judgeKeyMu.RUnlock()
-	if len(judgeKey) == 0 {
-		return "", ""
-	}
-	return JudgeInputHMAC(judgeKey, prompt, imageURL), judgeKeyID
-}
-
 // Template versions for paths that do not send a prompt of their own.
 const (
 	judgeTemplateHook = "llm_classify_hook"
@@ -113,8 +130,12 @@ type judgeCall struct {
 	start                                    time.Time
 }
 
-func newJudgeCall(backend, model, prompt, imageURL string) *judgeCall {
-	h, id := judgeInputHash(prompt, imageURL)
+func newJudgeCall(fields map[string]interface{}, backend, model, prompt, imageURL string) *judgeCall {
+	var key *judgeInputKey
+	if c, ok := fields[judgeCollectorKey].(*judgeCollector); ok && c != nil {
+		key = c.key
+	}
+	h, id := key.hash(prompt, imageURL)
 	return &judgeCall{backend: backend, model: model, templateVer: judgeTemplateNone, inputHMAC: h, keyID: id, start: time.Now()}
 }
 

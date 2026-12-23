@@ -54,6 +54,7 @@ type Escalation struct {
 // envelope IDs forever and OOM-ing the proxy.
 type escalationStore struct {
 	mu         sync.Mutex
+	reapMu     sync.Mutex // serializes reapExpiredAudited without holding mu across fsync
 	entries    map[string]*Escalation
 	maxEntries int
 	now        func() time.Time
@@ -279,39 +280,63 @@ type escalationExpiryFailure struct {
 	Err        error
 }
 
-// reapExpiredAudited prepares each due expiration, invokes beforeCommit while
-// the entry is still pending, and publishes expired only after the audit
-// transition succeeds. An ambiguous terminal write becomes indeterminate;
-// a proven pre-write failure leaves the entry pending for operator recovery.
+// reapExpiredAudited prepares each due expiration under s.mu, releases s.mu
+// before invoking beforeCommit (so audit fsync never blocks concurrent get,
+// list, reserve, or non-due resolve calls), and then re-acquires s.mu to
+// publish the terminal state. An ambiguous terminal write becomes
+// indeterminate; a proven pre-write failure leaves the entry pending for
+// operator recovery (resolveAudited still refuses past-due entries).
 func (s *escalationStore) reapExpiredAudited(
 	beforeCommit func(*Escalation) error,
 ) ([]Escalation, []escalationExpiryFailure) {
+	s.reapMu.Lock()
+	defer s.reapMu.Unlock()
+
 	now := s.currentTime()
+	type dueEntry struct {
+		entry     *Escalation
+		candidate Escalation
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	var (
-		out      []Escalation
-		failures []escalationExpiryFailure
-	)
+	var due []dueEntry
 	for _, e := range s.entries {
 		if e.State == EscPending && !now.Before(e.ExpiresAt) {
 			candidate := *e
 			candidate.State = EscExpired
 			t := now
 			candidate.ResolvedAt = &t
-			if beforeCommit != nil {
-				if err := beforeCommit(&candidate); err != nil {
-					if errors.Is(err, errAuditStateIndeterminate) || errors.Is(err, errAuditRecordCommitted) {
-						candidate.State = EscIndeterminate
-						*e = candidate
-					}
-					failures = append(failures, escalationExpiryFailure{Escalation: *e, Err: err})
-					continue
-				}
-			}
-			*e = candidate
-			out = append(out, *e)
+			due = append(due, dueEntry{entry: e, candidate: candidate})
 		}
+	}
+	s.mu.Unlock()
+
+	var (
+		out      []Escalation
+		failures []escalationExpiryFailure
+	)
+	for _, d := range due {
+		var commitErr error
+		if beforeCommit != nil {
+			commitErr = beforeCommit(&d.candidate)
+		}
+		s.mu.Lock()
+		cur, ok := s.entries[d.entry.ID]
+		if !ok || cur != d.entry || cur.State != EscPending {
+			s.mu.Unlock()
+			continue
+		}
+		if commitErr != nil {
+			if errors.Is(commitErr, errAuditStateIndeterminate) || errors.Is(commitErr, errAuditRecordCommitted) {
+				d.candidate.State = EscIndeterminate
+				*cur = d.candidate
+			}
+			failures = append(failures, escalationExpiryFailure{Escalation: *cur, Err: commitErr})
+			s.mu.Unlock()
+			continue
+		}
+		*cur = d.candidate
+		out = append(out, *cur)
+		s.mu.Unlock()
 	}
 	return out, failures
 }

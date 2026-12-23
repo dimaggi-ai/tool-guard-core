@@ -13,6 +13,8 @@ description: >
   one-liner), and a symbolic link swapped after the decision. Confinement to a
   project root is shown commented out: an installer cannot know your checkouts,
   and a wrong root interrupts ordinary work.
+version: 1
+status: approved
 mode: enforcement
 scope:
   # `filesystem` is the group a read/search call lands in (read, read_file,

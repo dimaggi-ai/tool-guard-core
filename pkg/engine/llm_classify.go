@@ -87,22 +87,27 @@ func evalLLMClassifyWithDetail(s *domain.LLMClassify, fields map[string]interfac
 	// Resolve the prompt text from the envelope.
 	rawPrompt, ok := resolveField(s.PromptField, fields)
 	if !ok {
-		addJudgeRecord(fields, newJudgeCall(backend, model, "", "").failed(domain.JudgeStatusMalformed, "input_missing"))
+		addJudgeRecord(fields, newJudgeCall(fields, backend, model, "", "").failed(domain.JudgeStatusMalformed, "input_missing"))
 		return true, fmt.Sprintf("llm_classify: prompt field %q missing — fail closed", s.PromptField)
 	}
 	prompt, ok := rawPrompt.(string)
 	if !ok {
-		addJudgeRecord(fields, newJudgeCall(backend, model, "", "").failed(domain.JudgeStatusMalformed, "input_not_string"))
+		addJudgeRecord(fields, newJudgeCall(fields, backend, model, "", "").failed(domain.JudgeStatusMalformed, "input_not_string"))
 		return true, fmt.Sprintf("llm_classify: prompt field %q is not a string (%T) — fail closed", s.PromptField, rawPrompt)
 	}
 
-	// Optional: image URL for multimodal classification.
+	// Optional: image URL for multimodal classification. When the field is
+	// present, it must be a string — a non-string value fails closed rather
+	// than silently dropping the image.
 	var imageURL string
 	if s.ImageURLField != "" {
 		if rawURL, ok := resolveField(s.ImageURLField, fields); ok {
-			if u, ok := rawURL.(string); ok {
-				imageURL = u
+			u, ok := rawURL.(string)
+			if !ok {
+				addJudgeRecord(fields, newJudgeCall(fields, backend, model, prompt, "").failed(domain.JudgeStatusMalformed, "image_url_not_string"))
+				return true, fmt.Sprintf("llm_classify: image_url field %q is not a string (%T) — fail closed", s.ImageURLField, rawURL)
 			}
+			imageURL = u
 		}
 	}
 
@@ -115,7 +120,7 @@ func evalLLMClassifyWithDetail(s *domain.LLMClassify, fields map[string]interfac
 
 	// Test / dry-run hook path: skip the network call entirely.
 	if h := GetLLMClassifyHook(); h != nil {
-		call := newJudgeCall("hook", model, prompt, imageURL)
+		call := newJudgeCall(fields, "hook", model, prompt, imageURL)
 		call.template(judgeTemplateHook, "")
 		res, err := h(ctx, prompt, imageURL, s.Forbidden, model)
 		return interpretJudged(fields, call, res, err)
@@ -130,7 +135,7 @@ func evalLLMClassifyWithDetail(s *domain.LLMClassify, fields map[string]interfac
 		endpoint = "http://localhost:11434"
 	}
 	classifier := getOrCreateClassifier(endpoint, model, s.Forbidden)
-	call := newJudgeCall(backend, model, prompt, imageURL)
+	call := newJudgeCall(fields, backend, model, prompt, imageURL)
 	call.template(llmguard.PromptTemplateVersion, classifier.PromptTemplate(imageURL != ""))
 
 	// Multimodal path: fetch the image through the SSRF-hardened
@@ -235,7 +240,7 @@ var (
 )
 
 func evalSystemOneClassify(ctx context.Context, fields map[string]interface{}, model string, forbidden []string, prompt string) (bool, string) {
-	call := newJudgeCall(domain.LLMBackendSystemOne, model, prompt, "")
+	call := newJudgeCall(fields, domain.LLMBackendSystemOne, model, prompt, "")
 	cli, err := getSystemOneClient()
 	if err != nil {
 		addJudgeRecord(fields, call.failed(domain.JudgeStatusUnavailable, "client_config"))

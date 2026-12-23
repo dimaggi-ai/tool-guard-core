@@ -10,10 +10,11 @@ What an agent does with a decision differs by agent and by version. Read
 [docs/support-matrix.md](../../docs/support-matrix.md) before you rely on this
 example. It lists what was measured, and on which version.
 
-The `rm` rule escalates recursive or forced `rm` only. Escalating `rm -f`
-does not prevent deletion by another allowed command. Plain `rm file`, `unlink`
-and `find -delete` are allowed by this policy. Use `-protect-path` for a file
-that must not be changed or removed, within the limits in [Protected paths](#protected-paths).
+The `rm` rule escalates recursive or forced `rm` only, while the shell
+classifier escalates `find -delete`. Escalating `rm -f` does not prevent
+deletion by another allowed command: plain `rm file` and `unlink` are allowed
+by this policy. Use `-protect-path` for a file that must not be changed or
+removed, within the limits in [Protected paths](#protected-paths).
 
 The `coding_agent_secret_egress` policy checks text for known key formats and
 listed URLs. In a shell command, the host carve-out holds only when a listed
@@ -261,19 +262,11 @@ more, such as `d{1..5000}`, the hook reads the sequence as any number. A
 sequence that bash does not make, such as `{-9223372036854775808..0}`, is
 read as its text.
 
-The hook keeps the protected-path check of commit 22ed838, the state of
-the 0.9.0 code before its pre-release review, unchanged, as a floor. When the
-newer checks allow a call, the hook also runs that check, and a call it
-denies is denied. So for the paths named with `-protect-path`, the hook
-denies every call that 22ed838 denies. The floor covers only the
-protected-path check.
-
-The newer checks do not look into a network or FUSE file system, because a
-lookup there can wait without end. A command that can write is denied when
-a path or pattern in it reaches such a mount, as in `cp a M/x` where `M` is
-such a mount, because a link there can lead to the protected path. When the
-working directory is on such a mount, a command that writes a relative path
-is denied. The floor does look up paths on such a mount.
+The hook avoids network and FUSE lookups because they can exceed its time
+limit. For example, if `M` is a network mount, the hook denies `cp a M/x`
+because a link on that mount could point to a protected file. If the working
+directory is on a network or FUSE mount, the hook also denies writes to
+relative paths.
 
 After a directory change that the hook cannot resolve, such as `cd "$D"`,
 `env -C "$D"` or `sudo -D "$D"`, the hook denies a relative word whose last
@@ -396,7 +389,7 @@ Set these in the environment the agent starts in. All are optional.
 | `TG_AUDIT_LOG` | Audit log file | `<state dir>/hook-audit-<UTC date>.jsonl` |
 | `TG_PROTECT_FILE` | File of protected paths, one absolute path per line | `<state dir>/protect-paths` |
 | `TG_PROTECT_READ_FILE` | File of protected READ paths, one absolute path per line. The file has a default location, its contents do not | `<state dir>/protect-read-paths` |
-| `TG_PROTECT_BASELINE` | `0` turns off the built-in protected paths, for the write floor and the read floor alike | `1` |
+| `TG_PROTECT_BASELINE` | `0` turns off the built-in protected paths for the write floor (the read floor has no built-in entries) | `1` |
 | `TG_ESCALATE_AS` | `ask` or `deny` | `deny` for Codex, `ask` for the other two |
 | `TG_AGY_ESCALATION` | `force_ask` or `ask`: the word a request for approval takes for Antigravity CLI | `force_ask` |
 | `TG_UNKNOWN_TOOLS_DENY` | `1` denies a tool that no loaded policy names | `0` |

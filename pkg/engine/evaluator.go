@@ -11,11 +11,22 @@ import (
 
 // Evaluator is the core policy evaluation engine.
 // It is pure logic with no I/O — all data is passed in.
-type Evaluator struct{}
+type Evaluator struct {
+	judgeKey *judgeInputKey // nil: the key set with SetJudgeInputKey
+}
 
 // NewEvaluator creates a new policy evaluator.
 func NewEvaluator() *Evaluator {
 	return &Evaluator{}
+}
+
+// NewEvaluatorWithJudgeKey creates an evaluator that uses key for InputHMAC in
+// its judge records, whatever SetJudgeInputKey sets. A nil or empty key turns
+// the hash off. A long-lived process that derives the key from the policy set
+// replaces the evaluator together with the policies, so a record never carries
+// the key of another set.
+func NewEvaluatorWithJudgeKey(key []byte) *Evaluator {
+	return &Evaluator{judgeKey: newJudgeInputKey(key)}
 }
 
 // Evaluate processes an envelope against all applicable policies and returns the result.
@@ -45,9 +56,13 @@ func (e *Evaluator) Evaluate(envelope *domain.ActionEnvelope, policies []domain.
 
 	// Step 3: Evaluate all rules from all matched policies, recording each
 	// policy's mode so enforcement and shadow effects can be resolved separately.
-	var allResults []domain.RuleResult
-	var enforcedResults []domain.RuleResult
+	allResults := []domain.RuleResult{}
+	enforcedResults := []domain.RuleResult{}
 	var judgeRecords []domain.JudgeRecord
+	judgeKey := e.judgeKey
+	if judgeKey == nil {
+		judgeKey = processJudgeKey()
+	}
 	rulesTriggered := 0
 	shadowEffectMatched := false
 	shadowGatingMatched := false
@@ -57,7 +72,7 @@ func (e *Evaluator) Evaluate(envelope *domain.ActionEnvelope, policies []domain.
 			if !rule.IsEnabled() {
 				continue
 			}
-			result, judged := evaluateRuleJudged(rule, policy.PolicyID, policy.Version, fields)
+			result, judged := evaluateRuleJudged(rule, policy.PolicyID, policy.Version, fields, judgeKey)
 			allResults = append(allResults, result)
 			judgeRecords = append(judgeRecords, judged...)
 			if result.Matched {
@@ -240,8 +255,8 @@ func evaluateRule(rule domain.Rule, policyID string, policyVersion int, fields m
 // evaluateRuleJudged is evaluateRule plus the record of every llm_classify
 // judge call the rule made, safe verdicts included, each stamped with the
 // rule and policy that made it.
-func evaluateRuleJudged(rule domain.Rule, policyID string, policyVersion int, fields map[string]interface{}) (domain.RuleResult, []domain.JudgeRecord) {
-	collector := &judgeCollector{}
+func evaluateRuleJudged(rule domain.Rule, policyID string, policyVersion int, fields map[string]interface{}, key *judgeInputKey) (domain.RuleResult, []domain.JudgeRecord) {
+	collector := &judgeCollector{key: key}
 	fields[judgeCollectorKey] = collector
 	result := evaluateRule(rule, policyID, policyVersion, fields)
 	delete(fields, judgeCollectorKey)

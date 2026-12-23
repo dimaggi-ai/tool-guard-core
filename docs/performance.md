@@ -1,9 +1,9 @@
 # Performance: what is measured, where, and what is promised
 
 Performance is checked at three layers. The engine microbenchmark is an
-informational point measurement; the proxy relative-regression gate and
-pathological-input ceiling are nightly assertions with their environments
-stated below.
+informational point measurement. The proxy relative-regression gate and the
+pathological-input ceiling are assertions of a workflow that a maintainer
+starts by hand; their environments are stated below.
 
 ## 1. Engine microbenchmark (informational, not a promise)
 
@@ -23,7 +23,7 @@ The proxy adds an HTTP hop, JSON encoding and decoding, and audit writes.
 Measure end-to-end latency in your deployment; the in-process figure does not
 include those costs.
 
-## 2. `tg-proxy` relative-regression gate (asserted nightly)
+## 2. `tg-proxy` relative-regression gate (manual workflow)
 
 [`.github/workflows/nightly-stress.yml`](../.github/workflows/nightly-stress.yml)
 builds the candidate commit and a distinct reachable stable release tag, starts both
@@ -67,10 +67,10 @@ Methodology, exactly as the workflow runs it:
 - **Interpretation:** this detects a candidate that regresses against the
   latest release under the same immediate host conditions. It is not a
   capacity promise for arbitrary deployments.
-- **Why nightly, not per-PR:** gating every PR on shared-tenant
+- **Why not on every PR:** gating every PR on shared-tenant
   throughput noise produces flaky failures unrelated to the change
   under review. PRs still run the 30s-per-target fuzz gate; the relative gate
-  runs on a fixed schedule and on manual dispatch.
+  runs only on manual dispatch. No schedule starts it.
 
 Reproduce locally:
 
@@ -100,7 +100,7 @@ go run ./cmd/stress-test -target http://127.0.0.1:9090 \
 Do not reuse another machine's values: qualify conservative thresholds from
 repeated runs on the hardware and deployment shape the gate protects.
 
-## 3. Pathological SQL classifier ceiling (asserted nightly)
+## 3. Pathological SQL classifier ceiling (manual workflow)
 
 The SQL classifier must process each bounded adversarial fixture in less than
 **2 seconds**. The set includes 200,000-column SELECT input, 20,000 nested
@@ -112,10 +112,10 @@ Measurement conditions:
 
 - **Runner:** GitHub-hosted `ubuntu-latest` x64, without the race detector.
 - **Toolchain:** Go 1.26.12.
-- **Evidence:** the nightly workflow prints `uname -a`, `lscpu`, and
+- **Evidence:** the workflow prints `uname -a`, `lscpu`, and
   `go version` before the assertion so each result records the actual shared
   runner CPU and image environment.
-- **Frequency:** nightly and manual dispatch only. Shared macOS/Windows/Linux
+- **Frequency:** manual dispatch only. Shared macOS/Windows/Linux
   PR runners do not enforce an absolute duration.
 
 Every PR still runs the same inputs as a correctness test: no panic, a bounded
@@ -123,7 +123,7 @@ boolean result, and fail-closed decisions for the malicious cases. The ordinary
 test relies on the Go test/CI job timeout for a true hang, not a two-second
 machine-speed threshold.
 
-Reproduce the nightly ceiling:
+Reproduce the ceiling check:
 
 ```bash
 go test -tags=performance \

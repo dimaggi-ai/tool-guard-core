@@ -1,14 +1,25 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+  # checks.yml and release.yml require confirmed local results first.
   workflow_call:
+    inputs:
+      approval:
+        type: string
+        required: true
 
+permissions:
+  contents: read
+
+# A false job condition counts as skipped. Deliberately fail expression
+# evaluation before dispatch if a partial rerun reuses an old approval.
 jobs:
   test:
+    if: >-
+      github.repository == 'dimaggi-ai/tool-guard-core' &&
+      success() &&
+      fromJSON(inputs.approval == format('{0}/{1}', github.run_id, github.run_attempt)
+      && 'true' || 'Run all jobs and confirm this attempt')
     name: test ${{ matrix.os }} / go ${{ matrix.go }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -30,7 +41,13 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - name: Require confirmation for this attempt
+        if: ${{ inputs.approval != format('{0}/{1}', github.run_id, github.run_attempt) }}
+        shell: bash
+        run: |
+          echo "::error::Run all jobs and confirm local results for this attempt."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # TestPolicyCompatCoverage needs the release tags (and their tree
           # objects, for git ls-tree/show) to assert every tag has a policy
@@ -41,7 +58,7 @@ jobs:
           fetch-tags: true
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ matrix.go }}
           cache: true
@@ -74,8 +91,10 @@ jobs:
           GOOS=js GOARCH=wasm CGO_ENABLED=0 go build -o "$portability_dir/tg-proxy-js.wasm" ./cmd/tg-proxy
           GOOS=wasip1 GOARCH=wasm CGO_ENABLED=0 go build -o "$portability_dir/tg-proxy-wasip1.wasm" ./cmd/tg-proxy
 
+      # Both race runs include cmd/tg. Its subprocess tests can exceed Go's
+      # default 10-minute package timeout on hosted macOS runners.
       - name: Unit tests with -race
-        run: go test -race -count=1 ./pkg/... ./cmd/... ./api/... ./examples/mcp-server
+        run: go test -race -count=1 -timeout=20m ./pkg/... ./cmd/... ./api/... ./examples/mcp-server ./internal/...
 
       # The OpenCode bridge is plain JS over the same tg hook contract; keep it
       # honest against the real binary, not just against fixtures.
@@ -84,6 +103,11 @@ jobs:
         run: |
           go build -o bin/tg ./cmd/tg
           node --test examples/coding-agent-guard/opencode/toolguard.test.mjs
+
+      - name: Example agent response contracts
+        run: |
+          go test -race -count=1 ./examples/sample-app/agent ./examples/ollama-agent
+          go -C examples/postgres-attack/agent test -race -count=1 ./...
 
       - name: Coverage on critical packages
         run: |
@@ -102,14 +126,15 @@ jobs:
                /pkg\/sqlguard\/mssql/ { if ($5+0 < 90.0) { print "MSSQL coverage below 90%"; exit 1 } }' coverage.txt
 
       - name: Integration tests
-        run: go test -race -count=1 -tags=integration ./cmd/tg/... ./cmd/tg-proxy/...
+        run: go test -race -count=1 -timeout=20m -tags=integration ./cmd/tg/... ./cmd/tg-proxy/...
 
-      # The PostgreSQL parse-tree walker (and its protobuf dependency) builds
-      # only under the opt-in pg_strict tag, so the default test run above
-      # never compiles it.
-      - name: PostgreSQL strict parser tests
+      # Each parser must compile and pass with its own build tag.
+      - name: Strict SQL parser tests
         if: matrix.os == 'ubuntu-latest'
-        run: go test -race -count=1 -tags=pg_strict ./pkg/sqlguard/postgres
+        run: |
+          go test -race -count=1 -tags=pg_strict ./pkg/sqlguard/postgres
+          go test -race -count=1 -tags=mysql_strict ./pkg/sqlguard/mysql
+          go test -race -count=1 -tags=sqlite_strict ./pkg/sqlguard/sqlite
 
       - name: Exported Go API matches reviewed baseline
         if: matrix.os == 'ubuntu-latest'
@@ -127,22 +152,37 @@ jobs:
           go test -run '^$' -fuzz=FuzzPolicyYAML -fuzztime=30s ./cmd/tg-proxy/
 
   sdk-python:
+    if: >-
+      github.repository == 'dimaggi-ai/tool-guard-core' &&
+      success() &&
+      fromJSON(inputs.approval == format('{0}/{1}', github.run_id, github.run_attempt)
+      && 'true' || 'Run all jobs and confirm this attempt')
     name: sdk-test (python ${{ matrix.python }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        # pyproject.toml declares support for 3.10-3.12; test the bounds.
+        # Every version classified in sdk/python/pyproject.toml;
+        # tests/test_ci_matrix.py keeps the two lists equal.
         python:
           - "3.10"
+          - "3.11"
           - "3.12"
+          - "3.13"
+          - "3.14"
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v5
+      - name: Require confirmation for this attempt
+        if: ${{ inputs.approval != format('{0}/{1}', github.run_id, github.run_attempt) }}
+        shell: bash
+        run: |
+          echo "::error::Run all jobs and confirm local results for this attempt."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.12"
           cache: true
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
       # test_contract.py builds `tg` from source itself and skips gracefully
@@ -173,11 +213,22 @@ jobs:
           python scripts/verify-python-dist.py dist/python
 
   govulncheck:
+    if: >-
+      github.repository == 'dimaggi-ai/tool-guard-core' &&
+      success() &&
+      fromJSON(inputs.approval == format('{0}/{1}', github.run_id, github.run_attempt)
+      && 'true' || 'Run all jobs and confirm this attempt')
     name: govulncheck
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v5
+      - name: Require confirmation for this attempt
+        if: ${{ inputs.approval != format('{0}/{1}', github.run_id, github.run_attempt) }}
+        shell: bash
+        run: |
+          echo "::error::Run all jobs and confirm local results for this attempt."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.12"
       - name: Install govulncheck
@@ -186,11 +237,22 @@ jobs:
         run: govulncheck ./...
 
   examples:
+    if: >-
+      github.repository == 'dimaggi-ai/tool-guard-core' &&
+      success() &&
+      fromJSON(inputs.approval == format('{0}/{1}', github.run_id, github.run_attempt)
+      && 'true' || 'Run all jobs and confirm this attempt')
     name: examples build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v5
+      - name: Require confirmation for this attempt
+        if: ${{ inputs.approval != format('{0}/{1}', github.run_id, github.run_attempt) }}
+        shell: bash
+        run: |
+          echo "::error::Run all jobs and confirm local results for this attempt."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.12"
           cache: true
@@ -259,17 +321,28 @@ jobs:
           TG_GITLEAKS_BIN="$gl_dir/gitleaks" go test -count=1 -timeout 20m -run '^TestSecretDifferentialGitleaks$' -v ./pkg/engine
 
   goreleaser-validate:
+    if: >-
+      github.repository == 'dimaggi-ai/tool-guard-core' &&
+      success() &&
+      fromJSON(inputs.approval == format('{0}/{1}', github.run_id, github.run_attempt)
+      && 'true' || 'Run all jobs and confirm this attempt')
     name: goreleaser config check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - name: Require confirmation for this attempt
+        if: ${{ inputs.approval != format('{0}/{1}', github.run_id, github.run_attempt) }}
+        shell: bash
+        run: |
+          echo "::error::Run all jobs and confirm local results for this attempt."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.12"
       - name: Validate .goreleaser.yaml
-        uses: goreleaser/goreleaser-action@v6
+        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
         with:
           distribution: goreleaser
           version: "v2.18.3"
@@ -285,12 +358,24 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_select_stress_baseline.py'
           python3 -m unittest discover -s scripts -p 'test_*python_dist.py'
           python3 -m unittest discover -s scripts -p 'test_verify_pypi_release.py'
+          python3 -m unittest discover -s scripts -p 'test_check_harness_evidence.py'
 
   go-reproducible:
+    if: >-
+      github.repository == 'dimaggi-ai/tool-guard-core' &&
+      success() &&
+      fromJSON(inputs.approval == format('{0}/{1}', github.run_id, github.run_attempt)
+      && 'true' || 'Run all jobs and confirm this attempt')
     name: Go reproducibility
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
+      - name: Require confirmation for this attempt
+        if: ${{ inputs.approval != format('{0}/{1}', github.run_id, github.run_attempt) }}
+        shell: bash
+        run: |
+          echo "::error::Run all jobs and confirm local results for this attempt."
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -306,7 +391,7 @@ jobs:
       - name: Compare clean snapshot builds
         run: bash scripts/verify-go-reproducible.sh .git/go-reproducible
       - name: Retain checksum evidence
-        if: always()
+        if: always() && inputs.approval == format('{0}/{1}', github.run_id, github.run_attempt)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: go-snapshot-reproducibility

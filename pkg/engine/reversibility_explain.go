@@ -416,11 +416,23 @@ func splitHereDocs(cmd string) (outer string, docs []hereDoc, ok bool) {
 				}
 				continue
 			}
+			if !single && !double {
+				if next, closed, ok := skipShellQuoteEnd(line, j); ok {
+					if !closed {
+						if line[j] == '$' {
+							// Multi-line ANSI-C $'...' quote: treat conservatively as ambiguous.
+							return cmd, nil, false
+						}
+						single = true
+						break
+					}
+					j = next - 1
+					continue
+				}
+			}
 			switch {
 			case c == '\\':
 				j++
-			case c == '\'':
-				single = true
 			case c == '"':
 				double = true
 			case c == '`':

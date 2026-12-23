@@ -93,8 +93,12 @@ skip it your PR will fail CI.
   intentionally has no rule DSL, so the rule set stays readable as
   plain Go.
 - New external dependencies require a separate justification commit.
-  The direct dependencies are `gopkg.in/yaml.v3` (policy parsing) and
-  `pg_query_go` + `protobuf` (the build-tagged strict SQL parser).
+  In default builds, `tg-proxy` links `gopkg.in/yaml.v3` (plus
+  `golang.org/x/sys/windows` on Windows), while `tg` also links
+  `golang.org/x/sys`, `golang.org/x/mod`, and the Sigstore/TUF/protobuf
+  verification stack used by `tg upgrade`; strict SQL parsers
+  (`pg_query_go`, `tidb/pkg/parser`, `rqlite/sql`) are build-tagged and
+  excluded from default builds (see `THIRD_PARTY_NOTICES.md`).
   Adding more is a deliberate, reversible decision.
 
 ## Commit messages
