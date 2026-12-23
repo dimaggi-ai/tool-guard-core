@@ -359,19 +359,19 @@ passes have real precedent instead of a starting from scratch.
   comment at the end.
   Six more rounds followed. The first of them found that the reversibility
   check ended a statement only at a semicolon, although `psql` and `mysql` also
-  send one at a client command such as `\g`, and `sqlite3` before 3.55 at a
-  line with only `go` or `/`. The next rounds found more commands, settings and
-  strings that a client reads in another way than the server. Some corrections
-  had followed only the manual and the source of a client. One of them made
-  `SELECT 1 \"; DROP TABLE t;` `reversible`, which was `irreversible` in 0.8.1.
-  After that, each rule was compared with what `psql` 16 and 18, `mysql` 8.4
-  and `mariadb` 11.4 really send. Another round found that the check dropped
-  valid statements, because its list of words that cannot follow a string had
-  been tested in one position only. The corrected list was then compared with
-  the real servers: every keyword of PostgreSQL 18, MySQL 8.4 and MariaDB 11.4
-  in more than 60 positions, and no accepted word was missing. The last round
-  found no fault in the code. One of its reviewers reported a fault, and the
-  source of both clients and a run of them refuted it.
+  send one at a client command such as `\g`, and older versions of `sqlite3` at
+  a line with only `go` or `/`. The next rounds found more commands, settings
+  and strings that a client reads in another way than the server. Some
+  corrections had followed only the manual and the source of a client. One of
+  them made `SELECT 1 \"; DROP TABLE t;` `reversible`, which was `irreversible`
+  in 0.8.1. After that, each rule was compared with what `psql` 16 and 18,
+  `mysql` 8.4 and `mariadb` 11.4 really send. Another round found that the
+  check dropped valid statements, because its list of words that cannot follow
+  a string had been tested in one position only. The corrected list was then
+  compared with the real servers: every keyword of PostgreSQL 18, MySQL 8.4 and
+  MariaDB 11.4 in more than 60 positions, and no accepted word was missing. The
+  last round found no fault in the code. One of its reviewers reported a fault,
+  and the source of both clients and a run of them refuted it.
   A rule about a client or a server needs a test with the real program. Where
   the effect of a client command is not certain, the class is `unknown`. A rule
   that says a server rejects a text needs a test with every keyword of that

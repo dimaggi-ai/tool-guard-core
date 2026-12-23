@@ -923,8 +923,8 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   read it as a comment.
 - The reversibility classifier also ends a statement where a command-line
   client ends it: at a backslash command that sends, such as `\g` in `psql` and
-  `mysql`, at a line with only `/` or `go` in `sqlite3` before 3.55, and at a
-  `GO` line in T-SQL.
+  `mysql`, at a line with only `/` or `go` in older versions of `sqlite3`, and
+  at a `GO` line in T-SQL.
 - `psql` and `mysql` take their own commands out of the text and join what
   stands around them. The classifier now reads the text as each client sends
   it. It follows `\g`, `\gx`, `\G`, `\r`, `\t` and `\watch`. It also follows an
