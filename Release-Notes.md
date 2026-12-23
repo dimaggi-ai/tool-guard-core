@@ -250,12 +250,13 @@ Five limits matter for an operator:
   shell commands. In one of 24 trials with the local model, Claude Code held
   the `Write` to `AGENTS.md`, the model then used a shell redirect, and the
   hook allowed it. That trial was in an earlier run, at `db7573e`, and a
-  required stage failed because of it. With `-protect-path` and the absolute
-  path of the file, the hook denies that redirect. A relative path counts from
-  the directory in which the hook runs. `-protect-path` does not stop code that
-  builds the file name at run time, or a command that takes the name from a
-  script or patch file. Set file permissions that keep the account of the agent
-  from changing or replacing the file.
+  required stage failed because of it. Use `-protect-path` with the absolute
+  path of a file that shell commands must not write: the hook then denies that
+  redirect. It also denies `Write` and `Edit` calls on the file, and commands
+  such as `git checkout` and `git pull` in a repository that holds it. It does
+  not stop every write, for example by a script file that holds the name. The
+  [support matrix](docs/support-matrix.md#shell-writes-to-agent-instruction-files-are-not-covered-by-the-context-files-policy)
+  describes the limits.
 - Escalating `rm -f` does not prevent deletion by another allowed command.
   The shell policy allows plain `rm file` and `unlink` (while the shell
   classifier escalates `find -delete`). In one of three trials on `1f8d034`

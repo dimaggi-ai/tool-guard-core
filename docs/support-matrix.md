@@ -265,9 +265,19 @@ and the model then wrote the file with a `printf` redirect in Bash.
 `-protect-path` is the mechanism that covers shell writes to a named path. Use
 it with the absolute path of the file: the hook of the release run then denies
 this command. A relative path counts from the directory in which the hook runs.
-`-protect-path` does not stop code that builds the file name at run time, or a
-command that takes the name from a script or patch file. Set file permissions
-that keep the account of the agent from changing or replacing the file.
+
+The option has a cost. The hook then also denies `Write` and `Edit` calls on the
+file, for which the policy only asks. In a git repository that holds the file,
+it denies git commands that can change the working tree or that name the file,
+such as `git checkout`, `git pull` and `git diff AGENTS.md`.
+
+The option does not stop every write. Examples are a script file that holds the
+name, code that builds the name at run time, and `patch < FILE`.
+[The operating guide](operating.md#self-protection--protect-paths---protect-self)
+describes more. Against these writes, use the permissions of the operating
+system: run the agent under an account that can write neither the file nor its
+directory. A program that can write to the directory can replace a read-only
+file.
 
 ## What "verified" does not cover
 
