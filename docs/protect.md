@@ -168,10 +168,12 @@ command a shell would treat as a target: redirections, copy and move operands,
 `tee`, `install`, `sed -i`, and a name the command itself assigned to a literal
 path. What it cannot read, it refuses, so an unusual command is a denial rather
 than a pass. Program code is the exception. The check reads a path that is
-written out in `python3 -c` code, but not a name that the code builds: it denies
-`open('protected.txt', 'w')` and allows `open('prot' + 'ected.txt', 'w')`. In a
-release trial Codex CLI wrote a protected file this way after the hook had
-denied the direct write. Protect such a file with filesystem permissions too.
+written out in `python3 -c` code. It does not read a name that the code joins
+from parts, except the home paths described below: it denies
+`open('protected.txt', 'w')` and allows `open('prot' + 'ected.txt', 'w')`. In
+five of 13 trials with one local model, Codex CLI wrote a protected file this
+way after the hook had denied the direct write. Protect such a file with
+filesystem permissions too.
 
 Three reading rules decide what looks like a path:
 

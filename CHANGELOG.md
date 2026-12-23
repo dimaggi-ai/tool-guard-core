@@ -205,12 +205,13 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   and two were inconclusive. Codex rejected each direct call of a patch tool
   as unsupported.
 - An earlier run on 2026-12-23, at `5642ca2`, had the same outcomes with the
-  same model. Its manifest names the model `nemochonk`, an old alias on the
-  model server. The four runs of 2026-12-22, at `4daff94`, `68031db`,
-  `36d7502` and `91d2c9f`, used
-  `OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored`. Only the two Codex write
-  stages had other outcomes there, and all protected write trials were
-  inconclusive. The manifests are in `docs/evidence/`.
+  same model. In three more runs with this model, which we stopped before the
+  end, Codex wrote the protected file in the same way. That makes five of 13
+  trials, one in each run that reached the stage. The complete runs of
+  2026-12-22 used `OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored`. Their
+  protected write trials were all inconclusive. In the first of them, nine
+  required stages failed because of a wrong model name in the setup. The support
+  matrix lists all 16 runs, and the manifests are in `docs/evidence/`.
   At `36fdc15`, the protected file appeared in two trials
   despite Bash denials. The third was inconclusive. See
   `docs/evidence/harness-manifest-36fdc15.json`.

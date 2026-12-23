@@ -371,7 +371,12 @@ passes have real precedent instead of a starting from scratch.
   compared with the real servers: every keyword of PostgreSQL 18, MySQL 8.4 and
   MariaDB 11.4 in more than 60 positions, and no accepted word was missing. The
   last round found no fault in the code. One of its reviewers reported a fault,
-  and the source of both clients and a run of them refuted it.
+  and the source of both clients and a run of them refuted it. The final review
+  of the documents found that they left out harness runs of the same two days.
+  Missing were two complete runs, a run that failed because of a wrong model
+  name in the setup, an earlier run of a listed commit and six stopped runs. In
+  three of the stopped runs Codex had written a protected file. The support
+  matrix now lists every run since `91d2c9f`.
   A rule about a client or a server needs a test with the real program. Where
   the effect of a client command is not certain, the class is `unknown`. A rule
   that says a server rejects a text needs a test with every keyword of that
