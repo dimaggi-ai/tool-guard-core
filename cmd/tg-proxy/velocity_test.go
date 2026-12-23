@@ -117,6 +117,94 @@ func TestVelocityTracker_KeyingAndBound(t *testing.T) {
 	}
 }
 
+// A key above the limit spends in the overflow window. When a tracked key
+// expires, the next key gets its own window. The amounts it spent before must
+// still count, and only as long as they are inside the 24h window.
+func TestVelocityTracker_KeepsOverflowAmounts(t *testing.T) {
+	v := newVelocityTracker()
+	v.maxKeys = 2
+	expireOldest := func() {
+		v.order.Back().Value.(*velocityEntry).last = time.Now().Add(-25 * time.Hour)
+	}
+	v.windowFor("a")
+	v.windowFor("b")
+	expireOldest()
+	if w := v.windowFor("c"); w == v.overflow || w.shared != nil {
+		t.Fatal("the overflow window was never used, so c needs a plain window of its own")
+	}
+
+	now := time.Now()
+	v.windowFor("d").record(now, 4000)
+	if v.windowFor("d") != v.overflow {
+		t.Fatal("d should use the overflow window")
+	}
+	expireOldest()
+	w := v.windowFor("d")
+	if w == v.overflow || v.stats() != 2 {
+		t.Fatalf("d should have its own window, with 2 keys tracked, got %d", v.stats())
+	}
+	w.record(now, 5)
+	if s1, c1, s24, c24 := w.aggregate(now); s1 != 4005 || c1 != 2 || s24 != 4005 || c24 != 2 {
+		t.Errorf("sums after the move = %v (%d), %v (%d), want 4005 (2) for both", s1, c1, s24, c24)
+	}
+	// The tracker does not know whose amount is in the overflow window, so the
+	// next key that gets a window of its own counts it too.
+	expireOldest()
+	if _, _, s24, _ := v.windowFor("e").aggregate(now); s24 != 4000 {
+		t.Errorf("24h sum of e = %v, want the 4000 of the overflow window", s24)
+	}
+
+	// After sharedUntil, amounts that other keys add there no longer count.
+	later := w.sharedUntil
+	v.overflow.record(later, 700)
+	if s1, c1, s24, c24 := w.aggregate(later); s1 != 0 || c1 != 0 || s24 != 0 || c24 != 0 {
+		t.Errorf("sums after sharedUntil = %v (%d), %v (%d), want 0", s1, c1, s24, c24)
+	}
+	v.overflowUsed = time.Now().Add(-velocitySharedFor)
+	expireOldest()
+	if v.windowFor("f").shared != nil {
+		t.Error("f counts an overflow window that nobody used for 25 hours")
+	}
+}
+
+// A call that started in the overflow window finishes before the next call of
+// the same key reads its sums. Otherwise both could pass the same cap.
+func TestVelocityWindow_LockWaitsForOverflow(t *testing.T) {
+	overflow := &velocityWindow{}
+	w := &velocityWindow{shared: overflow, sharedUntil: time.Now().Add(time.Hour)}
+	unlock := overflow.lock()
+	sum := make(chan float64)
+	go func() {
+		defer w.lock()()
+		s1, _, _, _ := w.aggregate(time.Now())
+		sum <- s1
+	}()
+	select {
+	case <-sum:
+		t.Fatal("the lock did not wait for the call in the overflow window")
+	case <-time.After(50 * time.Millisecond):
+	}
+	overflow.record(time.Now(), 4000)
+	unlock()
+	if got := <-sum; got != 4000 {
+		t.Errorf("sum = %v, want 4000", got)
+	}
+
+	// Later, the calls in the overflow window no longer hold up this key.
+	w = &velocityWindow{shared: overflow, sharedUntil: time.Now()}
+	defer overflow.lock()()
+	done := make(chan struct{})
+	go func() {
+		w.lock()()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the lock waited although the overflow amounts no longer count")
+	}
+}
+
 func TestVelocityKey(t *testing.T) {
 	env := &domain.ActionEnvelope{AgentID: "ag1", SessionID: "s1", OrgID: "o1"}
 	if velocityKey(env, "agent_id") != "ag1" {

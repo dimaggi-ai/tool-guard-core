@@ -179,6 +179,12 @@ Operators:
 | `exists` | Field presence. `value: true` fires when the field is present, `value: false` (or `not:`) when it is absent — e.g. "deny if no justification was supplied". |
 | `regex` | Go RE2; pattern compiled at policy load. No backreferences / lookaround. |
 
+> **Values that are not finite numbers:** `gt`, `gte`, `lt`, `lte`, `gt_field`
+> and `lt_field` fire when a parameter is `NaN`, infinite or outside the float64
+> range, also under `not`. For `eq` and `in`, two infinite values with the same
+> sign are equal, and `NaN` is not equal to any value, including `NaN`. The
+> built-in `amount` field reads such a value as 1e18.
+
 > **Missing-field contract:** `not_in` and `not_contains` fail **closed** — an
 > absent field is trivially "not in the allowlist" / "does not contain X", so a
 > deny rule using them fires rather than silently allowing. The positive

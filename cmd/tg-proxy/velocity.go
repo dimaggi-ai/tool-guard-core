@@ -46,14 +46,39 @@ const velocitySlot = 10 * time.Second
 // to the 24h aggregate.
 const defaultVelocityIdleEvict = 24 * time.Hour
 
+// velocitySharedFor is how long a key that leaves the overflow window still
+// counts the amounts in it: the 24h window, plus an hour for calls that were
+// still running in the overflow window.
+const velocitySharedFor = 25 * time.Hour
+
 // velocityWindow holds recent monetary events for one key.
 // opMu serializes aggregate -> evaluate -> record for the key so concurrent
-// requests cannot race past a cap; mu guards events and last.
+// requests cannot race past a cap (see lock); mu guards events and last.
 type velocityWindow struct {
 	opMu   sync.Mutex
 	mu     sync.Mutex
 	events []velocityEvent
 	last   time.Time
+
+	// shared is the overflow window if the key may have amounts in it. They
+	// count until sharedUntil. Both fields never change after creation.
+	shared      *velocityWindow
+	sharedUntil time.Time
+}
+
+// lock takes opMu and returns the function that releases it. While the
+// overflow amounts count, it also waits for the calls in the overflow window.
+// That window has no shared window of its own, so the order is always the same.
+func (w *velocityWindow) lock() (unlock func()) {
+	w.opMu.Lock()
+	if w.shared == nil || !time.Now().Before(w.sharedUntil) {
+		return w.opMu.Unlock
+	}
+	w.shared.opMu.Lock()
+	return func() {
+		w.shared.opMu.Unlock()
+		w.opMu.Unlock()
+	}
 }
 
 // pruneLocked drops events older than 24h and enforces the hard cap by merging
@@ -99,6 +124,10 @@ func (w *velocityWindow) aggregate(now time.Time) (sum1h float64, count1h int, s
 			count1h += e.count
 		}
 	}
+	if w.shared != nil && now.Before(w.sharedUntil) {
+		s1, c1, s24, c24 := w.shared.aggregate(now)
+		sum1h, count1h, sum24h, count24h = sum1h+s1, count1h+c1, sum24h+s24, count24h+c24
+	}
 	return sum1h, count1h, sum24h, count24h
 }
 
@@ -122,14 +151,16 @@ type velocityEntry struct {
 // in an O(1) LRU list so expired windows are evicted in O(1) when at maxKeys.
 // If maxKeys is full of active (non-expired) windows, new keys share a single
 // overflow window rather than evicting active spend history or growing memory
-// past maxKeys.
+// past maxKeys. A key that later gets its own window still counts the overflow
+// amounts until they are older than 24h: its own earlier amounts are among them.
 type velocityTracker struct {
-	mu        sync.Mutex
-	windows   map[string]*list.Element
-	order     *list.List // front = most recently used, back = least recently used
-	overflow  *velocityWindow
-	idleEvict time.Duration
-	maxKeys   int
+	mu           sync.Mutex
+	windows      map[string]*list.Element
+	order        *list.List // front = most recently used, back = least recently used
+	overflow     *velocityWindow
+	overflowUsed time.Time // when windowFor last returned overflow
+	idleEvict    time.Duration
+	maxKeys      int
 }
 
 func newVelocityTracker() *velocityTracker {
@@ -175,6 +206,7 @@ func (v *velocityTracker) windowFor(key string) *velocityWindow {
 	}
 	capLimit := v.maxKeys
 	if capLimit <= 0 {
+		v.overflowUsed = now
 		return v.overflow
 	}
 	cutoff := now.Add(-v.idleEvict)
@@ -188,12 +220,16 @@ func (v *velocityTracker) windowFor(key string) *velocityWindow {
 			// All maxKeys windows are still active within idleEvict.
 			// Route overflow keys to the shared overflow bucket so active
 			// spend history is never erased and memory stays strictly capped.
+			v.overflowUsed = now
 			return v.overflow
 		}
 		v.order.Remove(back)
 		delete(v.windows, oldest.key)
 	}
 	w := &velocityWindow{last: now}
+	if until := v.overflowUsed.Add(velocitySharedFor); now.Before(until) {
+		w.shared, w.sharedUntil = v.overflow, until
+	}
 	el := v.order.PushFront(&velocityEntry{
 		key:    key,
 		window: w,

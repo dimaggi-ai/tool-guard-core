@@ -620,7 +620,9 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `llm_cost_usd_*` stay as the caller sent them. When the proxy tracks
   100,000 keys, it now makes room only by dropping keys without calls for 24
   hours; 0.8.1 dropped keys without calls for 30 minutes and with them the
-  sums of the day.
+  sums of the day. If it cannot drop a key, new keys share one window. A key
+  that gets its own window later still counts the shared amounts for up to 25
+  hours, so no amount is lost.
 - **`sql_classify` table lists take effect in more places.** With
   `dialect: mssql`, and with the strict backends for PostgreSQL, MySQL and
   SQLite, 0.8.1 returned no table names, so `denied_tables` and
@@ -943,10 +945,10 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   shows. 0.8.1 reported `SELECT 1 \gexec` as `reversible`.
 - `mysql` 8.4 looks for commands without a backslash, such as `source`, at the
   start of a line before a statement, after a comment there, at a semicolon and
-  at the end of the text. The classifier checks all these places. The client
-  also takes a line for a command that opens a comment before a statement and
-  ends in `go` or `?`, so the next lines of the comment run as SQL. A text with
-  such a line before a statement is at least `unknown`.
+  at the end of the text. The classifier checks all these places. When a line
+  opens a comment before a statement and ends in `go` or `?`, the client takes
+  that line for a command, so the next lines of the comment run as SQL. A text
+  with such a line before a statement is at least `unknown`.
 - A PostgreSQL string such as `E'a'` can go on with a second quoted part in the
   next line. The server keeps the backslash escapes there and `psql` does not. A
   text in which the second part has an escaped quote is `unknown`.

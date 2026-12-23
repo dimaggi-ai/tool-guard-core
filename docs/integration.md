@@ -76,6 +76,9 @@ curl -X POST http://localhost:9090/evaluate \
   }'
 ```
 
+An object in the request must not contain the same key twice. The proxy refuses
+such a request with status 400.
+
 Response (`HTTP 200`):
 
 ```json

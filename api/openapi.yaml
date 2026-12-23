@@ -231,7 +231,7 @@ components:
       schema: {type: string, minLength: 1}
   responses:
     BadRequest:
-      description: Invalid JSON, excessive nesting, or invalid mode.
+      description: Invalid JSON, a duplicate object key, excessive nesting, or invalid mode.
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}

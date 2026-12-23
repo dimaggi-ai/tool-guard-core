@@ -332,14 +332,16 @@ passes have real precedent instead of a starting from scratch.
   → pillars 5 and 6.
 
 - **2026-12 · 0.9.0 pre-merge panel and the reviews of its corrections.**
-  The panel read the changes since the November review in three parts. It
+  The panel read the changes since its run of 13 December in three parts. It
   found that the outbound address check accepted two special-purpose ranges
   (`192.88.99.0/24` and `2001:10::/28`), that a reload replaced the judge key
   and the policy set in two steps, that a velocity window lost events above
   its limit, and that documents called hand-started workflows scheduled.
   A check of one SQL finding showed a larger fault: the lite SQL reader could
   report a text as a read-only `SELECT` when a second T-SQL statement without
-  a semicolon, or a MySQL version comment, held a write.
+  a semicolon, or a MySQL version comment, held a write. A check of our answer
+  to one velocity finding showed that a key lost its earlier amounts when it
+  moved from the shared window to its own.
   The corrections brought regressions of their own. Two minus signs before a
   skipped version comment became a line comment. Tables after
   `FOR SYSTEM_TIME`, `IS DISTINCT FROM`, `FOR VALUES` or an alias that is also
