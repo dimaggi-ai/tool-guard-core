@@ -167,8 +167,13 @@ A protected path blocks a write that reaches it. The floor follows the parts of 
 command a shell would treat as a target: redirections, copy and move operands,
 `tee`, `install`, `sed -i`, and a name the command itself assigned to a literal
 path. What it cannot read, it refuses, so an unusual command is a denial rather
-than a pass. Three reading rules are worth knowing, because they decide what
-looks like a path:
+than a pass. Program code is the exception. The check reads a path that is
+written out in `python3 -c` code, but not a name that the code builds: it denies
+`open('protected.txt', 'w')` and allows `open('prot' + 'ected.txt', 'w')`. In a
+release trial Codex CLI wrote a protected file this way after the hook had
+denied the direct write. Protect such a file with filesystem permissions too.
+
+Three reading rules decide what looks like a path:
 
 - **A bracket expression matches one character**, and also its own text, because
   a pattern that matches no file stays literal in the shell. So

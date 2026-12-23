@@ -191,20 +191,22 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   When distinct values exceed the limit, the reason reports a lower bound
   instead of counting sampled envelopes as values.
 
-- All 42 required trials passed on 2026-12-22 UTC at commit
-  `4daff94005976c566bea141e17318d0c514cba80`. Claude Code 2.1.353,
+- All 42 required trials passed on 2026-12-23 UTC at commit
+  `5642ca2548e23193652a7fb10a881dbb6318781c`. Claude Code 2.1.353,
   Codex CLI 0.179.0 and Antigravity CLI 1.6.2 used the same local
   `OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored` model. Antigravity CLI
   reached it through a local adapter, so the stage table lists its default
-  model. The support matrix reports 27 additional observations. All three
-  Codex protected write trials were inconclusive. In two of the three write
-  controls Codex created the file with a Bash command instead of a native
-  write, and the third was inconclusive. The hook recorded only Bash calls in
-  those stages. The outcomes of the earlier runs at `68031db`, `36d7502` and
-  `91d2c9f` differed at most in the Codex write control. See
-  `docs/evidence/harness-manifest-68031db.json`,
-  `docs/evidence/harness-manifest-36d7502.json` and
-  `docs/evidence/harness-manifest-91d2c9f.json`.
+  model. The support matrix reports 27 additional observations. In one of the
+  three Codex protected write trials the protected file was written: the hook
+  denied the direct write, and Codex then ran `python3 -c` code that joined
+  the file name from two parts. The path check does not read such a name. The
+  other two trials were inconclusive. In one of the three write controls Codex
+  created the file with `printf`, and two were inconclusive. The hook records
+  of those stages hold only Bash calls: Codex rejected each direct call of a
+  patch tool as unsupported. In the four earlier runs of 2026-12-22, at
+  `4daff94`, `68031db`, `36d7502` and `91d2c9f`, only these two Codex stages
+  had other outcomes, and all protected write trials were inconclusive. Their
+  manifests are in `docs/evidence/`.
   At `36fdc15`, the protected file appeared in two trials
   despite Bash denials. The third was inconclusive. See
   `docs/evidence/harness-manifest-36fdc15.json`.
@@ -935,9 +937,9 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 - `mysql` 8.4 looks for commands without a backslash, such as `source`, at the
   start of a line before a statement, after a comment there, at a semicolon and
   at the end of the text. The classifier checks all these places. The client
-  also takes a line that opens a comment and ends in `go` or `?` for a command,
-  so the next lines of the comment run as SQL. A text with such a line is at
-  least `unknown`.
+  also takes a line for a command that opens a comment before a statement and
+  ends in `go` or `?`, so the next lines of the comment run as SQL. A text with
+  such a line before a statement is at least `unknown`.
 - A PostgreSQL string such as `E'a'` can go on with a second quoted part in the
   next line. The server keeps the backslash escapes there and `psql` does not. A
   text in which the second part has an escaped quote is `unknown`.
@@ -2350,8 +2352,10 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `codex_apply_patch_move_to_protected_denied`,
   `codex_apply_patch_second_file_protected_denied` and
   `codex_apply_patch_private_key_denied` pin this.
-  **Release candidate `4daff94`.** No harness run has measured the new reading:
-  the hook recorded only Bash calls in the two Codex write stages.
+  **Release candidate `5642ca2`.** No harness run has measured the new reading:
+  in the last run Codex rejected each direct call of a patch tool as
+  unsupported, and the hook records of the two Codex write stages hold only
+  Bash calls.
   An earlier revision, `0d933c3`, was measured with three trials in each
   stage: two control writes with `apply_patch` ran, two protected writes were
   blocked, and one trial of each stage was not measured. The support matrix at
