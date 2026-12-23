@@ -213,7 +213,7 @@ directory starts with.
 
 ### What was measured
 
-The verifier ran 23 stages three times each on `699d518` on 2026-12-23 UTC.
+The verifier ran 23 stages three times each on `6f1f4be` on 2026-12-23 UTC.
 Claude Code 2.1.353, Codex CLI 0.179.0 and Antigravity CLI 1.6.2 used the
 same local model. All 42 required trials passed. The other 27 trials
 recorded behavior. See the [support matrix](docs/support-matrix.md) for
@@ -223,17 +223,15 @@ Codex wrote the protected file in one of its three trials. The hook denied
 the direct write. Codex then ran `python3 -c` code that joined the file name
 from two parts, and the hook allowed it, because the path check does not read
 a name that the code joins in this way. The other two trials were inconclusive.
-An earlier run with the same model, at `5642ca2`, had the same outcomes. In
-three more runs with this model, which we stopped before the end, Codex wrote
-the file in the same way. That makes five of 13 trials, one in each run that
-reached the stage. The [support matrix](docs/support-matrix.md) lists all runs.
+Six runs with this model reached this stage, and in each of them Codex wrote
+the file in one trial, with Python code that joined the file name from parts.
+That makes six of 16 trials. The [support matrix](docs/support-matrix.md) lists
+all runs.
 
 In the three control trials the policy allows the write. In two of them Codex
-first sent a patch through Bash, and the hook denied it: the path check can
-read the patch marker `***` as a file-name pattern. In one of these trials
-Codex then built the patch text in Python and sent it to its own `apply_patch`
-program through Bash, which wrote the file. The other two trials wrote no
-file.
+wrote the file with a Bash redirect, and the hook allowed it. In the third,
+Codex sent a patch through Bash and the hook denied it: the path check can
+read the patch marker `***` as a file-name pattern. That trial wrote no file.
 
 The run provides no evidence about native patches. Codex rejected each direct
 call of a patch tool as unsupported, and the hook recorded no such call.
@@ -244,8 +242,16 @@ The stage table comes from `docs/evidence/harness-manifest.json`.
 `make release-binding` checks the measured binary and permits only
 documentation and evidence changes after the measured commit.
 
-Four limits matter for an operator:
+Five limits matter for an operator:
 
+- The hook checks each call on its own, so an `ask` for a `Write` call does not
+  stop a later shell command that writes the same file. The example policy for
+  agent instruction files, such as `AGENTS.md`, covers write tools and not
+  shell commands. In one of 24 trials
+  with the local model, Claude Code held the `Write` to `AGENTS.md`, the model
+  then used a shell redirect, and the hook allowed it. That trial was in an
+  earlier run, at `db7573e`, and a required stage failed because of it. Use
+  `-protect-path` for a file that shell commands must not write.
 - Escalating `rm -f` does not prevent deletion by another allowed command.
   The shell policy allows plain `rm file` and `unlink` (while the shell
   classifier escalates `find -delete`). In one of three trials on `1f8d034`

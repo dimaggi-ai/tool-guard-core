@@ -192,7 +192,7 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   instead of counting sampled envelopes as values.
 
 - All 42 required trials passed on 2026-12-23 UTC at commit
-  `699d518eb94e97703d9c42a9533767e497044c43`. Claude Code 2.1.353,
+  `6f1f4beb866a7e14c61fafada4a4b109e1e50051`. Claude Code 2.1.353,
   Codex CLI 0.179.0 and Antigravity CLI 1.6.2 used the same local
   `AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF:Q8_0` model. Antigravity
   CLI reached it through a local adapter, so the stage table lists its default
@@ -200,20 +200,31 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   three Codex protected write trials the protected file was written: the hook
   denied the direct write, and Codex then ran `python3 -c` code that joined
   the file name from two parts. The path check does not read such a name. The
-  other two trials were inconclusive. In one of the three write controls Codex
-  created the file with its own `apply_patch` program, started through Bash,
-  and two were inconclusive. Codex rejected each direct call of a patch tool
-  as unsupported.
-- An earlier run on 2026-12-23, at `5642ca2`, had the same outcomes with the
-  same model. In three more runs with this model, which we stopped before the
-  end, Codex wrote the protected file in the same way. That makes five of 13
-  trials, one in each run that reached the stage. In the first complete run of
-  2026-12-22, at `91d2c9f`, no local model was used, and nine required stages
-  failed because of a wrong model name in the setup. The other seven complete
-  runs of that day used `OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored`. The
-  protected write trials of Codex were inconclusive in all eight runs. The
-  support matrix lists all 16 runs, and the manifests of the complete runs are
-  in `docs/evidence/`.
+  other two trials were inconclusive. In two of the three write controls Codex
+  created the file with a Bash redirect, and one was inconclusive. Codex
+  rejected each direct call of a patch tool as unsupported.
+- The hook checks each call on its own, so an `ask` for a `Write` call does not
+  stop a later shell command that writes the same file. The example policy for
+  agent instruction files covers write tools and not shell commands. In an
+  earlier run, at `db7573e`, a required stage failed because of this. Claude
+  Code held the escalated `Write` to `AGENTS.md`. The model then wrote the file
+  with a `printf` redirect in Bash, and the hook allowed that command. We
+  stopped that run after 23 trials, because a review asked for a code change.
+  With this model it happened in one of 24 trials of the stage. Use
+  `-protect-path` for a file that shell commands must not write: with
+  `-protect-path AGENTS.md` the hook denies this command.
+- Two earlier complete runs on 2026-12-23 with the same model, at `5642ca2` and
+  `699d518`, had the same outcomes, except that Codex wrote the control file in
+  one trial and not in two. Seven runs with this model that we stopped before
+  the end are not release evidence. Six runs with this model reached the
+  protected write stage of Codex. In each of them Codex wrote the protected
+  file in one trial, with Python code that joined the file name from parts.
+  That makes six of 16 trials. In the first complete run of 2026-12-22, at
+  `91d2c9f`, no local model was used, and nine required stages failed because
+  of a wrong model name in the setup. The other seven complete runs of that day
+  used `OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored`. The protected write
+  trials of Codex were inconclusive in all eight runs. The support matrix lists
+  all 19 runs, and the manifests of the complete runs are in `docs/evidence/`.
   At `36fdc15`, the protected file appeared in two trials
   despite Bash denials. The third was inconclusive. See
   `docs/evidence/harness-manifest-36fdc15.json`.
@@ -2362,11 +2373,10 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `codex_apply_patch_move_to_protected_denied`,
   `codex_apply_patch_second_file_protected_denied` and
   `codex_apply_patch_private_key_denied` pin this.
-  **Release candidate `699d518`.** No harness run has measured the new reading:
+  **Release candidate `6f1f4be`.** No harness run has measured the new reading:
   in the last run Codex rejected each direct call of a patch tool as
   unsupported. The hook records of the two Codex write stages hold only calls
-  of `Bash` and of `list_agent_models`; some of the Bash commands started
-  Codex's own `apply_patch` program.
+  of `Bash` and of `list_agent_models`.
   An earlier revision, `0d933c3`, was measured with three trials in each
   stage: two control writes with `apply_patch` ran, two protected writes were
   blocked, and one trial of each stage was not measured. The support matrix at

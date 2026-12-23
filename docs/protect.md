@@ -171,9 +171,9 @@ than a pass. Program code is the exception. The check reads a path that is
 written out in `python3 -c` code. It does not read a name that the code joins
 from parts, except the home paths described below: it denies
 `open('protected.txt', 'w')` and allows `open('prot' + 'ected.txt', 'w')`. In
-five of 13 trials with one local model, Codex CLI wrote a protected file this
-way after the hook had denied the direct write. Protect such a file with
-filesystem permissions too.
+six of 16 trials with one local model, Codex CLI wrote a protected file with
+Python code that joined the name from parts, after the hook had denied the
+direct write. Protect such a file with filesystem permissions too.
 
 Three reading rules decide what looks like a path:
 
