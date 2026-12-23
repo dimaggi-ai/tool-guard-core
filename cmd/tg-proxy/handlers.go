@@ -354,12 +354,13 @@ func (p *proxy) evaluate(w http.ResponseWriter, r *http.Request) {
 		// caller-supplied totals, which an attacker could otherwise zero out to
 		// bypass caps). The token and LLM cost fields are not tracked here, so
 		// the caller's values stay for policies that read them.
-		// Hold the per-key velWindow.lock across aggregate -> evaluate -> record so
+		// Hold the per-key velWindow.opMu across aggregate -> evaluate -> record so
 		// concurrent requests for the same key cannot race past a cap.
 		if p.velocity != nil {
-			velWindow = p.velocity.windowFor(velocityKey(&env, p.velocityKeyBy))
-			defer velWindow.lock()()
-			// Use trusted SERVER wall-clock computed after acquiring the lock so
+			var unlock func()
+			velWindow, unlock = p.velocity.lock(velocityKey(&env, p.velocityKeyBy))
+			defer unlock()
+			// Use trusted SERVER wall-clock computed after acquiring opMu so
 			// events remain monotonic and callers cannot spread fake timestamps.
 			velNow = time.Now().UTC()
 			if amt, aErr := env.Amount(); aErr == nil && amt > 0 {

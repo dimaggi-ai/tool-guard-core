@@ -332,8 +332,9 @@ passes have real precedent instead of a starting from scratch.
   → pillars 5 and 6.
 
 - **2026-12 · 0.9.0 pre-merge panel and the reviews of its corrections.**
-  The panel read the changes since its run of 13 December in three parts. It
-  found that the outbound address check accepted two special-purpose ranges
+  The panel read the changes since its run of 13 December, which ended at a
+  local version of `5c07b29`. It read them in three parts. It found that the
+  outbound address check accepted two special-purpose ranges
   (`192.88.99.0/24` and `2001:10::/28`), that a reload replaced the judge key
   and the policy set in two steps, that a velocity window lost events above
   its limit, and that documents called hand-started workflows scheduled.

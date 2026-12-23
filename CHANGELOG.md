@@ -620,9 +620,10 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `llm_cost_usd_*` stay as the caller sent them. When the proxy tracks
   100,000 keys, it now makes room only by dropping keys without calls for 24
   hours; 0.8.1 dropped keys without calls for 30 minutes and with them the
-  sums of the day. If it cannot drop a key, new keys share one window. A key
-  that gets its own window later still counts the shared amounts for up to 25
-  hours, so no amount is lost.
+  sums of the day. If it cannot drop a key, new keys share one window. For up
+  to 25 hours after that window was last used, every key that gets a new window
+  also counts the shared amounts. Some sums are then too high, but no key loses
+  an amount.
 - **`sql_classify` table lists take effect in more places.** With
   `dialect: mssql`, and with the strict backends for PostgreSQL, MySQL and
   SQLite, 0.8.1 returned no table names, so `denied_tables` and

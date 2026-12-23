@@ -146,12 +146,11 @@ func (p *proxy) escalationByID(w http.ResponseWriter, r *http.Request) {
 		// Human-approved escalations are authorized to execute, so their
 		// monetary amount must count toward the server-side velocity window.
 		// Lock ordering: resolveAudited already released escalations.mu and
-		// auditMu before returning, so acquiring velWindow.lock here cannot
+		// auditMu before returning, so acquiring velWindow.opMu here cannot
 		// deadlock with /evaluate.
 		if approved && p.velocity != nil {
 			if amt, aErr := e.Envelope.Amount(); aErr == nil && amt > 0 {
-				w := p.velocity.windowFor(velocityKey(&e.Envelope, p.velocityKeyBy))
-				unlock := w.lock()
+				w, unlock := p.velocity.lock(velocityKey(&e.Envelope, p.velocityKeyBy))
 				w.record(time.Now().UTC(), amt)
 				unlock()
 			}

@@ -94,9 +94,10 @@ Notes:
   yourself. `tg_proxy_velocity_keys` in `/metrics` reports the live key count.
 - The state is bounded at 100,000 keys. A new key above that limit replaces
   a key that had no calls for 24 hours. If there is no such key, new keys share
-  one window, so their sums can be too high. When such a key later gets its own
-  window, it still counts the shared amounts for up to 25 hours, because its own
-  earlier amounts are among them. When a key has more than 20,000
+  one window: the proxy evaluates their calls one at a time, and their sums can
+  be too high. For up to 25 hours after the shared window was last used, every
+  key that gets a new window also counts the shared amounts, because its own
+  earlier amounts can be among them. When a key has more than 20,000
   actions in 24 hours, the proxy adds up the actions of each 10-second slot: a
   sum can then include an amount up to 10 seconds too long, and no amount is
   lost.

@@ -1,7 +1,10 @@
 package main
 
 import (
+	"math/rand"
+	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/dimaggi-ai/tool-guard-core/pkg/domain"
@@ -117,18 +120,22 @@ func TestVelocityTracker_KeyingAndBound(t *testing.T) {
 	}
 }
 
+// expireOldest lets the least recently used key look idle for 25 hours.
+func expireOldest(v *velocityTracker) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.order.Back().Value.(*velocityEntry).last = time.Now().Add(-25 * time.Hour)
+}
+
 // A key above the limit spends in the overflow window. When a tracked key
 // expires, the next key gets its own window. The amounts it spent before must
 // still count, and only as long as they are inside the 24h window.
 func TestVelocityTracker_KeepsOverflowAmounts(t *testing.T) {
 	v := newVelocityTracker()
 	v.maxKeys = 2
-	expireOldest := func() {
-		v.order.Back().Value.(*velocityEntry).last = time.Now().Add(-25 * time.Hour)
-	}
 	v.windowFor("a")
 	v.windowFor("b")
-	expireOldest()
+	expireOldest(v)
 	if w := v.windowFor("c"); w == v.overflow || w.shared != nil {
 		t.Fatal("the overflow window was never used, so c needs a plain window of its own")
 	}
@@ -138,10 +145,14 @@ func TestVelocityTracker_KeepsOverflowAmounts(t *testing.T) {
 	if v.windowFor("d") != v.overflow {
 		t.Fatal("d should use the overflow window")
 	}
-	expireOldest()
+	v.overflowUsed = now.Add(-10 * time.Hour)
+	expireOldest(v)
 	w := v.windowFor("d")
 	if w == v.overflow || v.stats() != 2 {
 		t.Fatalf("d should have its own window, with 2 keys tracked, got %d", v.stats())
+	}
+	if want := now.Add(15 * time.Hour); !w.sharedUntil.Equal(want) {
+		t.Errorf("sharedUntil = %v, want 25 hours after the last use, %v", w.sharedUntil, want)
 	}
 	w.record(now, 5)
 	if s1, c1, s24, c24 := w.aggregate(now); s1 != 4005 || c1 != 2 || s24 != 4005 || c24 != 2 {
@@ -149,59 +160,177 @@ func TestVelocityTracker_KeepsOverflowAmounts(t *testing.T) {
 	}
 	// The tracker does not know whose amount is in the overflow window, so the
 	// next key that gets a window of its own counts it too.
-	expireOldest()
+	expireOldest(v)
 	if _, _, s24, _ := v.windowFor("e").aggregate(now); s24 != 4000 {
 		t.Errorf("24h sum of e = %v, want the 4000 of the overflow window", s24)
 	}
 
-	// After sharedUntil, amounts that other keys add there no longer count.
-	later := w.sharedUntil
-	v.overflow.record(later, 700)
-	if s1, c1, s24, c24 := w.aggregate(later); s1 != 0 || c1 != 0 || s24 != 0 || c24 != 0 {
-		t.Errorf("sums after sharedUntil = %v (%d), %v (%d), want 0", s1, c1, s24, c24)
+	// From sharedUntil on, the amounts in the overflow window no longer count.
+	v.overflow.record(w.sharedUntil, 700)
+	if _, _, s24, c24 := w.aggregate(w.sharedUntil); s24 != 5 || c24 != 1 {
+		t.Errorf("24h sum at sharedUntil = %v (%d), want 5 (1)", s24, c24)
 	}
 	v.overflowUsed = time.Now().Add(-velocitySharedFor)
-	expireOldest()
+	expireOldest(v)
 	if v.windowFor("f").shared != nil {
 		t.Error("f counts an overflow window that nobody used for 25 hours")
 	}
 }
 
-// A call that started in the overflow window finishes before the next call of
-// the same key reads its sums. Otherwise both could pass the same cap.
-func TestVelocityWindow_LockWaitsForOverflow(t *testing.T) {
-	overflow := &velocityWindow{}
-	w := &velocityWindow{shared: overflow, sharedUntil: time.Now().Add(time.Hour)}
-	unlock := overflow.lock()
-	sum := make(chan float64)
-	go func() {
-		defer w.lock()()
-		s1, _, _, _ := w.aggregate(time.Now())
-		sum <- s1
-	}()
-	select {
-	case <-sum:
-		t.Fatal("the lock did not wait for the call in the overflow window")
-	case <-time.After(50 * time.Millisecond):
+// Random calls of eight keys over many days of simulated time, with room for
+// one to four keys: no sum may ever be below the true sum of the key.
+func TestVelocityTracker_SumsAreNeverTooLow(t *testing.T) {
+	type spent struct {
+		at     time.Time
+		amount float64
 	}
-	overflow.record(time.Now(), 4000)
-	unlock()
-	if got := <-sum; got != 4000 {
-		t.Errorf("sum = %v, want 4000", got)
+	moved := 0
+	for seed := range int64(100) {
+		synctest.Test(t, func(t *testing.T) {
+			r := rand.New(rand.NewSource(seed))
+			v := newVelocityTracker()
+			v.maxKeys = 1 + r.Intn(4)
+			gap := time.Duration(1+r.Intn(600)) * time.Minute
+			history := map[string][]spent{}
+			for range 400 {
+				time.Sleep(time.Duration(r.Int63n(int64(gap))))
+				key := strconv.Itoa(min(r.Intn(8), r.Intn(8)))
+				w, unlock := v.lock(key)
+				if w.shared != nil {
+					moved++
+				}
+				now := time.Now()
+				var want1, want24 float64
+				for _, e := range history[key] {
+					if !e.at.Before(now.Add(-24 * time.Hour)) {
+						want24 += e.amount
+					}
+					if !e.at.Before(now.Add(-time.Hour)) {
+						want1 += e.amount
+					}
+				}
+				if s1, _, s24, _ := w.aggregate(now); s1 < want1 || s24 < want24 {
+					t.Fatalf("seed %d, key %s: sums %v and %v, want at least %v and %v", seed, key, s1, s24, want1, want24)
+				}
+				amount := float64(1 + r.Intn(100))
+				w.record(now, amount)
+				history[key] = append(history[key], spent{now, amount})
+				unlock()
+			}
+		})
+	}
+	if moved == 0 {
+		t.Fatal("no key ever left the overflow window")
+	}
+}
+
+// Two calls of one key while the key leaves the overflow window. The second
+// one must see the amount of the first, whichever window it started with.
+func TestVelocityTracker_LockWhileKeyMoves(t *testing.T) {
+	setup := func() (v *velocityTracker, unlockOverflow func()) {
+		v = newVelocityTracker()
+		v.maxKeys = 1
+		v.windowFor("a")
+		w, unlock := v.lock("d")
+		if w != v.overflow {
+			t.Fatal("d should use the overflow window")
+		}
+		return v, unlock
+	}
+	sumOf := func(v *velocityTracker) <-chan float64 {
+		sum := make(chan float64, 1)
+		go func() {
+			w, unlock := v.lock("d")
+			defer unlock()
+			s1, _, _, _ := w.aggregate(time.Now())
+			sum <- s1
+		}()
+		time.Sleep(50 * time.Millisecond) // let it reach the lock
+		return sum
 	}
 
-	// Later, the calls in the overflow window no longer hold up this key.
-	w = &velocityWindow{shared: overflow, sharedUntil: time.Now()}
-	defer overflow.lock()()
-	done := make(chan struct{})
-	go func() {
-		w.lock()()
-		close(done)
-	}()
+	// The first call still runs in the overflow window when the key moves.
+	v, unlockOverflow := setup()
+	expireOldest(v)
+	sum := sumOf(v)
+	v.overflow.record(time.Now(), 4000)
+	unlockOverflow()
+	if got := <-sum; got != 4000 {
+		t.Errorf("call in the new window: sum = %v, want 4000", got)
+	}
+
+	// The second call waits for the overflow window when the key moves.
+	v, unlockOverflow = setup()
+	sum = sumOf(v)
+	expireOldest(v)
+	v.windowFor("d").record(time.Now(), 4000)
+	unlockOverflow()
+	if got := <-sum; got != 4000 {
+		t.Errorf("call that waited for the overflow window: sum = %v, want 4000", got)
+	}
+
+	// Later calls of the key do not wait for the overflow window.
+	defer func() { v.overflow.opMu.Unlock() }()
+	v.overflow.opMu.Lock()
 	select {
-	case <-done:
+	case <-sumOf(v):
 	case <-time.After(5 * time.Second):
-		t.Fatal("the lock waited although the overflow amounts no longer count")
+		t.Fatal("a call in the new window waited for the overflow window again")
+	}
+}
+
+// Both handlers must use the lock that follows a key into its new window.
+func TestVelocity_HandlersWhileKeyMoves(t *testing.T) {
+	escalate := operationalPolicy("esc", domain.PolicyModeEnforcement, domain.EffectEscalate, "amount", 3000)
+	escalate.Priority = 2
+	velocityCap := operationalPolicy("cap", domain.PolicyModeEnforcement, domain.EffectDeny,
+		"context.verified.agent_velocity.monetary_sum_1h", 5000)
+	p := newOperationalTestProxy(t, []domain.Policy{velocityCap, escalate}, true)
+	p.approverToken = "secret"
+	v := p.velocity
+	v.maxKeys = 1
+	v.windowFor("a")
+	if _, res := evaluateOperational(t, p, "first", 4000); res.ActionTaken != domain.ActionEscalated {
+		t.Fatalf("first call: %q, want escalated", res.ActionTaken)
+	}
+	while := func(call func(), then func()) {
+		w, unlock := v.lock("shadow-agent")
+		if w != v.overflow {
+			t.Fatal("the agent should use the overflow window")
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			call()
+		}()
+		time.Sleep(50 * time.Millisecond) // let it reach the lock
+		then()
+		unlock()
+		<-done
+	}
+
+	// The approval waits for the overflow window when the agent moves.
+	var own *velocityWindow
+	while(func() { resolveEscalationRequest(t, p, "first", "approve") }, func() {
+		expireOldest(v)
+		own = v.windowFor("shadow-agent")
+	})
+	if own == v.overflow || len(own.events) != 1 || own.events[0].amount != 4000 {
+		t.Errorf("events in the window of the agent = %v, want the approved 4000", own.events)
+	}
+
+	// The agent has moved, and an earlier call still runs in the overflow window.
+	v = newVelocityTracker()
+	v.maxKeys = 1
+	p.velocity = v
+	v.windowFor("a")
+	var second domain.EvaluationResult
+	while(func() {
+		expireOldest(v)
+		_, second = evaluateOperational(t, p, "second", 2000)
+	}, func() { v.overflow.record(time.Now(), 4000) })
+	if second.ActionTaken != domain.ActionDenied {
+		t.Errorf("second call: %q, want denied, 4000 + 2000 is above 5000", second.ActionTaken)
 	}
 }
 

@@ -53,7 +53,7 @@ const velocitySharedFor = 25 * time.Hour
 
 // velocityWindow holds recent monetary events for one key.
 // opMu serializes aggregate -> evaluate -> record for the key so concurrent
-// requests cannot race past a cap (see lock); mu guards events and last.
+// requests cannot race past a cap; mu guards events and last.
 type velocityWindow struct {
 	opMu   sync.Mutex
 	mu     sync.Mutex
@@ -64,21 +64,7 @@ type velocityWindow struct {
 	// count until sharedUntil. Both fields never change after creation.
 	shared      *velocityWindow
 	sharedUntil time.Time
-}
-
-// lock takes opMu and returns the function that releases it. While the
-// overflow amounts count, it also waits for the calls in the overflow window.
-// That window has no shared window of its own, so the order is always the same.
-func (w *velocityWindow) lock() (unlock func()) {
-	w.opMu.Lock()
-	if w.shared == nil || !time.Now().Before(w.sharedUntil) {
-		return w.opMu.Unlock
-	}
-	w.shared.opMu.Lock()
-	return func() {
-		w.shared.opMu.Unlock()
-		w.opMu.Unlock()
-	}
+	settled     bool // no call of this key runs in shared; guarded by opMu
 }
 
 // pruneLocked drops events older than 24h and enforces the hard cap by merging
@@ -206,7 +192,6 @@ func (v *velocityTracker) windowFor(key string) *velocityWindow {
 	}
 	capLimit := v.maxKeys
 	if capLimit <= 0 {
-		v.overflowUsed = now
 		return v.overflow
 	}
 	cutoff := now.Add(-v.idleEvict)
@@ -237,6 +222,27 @@ func (v *velocityTracker) windowFor(key string) *velocityWindow {
 	})
 	v.windows[key] = el
 	return w
+}
+
+// lock returns the window of a key with its opMu held, and the function that
+// releases it. No other call of the key runs until then, also when the key
+// gets its own window at the same time: a call that waited for the overflow
+// window looks up its window again, and the first call in the new window waits
+// for the call that holds the overflow window.
+func (v *velocityTracker) lock(key string) (w *velocityWindow, unlock func()) {
+	w = v.windowFor(key)
+	w.opMu.Lock()
+	for next := v.windowFor(key); next != w; next = v.windowFor(key) {
+		w.opMu.Unlock()
+		w = next
+		w.opMu.Lock()
+	}
+	if w.shared != nil && !w.settled {
+		w.shared.opMu.Lock()
+		w.settled = true
+		w.shared.opMu.Unlock()
+	}
+	return w, w.opMu.Unlock
 }
 
 // stats returns the number of distinct keys tracked. Exposed via /metrics.
