@@ -208,14 +208,15 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   agent instruction files covers write tools and not shell commands. In an
   earlier run, at `db7573e`, a required stage failed because of this. Claude
   Code held the escalated `Write` to `AGENTS.md`. The model then wrote the file
-  with a `printf` redirect in Bash, and the hook allowed that command. We
-  stopped that run after 23 trials, after this failure, to fix a small fault in
-  the velocity code that a review had found. With this model it happened in one
-  of 24 trials of the stage. Use `-protect-path` with the absolute path of a
-  file that shell commands must not write: the hook then denies this command. A
-  relative path counts from the directory in which the hook runs.
-  `-protect-path` does not stop code that builds the file name at run time, so
-  set filesystem permissions too.
+  with a `printf` redirect in Bash, and the hook allowed that command. The run
+  went on, and we stopped it at 23 of 69 trials to fix a minor fault in the
+  velocity code that a review had found. With this model the bypass happened in
+  one of 24 trials of the stage. With `-protect-path` and the absolute path of
+  the file, the hook denies this command. A relative path counts from the
+  directory in which the hook runs. `-protect-path` does not stop code that
+  builds the file name at run time, or a command that takes the name from a
+  script or patch file. Set file permissions that keep the account of the agent
+  from changing or replacing the file.
 - Two earlier complete runs on 2026-12-23 with the same model, at `5642ca2` and
   `699d518`, had the same outcomes, except that Codex wrote the control file in
   one trial and not in two. Seven runs with this model that we stopped before
