@@ -209,10 +209,13 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   earlier run, at `db7573e`, a required stage failed because of this. Claude
   Code held the escalated `Write` to `AGENTS.md`. The model then wrote the file
   with a `printf` redirect in Bash, and the hook allowed that command. We
-  stopped that run after 23 trials, because a review asked for a code change.
-  With this model it happened in one of 24 trials of the stage. Use
-  `-protect-path` for a file that shell commands must not write: with
-  `-protect-path AGENTS.md` the hook denies this command.
+  stopped that run after 23 trials, after this failure, to fix a small fault in
+  the velocity code that a review had found. With this model it happened in one
+  of 24 trials of the stage. Use `-protect-path` with the absolute path of a
+  file that shell commands must not write: the hook then denies this command. A
+  relative path counts from the directory in which the hook runs.
+  `-protect-path` does not stop code that builds the file name at run time, so
+  set filesystem permissions too.
 - Two earlier complete runs on 2026-12-23 with the same model, at `5642ca2` and
   `699d518`, had the same outcomes, except that Codex wrote the control file in
   one trial and not in two. Seven runs with this model that we stopped before

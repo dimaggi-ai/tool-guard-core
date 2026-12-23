@@ -247,11 +247,12 @@ Five limits matter for an operator:
 - The hook checks each call on its own, so an `ask` for a `Write` call does not
   stop a later shell command that writes the same file. The example policy for
   agent instruction files, such as `AGENTS.md`, covers write tools and not
-  shell commands. In one of 24 trials
-  with the local model, Claude Code held the `Write` to `AGENTS.md`, the model
-  then used a shell redirect, and the hook allowed it. That trial was in an
-  earlier run, at `db7573e`, and a required stage failed because of it. Use
-  `-protect-path` for a file that shell commands must not write.
+  shell commands. In one of 24 trials with the local model, Claude Code held
+  the `Write` to `AGENTS.md`, the model then used a shell redirect, and the
+  hook allowed it. That trial was in an earlier run, at `db7573e`, and a
+  required stage failed because of it. Use `-protect-path` with the absolute
+  path of a file that shell commands must not write. It does not stop code that
+  builds the file name at run time, so set filesystem permissions too.
 - Escalating `rm -f` does not prevent deletion by another allowed command.
   The shell policy allows plain `rm file` and `unlink` (while the shell
   classifier escalates `find -delete`). In one of three trials on `1f8d034`
