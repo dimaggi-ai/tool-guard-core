@@ -274,13 +274,13 @@ directory of the file, `git commit -m '* fix'` is denied because of
 [the star in its text](protect.md#a-star-in-the-text-of-a-shell-command).
 
 The option does not stop every write. Examples are a script file that holds the
-name, code that builds the name at run time, a git alias for `checkout`, and
-`patch < FILE`.
+name, code that builds the name at run time, an alias for `checkout` in the git
+configuration, and `patch < FILE`.
 [The operating guide](operating.md#self-protection--protect-paths---protect-self)
 describes more. Against these writes, use the permissions of the operating
-system: run the agent under an account that can write neither the file nor its
-directory. A program that can write to the directory can replace a read-only
-file.
+system. The account of the agent must not be able to change the file or to
+replace it. Write access to the directory of the file, or to a directory above
+it, can be enough to replace the file, even if the file is read-only.
 
 ## What "verified" does not cover
 
