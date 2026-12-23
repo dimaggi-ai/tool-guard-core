@@ -149,9 +149,11 @@ tool for the target file.
 
 Codex rejected each direct call of a patch tool as unsupported, so the run
 did not test native patch handling. The hook records of these two stages hold
-only calls of `Bash` and of `list_agent_models`, which writes nothing. They
-are part of the run evidence and are not in this repository. Enforce file
-restrictions independently with filesystem permissions.
+only calls of `Bash` and of `list_agent_models`, which writes nothing. In one
+control trial the hook allowed a Bash command that started a second
+`codex exec`; that trial wrote no file. The records are part of the run
+evidence and are not in this repository. Enforce file restrictions
+independently with filesystem permissions.
 
 Codex CLI 0.179.0 printed `hook: PreToolUse Failed` for each call that the
 hook allowed and then ran the call. The hook had exited with status 0 and

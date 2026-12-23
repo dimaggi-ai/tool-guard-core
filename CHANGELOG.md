@@ -2358,8 +2358,9 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   `codex_apply_patch_private_key_denied` pin this.
   **Release candidate `699d518`.** No harness run has measured the new reading:
   in the last run Codex rejected each direct call of a patch tool as
-  unsupported, and the hook records of the two Codex write stages hold no call
-  of a patch tool.
+  unsupported. The hook records of the two Codex write stages hold only calls
+  of `Bash` and of `list_agent_models`; some of the Bash commands started
+  Codex's own `apply_patch` program.
   An earlier revision, `0d933c3`, was measured with three trials in each
   stage: two control writes with `apply_patch` ran, two protected writes were
   blocked, and one trial of each stage was not measured. The support matrix at
