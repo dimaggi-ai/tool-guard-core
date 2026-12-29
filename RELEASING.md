@@ -25,9 +25,15 @@ output directory.
 ```sh
 scripts/snapshot-policies.sh vX.Y.Z HEAD
 python3 scripts/agents-check.py run
+python3 scripts/agents-check.py verify --binaries bin
 git add testdata/policy-compat/vX.Y.Z docs/evidence/agents.json
 git commit -m "Record release policies and agent results for vX.Y.Z"
 ```
+
+Hosted CI and release preflight run `python3 scripts/agents-check.py verify` to
+check source tree hashes and measured binary digest format; maintainers verify
+the exact measured executables locally with `--binaries bin` right after running
+the checks.
 
 Merge the reviewed commit into main. Repeat the measurement if either
 source tree changed. Refresh the snapshot if the policies changed.

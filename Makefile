@@ -1,6 +1,7 @@
 BIN := bin
 EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
 TG := $(BIN)/tg$(EXE)
+VERSION := $(shell sed -n 's/^version = "\([^"]*\)"/\1/p' crates/tg-cli/Cargo.toml | head -1)
 .PHONY: build test lint sdk-test integration policies fuzz benchmark release-check clean
 
 build:
@@ -32,7 +33,7 @@ integration: build
 policies: build
 	python3 scripts/policies.py $(TG)
 	bash scripts/snapshot-policies.sh --check
-	diff -qr --exclude=README.md policies testdata/policy-compat/v0.9.0
+	test -d testdata/policy-compat/v$(VERSION) && diff -qr --exclude=README.md policies testdata/policy-compat/v$(VERSION)
 
 fuzz:
 	$(MAKE) -C engine fuzz FUZZ_SECONDS=$(or $(FUZZ_SECONDS),60)
