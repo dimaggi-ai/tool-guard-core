@@ -1,11 +1,5 @@
-FROM golang:1.26.12-alpine AS build
-WORKDIR /src
-COPY go.mod ./
-COPY . .
-ENV CGO_ENABLED=0 GOFLAGS="-trimpath"
-RUN go build -ldflags "-s -w" -o /out/agent .
-
-FROM gcr.io/distroless/static:nonroot
-COPY --from=build /out/agent /usr/local/bin/agent
-USER nonroot:nonroot
-ENTRYPOINT ["/usr/local/bin/agent"]
+FROM python:3.10-slim-bookworm
+WORKDIR /app
+COPY main.py /app/main.py
+USER 65532:65532
+ENTRYPOINT ["python3", "/app/main.py"]

@@ -1,0 +1,31 @@
+{
+ "schema_version": 1,
+ "policy_id": "p",
+ "name": "in",
+ "version": 1,
+ "status": "approved",
+ "mode": "enforcement",
+ "scope": {
+  "intentionally_global": true
+ },
+ "rules": [
+  {
+   "rule_id": "r",
+   "name": "in",
+   "rule_type": "threshold",
+   "conditions": {
+    "field": "parameters.x",
+    "operator": "in",
+    "value": [
+     2,
+     "b"
+    ]
+   },
+   "effect": "deny",
+   "citation": {
+    "document_id": "d",
+    "excerpt": "Check input."
+   }
+  }
+ ]
+}

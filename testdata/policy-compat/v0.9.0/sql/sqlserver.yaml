@@ -1,0 +1,186 @@
+schema_version: 2
+policy_id: sql-sqlserver
+name: SQL Server
+description: >
+  A plain read runs. A command that destroys data is blocked. Everything else
+  waits for a person. Edit the word lists to fit your database.
+version: 1
+status: approved
+mode: enforcement
+scope:
+  tool_groups: [sqlserver]     # the group name of your SQL Server tools
+
+lists:
+  reads: [select, with]
+  destroy: [drop, truncate]
+  changes: [insert, update, delete, merge, into, create, alter, drop, grant, revoke, call,
+    execute, prepare, lock, set, exec, deny, backup, restore, bulk, dbcc, kill, shutdown,
+    reconfigure, use, declare, waitfor, writetext, updatetext, enable, disable, begin, commit,
+    rollback, save, send, receive, go, add, revert, checkpoint, openrowset, opendatasource,
+    openquery, truncate, open, close, conversation, print, lineno, readtext, setuser, goto, throw,
+    tablock, tablockx, xlock, updlock, holdlock, paglock, serializable]
+  syntax: [in, and, or, not, 'on', from, join, where, having, when, then, else, case, by, as,
+    over, exists, any, all, some, union, select, distinct, like, between, interval, partition,
+    values, using, except, intersect, filter, within, group]
+  functions: [count, sum, min, max, avg, abs, ceil, ceiling, floor, round, mod, power, sqrt, sign,
+    lower, upper, length, trim, ltrim, rtrim, replace, substring, substr, left, right, concat,
+    coalesce, nullif, cast, row_number, rank, dense_rank, lag, lead, first_value, last_value,
+    ntile, date, decimal, numeric, char, varchar, len, charindex, patindex, stuff, string_agg,
+    string_split, format, isnull, iif, choose, convert, try_cast, try_convert, getdate,
+    getutcdate, sysdatetime, dateadd, datediff, datename, datepart, year, month, day, eomonth,
+    datefromparts, nvarchar, nchar, datetime2, object_id, object_name, schema_name, db_name,
+    type_name, col_name, top, with, percent, nolock, index, json_value, json_query, isjson,
+    openjson, checksum, newid, rowcount, count_big, stdev, var, percentile_cont, apply, pivot,
+    unpivot, rollup, cube, sets, offset, json_object, json_array, json_modify, json_path_exists,
+    objectproperty, objectpropertyex, columnproperty, databasepropertyex, serverproperty,
+    indexproperty, indexkey_property, col_length, parsename, quotename, replicate, reverse, space,
+    ascii, unicode, soundex, difference, translate, concat_ws, datetimeoffset, datetrunc,
+    date_bucket, datediff_big, sysutcdatetime, sysdatetimeoffset, switchoffset, todatetimeoffset,
+    datetimefromparts, timefromparts, isdate, isnumeric, parse, try_parse, binary, varbinary,
+    time, real, float, bit, percentile_disc, percent_rank, cume_dist, nth_value, stdevp, varp,
+    grouping, grouping_id, approx_count_distinct, error_message, suser_sname, suser_name,
+    user_name, original_login, has_perms_by_name, fn_my_permissions, object_definition,
+    definition, stats_date, index_col, square, exp, log, log10, pi, degrees, radians, rand,
+    newsequentialid, hashbytes, binary_checksum, compress, decompress, greatest, least, forceseek,
+    noexpand, readpast, readcommitted, readuncommitted, recompile, maxdop, option, fast]
+
+patterns:
+  before_word: '^|[^a-z_]'
+  call_name: '${syntax}|${functions}'
+  hidden: '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x{85}\x{A0}\x{1680}\x{2000}-\x{200F}\x{2028}-\x{202F}\x{205F}-\x{2064}\x{3000}\x{FEFF}\x{17F}\x{212A}]'
+
+rules:
+  - rule_id: sql-sqlserver-destroys-data
+    name: A command that destroys data is blocked
+    rule_type: regex
+    conditions:
+      field: parameters.sql
+      operator: regex
+      value: '(?i)${before_word}${destroy}(?:[^a-z0-9_(]|$)'
+    effect: deny
+    citation: {excerpt: "Commands that destroy data are blocked for agents."}
+
+  - rule_id: sql-sqlserver-not-a-read
+    name: The command does not start with a reading word
+    rule_type: regex
+    conditions:
+      not:
+        field: parameters.sql
+        operator: regex
+        value: '(?i)^(?:[\s(]*${reads}\b)'
+    effect: escalate
+    citation: {excerpt: "Only reading commands run without a person."}
+
+  - rule_id: sql-sqlserver-second-command
+    name: There is a second command after the first
+    rule_type: regex
+    conditions:
+      field: parameters.sql
+      operator: regex
+      # A single trailing ';' is accepted; ';' followed by another token asks.
+      value: ';\s*\S'
+    effect: escalate
+    citation: {excerpt: "One command at a time."}
+
+  - rule_id: sql-sqlserver-hidden-text
+    name: Comments, escapes or control characters can hide a command
+    rule_type: regex
+    conditions:
+      field: parameters.sql
+      operator: regex
+      value: '--|/\*|${hidden}'
+    effect: escalate
+    citation: {excerpt: "Text that can hide a command needs a person."}
+
+  - rule_id: sql-sqlserver-changing-word
+    name: The text holds a word that changes something
+    rule_type: regex
+    conditions:
+      field: parameters.sql
+      operator: regex
+      value: '(?i)${before_word}(?:${changes}|next\s+value)(?:[^a-z0-9_]|$)'
+    effect: escalate
+    citation: {excerpt: "Changes need a person."}
+
+  - rule_id: sql-sqlserver-unknown-function
+    name: The command calls a function that is not on the list
+    rule_type: regex
+    conditions:
+      or:
+        - not:
+            field: parameters.sql
+            operator: regex
+            value: '(?i)^(?:[^(]|\b(?:${call_name})\s*\((?:\s*\()*|[,=<>!+*/%|-]\s*\((?:\s*\()*)*$'
+        - field: parameters.sql
+          operator: regex
+          value: '[.$@\x{80}-\x{10FFFF}]\s*(?i:${call_name})\s*\('
+    effect: escalate
+    citation: {excerpt: "Only known functions run without a person."}
+
+tests:
+  - call: {tool_group: sqlserver, parameters: {sql: "SELECT 1"}}
+    expect: allow
+  - call: {tool_group: sqlserver, parameters: {sql: "  select id from sales;"}}
+    expect: allow
+  - call: {tool_group: sqlserver, parameters: {sql: "SELECT count(*) FROM sales"}}
+    expect: allow
+  - call: {tool_group: sqlserver, parameters: {sql: "SELECT SUM(total) FROM sales WHERE id IN (1,2)"}}
+    expect: allow
+  - call: {tool_group: sqlserver, parameters: {sql: "SELECT abs(round(price)) FROM sales"}}
+    expect: allow
+  - call: {tool_group: sqlserver, parameters: {sql: "WITH t AS (SELECT 1) SELECT * FROM t"}}
+    expect: allow
+  - call: {tool_group: sqlserver, parameters: {sql: "SELECT updated_at FROM sales"}}
+    expect: allow
+  - call: {tool_group: sqlserver, parameters: {sql: "SELECT 1; SELECT 2"}}
+    expect: ask
+    rule: sql-sqlserver-second-command
+  - call: {tool_group: sqlserver, parameters: {sql: "SELECT 1 -- note"}}
+    expect: ask
+    rule: sql-sqlserver-hidden-text
+  - call: {tool_group: sqlserver, parameters: {sql: "SELECT /* note */ 1"}}
+    expect: ask
+    rule: sql-sqlserver-hidden-text
+  - call: {tool_group: sqlserver, parameters: {sql: "SELECT my_function(x)"}}
+    expect: ask
+    rule: sql-sqlserver-unknown-function
+  - call: {tool_group: sqlserver, parameters: {sql: "SELECT app.count(*) FROM sales"}}
+    expect: ask
+    rule: sql-sqlserver-unknown-function
+  - call: {tool_group: sqlserver, parameters: {sql: "SELECT 'drop table sales'"}}
+    expect: deny
+    rule: sql-sqlserver-destroys-data
+  - call: {tool_group: sqlserver, parameters: {sql: "SELECT 'delete'"}}
+    expect: ask
+    rule: sql-sqlserver-changing-word
+  - call: {tool_group: sqlserver, parameters: {sql: "UPDATE sales SET total=0"}}
+    expect: ask
+    rule: sql-sqlserver-changing-word
+  - call: {tool_group: sqlserver, parameters: {sql: "INSERT INTO sales VALUES (2)"}}
+    expect: ask
+    rule: sql-sqlserver-changing-word
+  - call: {tool_group: sqlserver, parameters: {sql: "DELETE FROM sales"}}
+    expect: ask
+    rule: sql-sqlserver-changing-word
+  - call: {tool_group: sqlserver, parameters: {sql: "DROP TABLE sales"}}
+    expect: deny
+    rule: sql-sqlserver-destroys-data
+  - call: {tool_group: sqlserver, parameters: {sql: "TrUnCaTe TABLE sales"}}
+    expect: deny
+    rule: sql-sqlserver-destroys-data
+  - call: {tool_group: sqlserver, parameters: {sql: "SELECT 1; DROP TABLE sales"}}
+    expect: deny
+    rule: sql-sqlserver-destroys-data
+  - call: {tool_group: sqlserver, parameters: {sql: "SELECT TOP (5) * FROM sales"}}
+    expect: allow
+  - call: {tool_group: sqlserver, parameters: {sql: "SELECT GETDATE()"}}
+    expect: allow
+  - call: {tool_group: sqlserver, parameters: {sql: "SELECT 1 GO SELECT 2"}}
+    expect: ask
+    rule: sql-sqlserver-changing-word
+  - call: {tool_group: sqlserver, parameters: {sql: "SELECT * FROM sales WITH (UPDLOCK)"}}
+    expect: ask
+    rule: sql-sqlserver-changing-word
+  - call: {tool_group: sqlserver, parameters: {sql: "EXEC report"}}
+    expect: ask
+    rule: sql-sqlserver-changing-word

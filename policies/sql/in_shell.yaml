@@ -1,0 +1,131 @@
+schema_version: 2
+policy_id: sql-in-shell
+name: Database clients in shell commands
+description: >
+  A shell command that starts a database client asks a person, unless the whole
+  command is one plain reading query without quotes inside it, backslashes,
+  redirects, semicolons, or client meta-commands.
+version: 1
+status: approved
+mode: enforcement
+
+scope:
+  tool_groups: [shell]
+
+lists:
+  clients: [mysql, mariadb, psql, sqlcmd, sqlite3]
+  reads: [select, with, values, table, show, describe, desc, explain]
+  changes: [insert, update, delete, merge, into, create, alter, drop, truncate, grant, revoke,
+    call, execute, exec, prepare, lock, set, copy, do, load, attach, detach, pragma, vacuum,
+    reindex, source, system, bulk, xp_cmdshell, sp_executesql]
+
+patterns:
+  bin_prefix: '(?:[^\s;|&$`\\"''<>]*/)?'
+  client_call: '(?i)(?:^|[\s;|&(`"''=])${bin_prefix}${clients}(?:\.exe)?(?:$|[\s;|&)`"''])'
+  conn_opt: '(?:-(?:h|H|p|P|U|u|d|D|S|t|A|X|q|N|B|s|r|E|W|w)(?:\s+[A-Za-z0-9_.:/-]+)?|--(?:host|port|user|username|dbname|database|tuples-only|no-align|quiet|batch|raw|silent|table|vertical|csv|json|readonly)(?:=[A-Za-z0-9_.:/-]+|\s+[A-Za-z0-9_.:/-]+)?)'
+  sqlite_opt: '(?:-(?:readonly|header|column|csv|json|line|list|table|noheader))'
+  read_sql: '(?i:\s*${reads}\s+[A-Za-z0-9_.,*()=<>!+\s/-]+)'
+  quoted_read: '(?:"${read_sql}"|''${read_sql}'')'
+  plain_read_cli: '^\s*${bin_prefix}(?:(?:mysql|mariadb)(?:\.exe)?(?:\s+${conn_opt})*(?:\s+[A-Za-z0-9_.-]+)?\s+(?:-e\s+|--execute(?:=|\s+))${quoted_read}|psql(?:\.exe)?(?:\s+${conn_opt})*(?:\s+[A-Za-z0-9_.-]+)?\s+(?:-c\s+|--command(?:=|\s+))${quoted_read}|sqlcmd(?:\.exe)?(?:\s+${conn_opt})*\s+-[Qq]\s+${quoted_read}|sqlite3(?:\.exe)?(?:\s+${sqlite_opt})*\s+[A-Za-z0-9_./-]+\s+${quoted_read})\s*$'
+  sql_unsafe: '(?i)(?:"[^"]*(?:(?:^|[^a-z_])${changes}(?:[^a-z0-9_]|$)|--|/\*)|''[^'']*(?:(?:^|[^a-z_])${changes}(?:[^a-z0-9_]|$)|--|/\*))|[#\\;$`<>\n\r]'
+
+rules:
+  - rule_id: sql-in-shell-review
+    name: database client command needs review unless it is one plain read
+    rule_type: regex
+    conditions:
+      or:
+        - and:
+            - {field: parameters.command, operator: regex, value: '${client_call}'}
+            - or:
+                - not: {field: parameters.command, operator: regex, value: '${plain_read_cli}'}
+                - {field: parameters.command, operator: regex, value: '${sql_unsafe}'}
+        - and:
+            - {field: parameters.cmd, operator: regex, value: '${client_call}'}
+            - or:
+                - not: {field: parameters.cmd, operator: regex, value: '${plain_read_cli}'}
+                - {field: parameters.cmd, operator: regex, value: '${sql_unsafe}'}
+    effect: escalate
+    effect_config:
+      severity: medium
+      suggested_response: >
+        Review needed: this shell command starts a database client and is not a
+        single plain read query.
+    citation:
+      document_id: SEC-SQL-SHELL
+      section: "1"
+      excerpt: "Database client commands in a shell require review unless they run one plain read."
+
+tests:
+  - call: 'psql -h db.internal -U ro -d app -c "SELECT id, total FROM orders LIMIT 10"'
+    expect: allow
+  - call: "psql -d app -c 'SELECT count(*) FROM users'"
+    expect: allow
+  - call: 'mysql -u ro app -e "SELECT id FROM items"'
+    expect: allow
+  - call: '/usr/bin/mariadb -u ro -e "SHOW TABLES"'
+    expect: allow
+  - call: 'sqlite3 -readonly data/app.db "SELECT id FROM tasks WHERE active = 1"'
+    expect: allow
+  - call: 'sqlcmd -S localhost -d app -Q "SELECT TOP 5 id FROM orders"'
+    expect: allow
+  - call: 'psql --dbname=app --command="EXPLAIN SELECT id FROM users"'
+    expect: allow
+  - call: 'psql -d app'
+    expect: ask
+    rule: sql-in-shell-review
+  - call: 'mysql -u root'
+    expect: ask
+    rule: sql-in-shell-review
+  - call: 'sqlite3 data/app.db'
+    expect: ask
+    rule: sql-in-shell-review
+  - call: 'psql -d app -c "DROP TABLE users"'
+    expect: ask
+    rule: sql-in-shell-review
+  - call: 'psql -d app -c "DELETE FROM orders WHERE id = 1"'
+    expect: ask
+    rule: sql-in-shell-review
+  - call: 'mysql -u ro app -e "UPDATE users SET role = 1"'
+    expect: ask
+    rule: sql-in-shell-review
+  - call: 'psql -d app -c "SELECT 1; DROP TABLE users"'
+    expect: ask
+    rule: sql-in-shell-review
+  - call: 'psql -d app -c "SELECT id FROM users" ; rm -f /tmp/x'
+    expect: ask
+    rule: sql-in-shell-review
+  - call: "psql -d app -c \"SELECT 'admin' FROM users\""
+    expect: ask
+    rule: sql-in-shell-review
+  - call: 'psql -d app -c "\! id"'
+    expect: ask
+    rule: sql-in-shell-review
+  - call: 'psql -d app -f migration.sql'
+    expect: ask
+    rule: sql-in-shell-review
+  - call: 'echo "SELECT 1" | psql -d app'
+    expect: ask
+    rule: sql-in-shell-review
+  - call: 'psql -d app -c "SELECT 1" > out.txt'
+    expect: ask
+    rule: sql-in-shell-review
+  - call: 'mysql app < dump.sql'
+    expect: ask
+    rule: sql-in-shell-review
+  - call: 'sqlite3 app.db ".shell id"'
+    expect: ask
+    rule: sql-in-shell-review
+  - call: 'sqlite3 app.db "PRAGMA table_info(users)"'
+    expect: ask
+    rule: sql-in-shell-review
+  - call: 'psql -d app -c "SELECT 1 -- note"'
+    expect: ask
+    rule: sql-in-shell-review
+  - call: 'sqlcmd -S localhost -Q "EXEC xp_cmdshell whoami"'
+    expect: ask
+    rule: sql-in-shell-review
+  - call: 'git status'
+    expect: allow
+  - call: 'ls -la /tmp'
+    expect: allow

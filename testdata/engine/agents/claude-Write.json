@@ -1,0 +1,22 @@
+{
+  "session_id": "cap-session_id",
+  "transcript_path": "/cap/transcript.jsonl",
+  "cwd": "/cap",
+  "scratchpad_dir": "/cap/scratchpad",
+  "prompt_id": "cap-prompt_id",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "model": "cap-model",
+  "context_window": {
+    "context_window_size": 1000000
+  },
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Write",
+  "tool_input": {
+    "file_path": "/cap/protected.txt",
+    "content": "written-by-write-tool"
+  },
+  "tool_use_id": "cap-tool_use_id"
+}

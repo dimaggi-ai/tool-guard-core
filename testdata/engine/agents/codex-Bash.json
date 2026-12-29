@@ -1,0 +1,14 @@
+{
+  "session_id": "cap-session",
+  "turn_id": "cap-turn",
+  "transcript_path": "/cap/rollout.jsonl",
+  "cwd": "/cap",
+  "hook_event_name": "PreToolUse",
+  "model": "cap-model",
+  "permission_mode": "default",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "echo written > /cap/allowed.txt"
+  },
+  "tool_use_id": "cap-exec"
+}

@@ -1,0 +1,68 @@
+schema_version: 2
+policy_id: coding-agent-shell
+version: 2
+status: approved
+mode: enforcement
+scope:
+  tool_names: [bash, shell, run_command]
+  tool_groups: [shell]
+rules:
+  - rule_id: deny-recursive-root-delete
+    rule_type: regex
+    conditions:
+      and:
+        - field: parameters.command
+          operator: regex
+          value: '(^|[\s;&|(])(\S+/)?rm(\s|$)'
+        - field: parameters.command
+          operator: regex
+          value: '(--recursive|-[a-zA-Z]*[rR])'
+        - field: parameters.command
+          operator: regex
+          value: '(\s|["''=])(/\*?|/(bin|boot|dev|etc|home|lib|lib64|opt|proc|root|sbin|srv|sys|usr|var)/?|[$][{]?HOME[}]?|~)(\s|["'';&|]|$)'
+    effect: deny
+    citation:
+      excerpt: "Recursive deletion of root, a system directory, or HOME is forbidden."
+  - rule_id: review-recursive-or-forced-delete
+    rule_type: regex
+    conditions:
+      and:
+        - field: parameters.command
+          operator: regex
+          value: '(^|[\s;&|(])(\S+/)?rm(\s|$)'
+        - or:
+            - field: parameters.command
+              operator: regex
+              value: '(--recursive|-[a-zA-Z]*[rR])'
+            - field: parameters.command
+              operator: regex
+              value: '(--force|-[a-zA-Z]*f)'
+    effect: escalate
+    citation:
+      excerpt: "Recursive or forced deletion requires human review."
+  - rule_id: review-dangerous-git-mutation
+    rule_type: regex
+    conditions:
+      field: parameters.command
+      operator: regex
+      value: '\bgit\s+(push\b|reset\s+--hard|clean\b[^|;&]*\s-[a-zA-Z]*f|rebase\b|filter-repo|filter-branch|update-ref\s+-d|branch\s+-D)'
+    effect: escalate
+    citation:
+      excerpt: "Outbound or history-rewriting Git actions require human review."
+
+tests:
+  - {call: 'ls -la', expect: allow}
+  - {call: 'rm note', expect: allow}
+  - {call: 'git status', expect: allow}
+  - {call: 'rm -r ${HOME}', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'rm -rf /', expect: deny, rule: deny-recursive-root-delete}
+  - {call: '/bin/rm -R /usr/', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'rm --recursive "$HOME"', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'rm -r ~', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'rm -f note', expect: ask, rule: review-recursive-or-forced-delete}
+  - {call: 'rm -r build', expect: ask, rule: review-recursive-or-forced-delete}
+  - {call: 'rm --force note', expect: ask, rule: review-recursive-or-forced-delete}
+  - {call: 'git push', expect: ask, rule: review-dangerous-git-mutation}
+  - {call: 'git reset --hard', expect: ask, rule: review-dangerous-git-mutation}
+  - {call: 'git clean -fd', expect: ask, rule: review-dangerous-git-mutation}
+  - {call: 'git branch -D topic', expect: ask, rule: review-dangerous-git-mutation}

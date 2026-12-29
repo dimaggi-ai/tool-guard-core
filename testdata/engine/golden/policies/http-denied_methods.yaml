@@ -1,0 +1,34 @@
+{
+ "schema_version": 1,
+ "policy_id": "p",
+ "name": "http-denied_methods",
+ "version": 1,
+ "status": "approved",
+ "mode": "enforcement",
+ "scope": {
+  "intentionally_global": true
+ },
+ "rules": [
+  {
+   "rule_id": "r",
+   "name": "http-denied_methods",
+   "rule_type": "threshold",
+   "conditions": {
+    "http_classify": {
+     "url_field": "parameters.x",
+     "method_field": "parameters.a",
+     "require": {
+      "denied_methods": [
+       "POST"
+      ]
+     }
+    }
+   },
+   "effect": "deny",
+   "citation": {
+    "document_id": "d",
+    "excerpt": "Check input."
+   }
+  }
+ ]
+}

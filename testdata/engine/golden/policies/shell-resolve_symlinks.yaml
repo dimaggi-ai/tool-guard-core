@@ -1,0 +1,34 @@
+{
+ "schema_version": 1,
+ "policy_id": "p",
+ "name": "shell-resolve_symlinks",
+ "version": 1,
+ "status": "approved",
+ "mode": "enforcement",
+ "scope": {
+  "intentionally_global": true
+ },
+ "rules": [
+  {
+   "rule_id": "r",
+   "name": "shell-resolve_symlinks",
+   "rule_type": "threshold",
+   "conditions": {
+    "shell_classify": {
+     "field": "parameters.argv",
+     "require": {
+      "resolve_symlinks": true,
+      "denied_argv_paths": [
+       "/red", "/__golden__/other"
+      ]
+     }
+    }
+   },
+   "effect": "deny",
+   "citation": {
+    "document_id": "d",
+    "excerpt": "Check input."
+   }
+  }
+ ]
+}

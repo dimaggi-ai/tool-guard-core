@@ -1,0 +1,28 @@
+{
+ "schema_version": 1,
+ "policy_id": "p",
+ "name": "delta-ls",
+ "version": 1,
+ "status": "approved",
+ "mode": "enforcement",
+ "scope": {
+  "intentionally_global": true
+ },
+ "rules": [
+  {
+   "rule_id": "r",
+   "name": "delta-ls",
+   "rule_type": "threshold",
+   "conditions": {
+    "field": "parameters.x",
+    "operator": "eq",
+    "value": "a b"
+   },
+   "effect": "deny",
+   "citation": {
+    "document_id": "d",
+    "excerpt": "Check input."
+   }
+  }
+ ]
+}

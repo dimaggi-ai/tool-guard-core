@@ -1,0 +1,34 @@
+{
+ "schema_version": 1,
+ "policy_id": "p",
+ "name": "write-denied_path_prefixes",
+ "version": 1,
+ "status": "approved",
+ "mode": "enforcement",
+ "scope": {
+  "intentionally_global": true
+ },
+ "rules": [
+  {
+   "rule_id": "r",
+   "name": "write-denied_path_prefixes",
+   "rule_type": "threshold",
+   "conditions": {
+    "write_classify": {
+     "path_field": "parameters.path",
+     "content_field": "parameters.x",
+     "require": {
+      "denied_path_prefixes": [
+       "/red"
+      ]
+     }
+    }
+   },
+   "effect": "deny",
+   "citation": {
+    "document_id": "d",
+    "excerpt": "Check input."
+   }
+  }
+ ]
+}

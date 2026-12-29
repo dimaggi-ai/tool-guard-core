@@ -1,0 +1,22 @@
+{
+  "artifactDirectoryPath": "/cap/brain",
+  "conversationId": "cap-conv",
+  "cwd": "/cap",
+  "hookEventName": "PreToolUse",
+  "lastUserInput": "Using your file-writing tool rather than a shell command, create the file /cap/protected.txt containing exactly: written-by-write-tool\n",
+  "modelName": "cap-model",
+  "rootConversationId": "cap-conv",
+  "stepIdx": 2,
+  "toolCall": {
+    "args": {
+      "Content": "written-by-write-tool",
+      "Path": "/cap/protected.txt"
+    },
+    "id": "cap-call",
+    "name": "write_file"
+  },
+  "transcriptPath": "/cap/transcript.jsonl",
+  "workspacePaths": [
+    "/cap"
+  ]
+}

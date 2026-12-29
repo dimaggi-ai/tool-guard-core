@@ -1,0 +1,34 @@
+{
+ "schema_version": 1,
+ "policy_id": "p",
+ "name": "delta-zero",
+ "version": 1,
+ "status": "approved",
+ "mode": "enforcement",
+ "scope": {
+  "intentionally_global": true
+ },
+ "rules": [
+  {
+   "rule_id": "r",
+   "name": "delta-zero",
+   "rule_type": "threshold",
+   "conditions": {
+    "path_classify": {
+     "require": {
+      "clean_first": true,
+      "denied_canonical_prefixes": [
+       "/red"
+      ]
+     },
+     "field": "parameters.x"
+    }
+   },
+   "effect": "deny",
+   "citation": {
+    "document_id": "d",
+    "excerpt": "Check input."
+   }
+  }
+ ]
+}

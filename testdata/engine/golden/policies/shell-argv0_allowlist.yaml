@@ -1,0 +1,33 @@
+{
+ "schema_version": 1,
+ "policy_id": "p",
+ "name": "shell-argv0_allowlist",
+ "version": 1,
+ "status": "approved",
+ "mode": "enforcement",
+ "scope": {
+  "intentionally_global": true
+ },
+ "rules": [
+  {
+   "rule_id": "r",
+   "name": "shell-argv0_allowlist",
+   "rule_type": "threshold",
+   "conditions": {
+    "shell_classify": {
+     "field": "parameters.argv",
+     "require": {
+      "argv0_allowlist": [
+       "ls"
+      ]
+     }
+    }
+   },
+   "effect": "deny",
+   "citation": {
+    "document_id": "d",
+    "excerpt": "Check input."
+   }
+  }
+ ]
+}

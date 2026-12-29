@@ -1,0 +1,33 @@
+{
+ "schema_version": 1,
+ "policy_id": "p",
+ "name": "path-allowed_canonical_prefixes",
+ "version": 1,
+ "status": "approved",
+ "mode": "enforcement",
+ "scope": {
+  "intentionally_global": true
+ },
+ "rules": [
+  {
+   "rule_id": "r",
+   "name": "path-allowed_canonical_prefixes",
+   "rule_type": "threshold",
+   "conditions": {
+    "path_classify": {
+     "field": "parameters.path",
+     "require": {
+      "allowed_canonical_prefixes": [
+       "/blue"
+      ]
+     }
+    }
+   },
+   "effect": "deny",
+   "citation": {
+    "document_id": "d",
+    "excerpt": "Check input."
+   }
+  }
+ ]
+}

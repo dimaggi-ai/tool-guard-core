@@ -1,0 +1,28 @@
+{
+ "schema_version": 1,
+ "policy_id": "p",
+ "name": "regex",
+ "version": 1,
+ "status": "approved",
+ "mode": "enforcement",
+ "scope": {
+  "intentionally_global": true
+ },
+ "rules": [
+  {
+   "rule_id": "r",
+   "name": "regex",
+   "rule_type": "threshold",
+   "conditions": {
+    "field": "parameters.x",
+    "operator": "regex",
+    "value": "^b"
+   },
+   "effect": "deny",
+   "citation": {
+    "document_id": "d",
+    "excerpt": "Check input."
+   }
+  }
+ ]
+}

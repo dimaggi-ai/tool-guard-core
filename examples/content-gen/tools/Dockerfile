@@ -1,17 +1,10 @@
 # syntax=docker/dockerfile:1.6
-FROM golang:1.27.5-bookworm AS build
-WORKDIR /src
-COPY go.mod go.sum ./
-RUN go mod download
-COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' \
-    -o /out/content-gen-tools ./examples/content-gen/tools
-
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM python:3.10-slim-bookworm
+WORKDIR /app
+COPY examples/content-gen/tools/main.py /app/main.py
 LABEL org.opencontainers.image.title="content-gen-tools (mock)"
 LABEL org.opencontainers.image.description="Mock generative-AI tools for the content-gen demo bundle"
-COPY --from=build /out/content-gen-tools /usr/local/bin/content-gen-tools
-USER nonroot:nonroot
+USER 65532:65532
 EXPOSE 18091
-ENTRYPOINT ["/usr/local/bin/content-gen-tools"]
+ENTRYPOINT ["python3", "/app/main.py"]
 CMD ["-listen=:18091"]

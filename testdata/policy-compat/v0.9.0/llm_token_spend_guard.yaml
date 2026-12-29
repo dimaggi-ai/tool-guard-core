@@ -5,6 +5,10 @@
 #
 # Cross-cutting scope: empty tool_names + empty tool_groups would lint as
 # policy-scope-leak, so we name the broadest sensible group instead.
+#
+# All three rules below use strict `gt` (>) comparisons, so values equal to
+# the limit ($50/h, $300/day, 10,000,000 tokens/day) are allowed and only
+# values strictly above the limit trigger.
 schema_version: 1
 policy_id: pol-llm-token-spend-guard
 name: llm-token-spend-guard

@@ -1,0 +1,32 @@
+{
+ "schema_version": 1,
+ "policy_id": "p",
+ "name": "delta-path-length",
+ "version": 1,
+ "status": "approved",
+ "mode": "enforcement",
+ "scope": {
+  "intentionally_global": true
+ },
+ "rules": [
+  {
+   "rule_id": "r",
+   "name": "delta-path-length",
+   "rule_type": "threshold",
+   "conditions": {
+    "path_classify": {
+     "require": {
+      "clean_first": true,
+      "max_path_length": 5
+     },
+     "field": "parameters.x"
+    }
+   },
+   "effect": "deny",
+   "citation": {
+    "document_id": "d",
+    "excerpt": "Check input."
+   }
+  }
+ ]
+}

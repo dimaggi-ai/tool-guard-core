@@ -1,0 +1,108 @@
+{
+ "schema_version": 1,
+ "policy_id": "p",
+ "name": "names with a dot",
+ "version": 1,
+ "status": "approved",
+ "mode": "enforcement",
+ "scope": {
+  "intentionally_global": true
+ },
+ "rules": [
+  {
+   "rule_id": "member",
+   "name": "member",
+   "rule_type": "threshold",
+   "conditions": {
+    "field": "parameters.a.b",
+    "operator": "eq",
+    "value": "inside"
+   },
+   "effect": "flag",
+   "citation": {
+    "document_id": "d",
+    "excerpt": "e"
+   }
+  },
+  {
+   "rule_id": "present",
+   "name": "present",
+   "rule_type": "threshold",
+   "conditions": {
+    "field": "parameters.a.b",
+    "operator": "exists",
+    "value": true
+   },
+   "effect": "flag",
+   "citation": {
+    "document_id": "d",
+    "excerpt": "e"
+   }
+  },
+  {
+   "rule_id": "unequal",
+   "name": "unequal",
+   "rule_type": "threshold",
+   "conditions": {
+    "field": "parameters.a.b",
+    "operator": "neq",
+    "value": "key"
+   },
+   "effect": "flag",
+   "citation": {
+    "document_id": "d",
+    "excerpt": "e"
+   }
+  },
+  {
+   "rule_id": "without",
+   "name": "without",
+   "rule_type": "threshold",
+   "conditions": {
+    "field": "parameters.a.b",
+    "operator": "not_contains",
+    "value": "inside"
+   },
+   "effect": "flag",
+   "citation": {
+    "document_id": "d",
+    "excerpt": "e"
+   }
+  },
+  {
+   "rule_id": "claim",
+   "name": "claim",
+   "rule_type": "threshold",
+   "conditions": {
+    "field": "context.agent_supplied.a.b",
+    "operator": "eq",
+    "value": "inside"
+   },
+   "effect": "flag",
+   "citation": {
+    "document_id": "d",
+    "excerpt": "e"
+   }
+  },
+  {
+   "rule_id": "target",
+   "name": "target",
+   "rule_type": "threshold",
+   "conditions": {
+    "write_classify": {
+     "path_field": "parameters.a.b",
+     "require": {
+      "denied_path_prefixes": [
+       "/closed"
+      ]
+     }
+    }
+   },
+   "effect": "deny",
+   "citation": {
+    "document_id": "d",
+    "excerpt": "e"
+   }
+  }
+ ]
+}

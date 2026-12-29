@@ -29,9 +29,9 @@ LISTEN="127.0.0.1:19090"
 
 echo "→ starting tg-proxy for '$BUNDLE' on $LISTEN"
 "$PROXY_BIN" -listen "$LISTEN" -policy-dir "$POLICY_DIR" -audit-log "$AUDIT_LOG" \
-  > "/tmp/tg-proxy-$BUNDLE.log" 2>&1 &
+  > "$AUDIT_LOG.proxy.log" 2>&1 &
 PROXY_PID=$!
-cleanup() { kill "$PROXY_PID" 2>/dev/null || true; rm -f "$AUDIT_LOG"; }
+cleanup() { kill "$PROXY_PID" 2>/dev/null || true; wait "$PROXY_PID" 2>/dev/null || true; rm -f "$AUDIT_LOG" "$AUDIT_LOG.lock" "$AUDIT_LOG.proxy.log"; }
 trap cleanup EXIT
 
 echo "→ waiting for /readyz"
@@ -41,7 +41,7 @@ for _ in $(seq 1 50); do
   sleep 0.2
 done
 if [ "$ready" != 1 ]; then
-  echo "tg-proxy never became ready; log:"; cat "/tmp/tg-proxy-$BUNDLE.log"; exit 1
+  echo "tg-proxy never became ready; log:"; cat "$AUDIT_LOG.proxy.log"; exit 1
 fi
 
 echo "→ running $BUNDLE assertion suite"

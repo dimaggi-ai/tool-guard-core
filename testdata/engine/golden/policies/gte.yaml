@@ -1,0 +1,28 @@
+{
+ "schema_version": 1,
+ "policy_id": "p",
+ "name": "gte",
+ "version": 1,
+ "status": "approved",
+ "mode": "enforcement",
+ "scope": {
+  "intentionally_global": true
+ },
+ "rules": [
+  {
+   "rule_id": "r",
+   "name": "gte",
+   "rule_type": "threshold",
+   "conditions": {
+    "field": "parameters.x",
+    "operator": "gte",
+    "value": 2
+   },
+   "effect": "deny",
+   "citation": {
+    "document_id": "d",
+    "excerpt": "Check input."
+   }
+  }
+ ]
+}
