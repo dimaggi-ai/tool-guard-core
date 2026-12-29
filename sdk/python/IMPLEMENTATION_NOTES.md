@@ -8,62 +8,16 @@ Tool Guard Core, shipped at `sdk/python/`. It turns the doc-pattern-only
 LangChain/AutoGen/native
 snippets in `docs/integration.md` into shipped, tested, importable code.
 
-## File list
+## Tests
 
-```
-sdk/python/
-├── toolguard/
-│   ├── __init__.py            — public exports
-│   ├── types.py               — dataclasses mirroring Go pkg/domain contracts
-│   ├── client.py              — ToolGuard (CLI + proxy backends)
-│   ├── errors.py              — ToolDenied / ToolEscalated
-│   └── adapters/
-│       ├── __init__.py
-│       ├── langchain.py       — ToolGuardCallbackHandler (BaseCallbackHandler)
-│       ├── autogen.py         — guarded() decorator + register_guarded()
-│       ├── native.py          — guard_tool_calls() (OpenAI + Anthropic)
-│       └── mcp.py             — guard_mcp_tool() decorator
-├── tests/
-│   ├── __init__.py
-│   ├── test_types.py          — JSON round-trip / field-name contract
-│   ├── test_client.py         — CLI mode (exit codes) + proxy mode (httpx mock)
-│   ├── test_langchain.py      — allow/deny/escalate through callback handler
-│   ├── test_autogen.py        — guarded() decorator allow/deny/escalate
-│   ├── test_native.py         — guard_tool_calls() OpenAI + Anthropic shapes
-│   ├── test_mcp.py            — guard_mcp_tool() decorator
-│   ├── test_coverage_extras.py — targeted gap-filling for 90%+ coverage
-│   └── test_contract.py       — real engine contract (builds tg from source)
-├── pyproject.toml             — package metadata; core dep: httpx
-├── README.md                  — per-framework usage examples
-└── IMPLEMENTATION_NOTES.md    — this file
-```
-
-Plus changes in the repo root:
-- `CHANGELOG.md` — entry under `[0.5.0]`
-- `Makefile` — `sdk-test:` target
-- `docs/integration.md` — sections 3.2–3.4 replaced with SDK usage
-
-## Test results
-
-```
-135 passed, 0 failed
-Total coverage: 94.82%  (exceeds the 90% gate)
-```
-
-Post-review update: 2 more passed since the initial 133 — added
-`test_real_dispatcher_propagates_deny` and `test_init_sets_raise_error`
-in `test_langchain.py` (see "Deferred / known gaps" — this closes the
-gap that let the `raise_error` bug ship past the original 133).
-
-Run:
-```bash
-cd sdk/python && .venv/bin/python -m pytest tests/ --cov-fail-under=90 -q
-```
+`make sdk-test` builds the programs, installs the client with its `dev`
+extra and runs the tests in `sdk/python/tests`. The run fails below 90%
+coverage. `test_contract.py` checks the client against the built `tg`.
+`.github/workflows/ci.yml` runs the same target with Python 3.10 and 3.12.
 
 ## JSON field names mirrored (for spot-check)
 
-These are verbatim copies of the Go `json:"..."` struct tags from
-`pkg/domain/envelope.go` and `pkg/domain/trace.go`:
+These fields use the names in the [HTTP API](../../api/openapi.yaml).
 
 **ActionEnvelope**:
 `envelope_id`, `timestamp`, `agent_id`, `session_id`, `org_id`,
@@ -95,7 +49,7 @@ These are verbatim copies of the Go `json:"..."` struct tags from
 **SessionStateContext**: `cumulative_amount`, `actions_in_session`,
 `escalations_in_session`, `denied_in_session`, `tool_sequence`, `amount_trajectory`
 
-**EvaluationResult** (trace.go:165):
+**EvaluationResult**
 `decision`, `action_taken`, `decision_reason`, `effective_mode`,
 `policies_matched`, `rules_evaluated`, `rules_triggered`,
 `rule_results`, `primary_citation`, `is_near_miss`, `suggested_response`
@@ -112,16 +66,16 @@ These are verbatim copies of the Go `json:"..."` struct tags from
 
 `tg evaluate` reads one policy set (`-policy FILE` or `-policy-dir DIR`) and
 one envelope JSON (`-call`) per invocation. The SDK writes the envelope to a
-temp file and passes its configured policy file or directory to the Go engine
+temp file and passes its configured policy file or directory to `tg evaluate`
 in one call. Evaluating the complete set together preserves mixed
-shadow/enforcement behavior exactly instead of approximating it in Python.
+shadow/enforcement behavior exactly.
 
-Exit-code contract (from `cmd/tg/main.go` cmdEvaluate):
-- `0` → allowed / allowed_shadow
-- `3` → denied
-- `4` → escalated
-- `1` → internal error (raises `RuntimeError`)
-- `2` → usage error (raises `RuntimeError`)
+See the [CLI exit codes](../../docs/cli-reference.md#exit-codes).
+- `0`: allowed / allowed_shadow
+- `3`: denied
+- `4`: escalated
+- `1`: internal error (raises `RuntimeError`)
+- `2`: usage error (raises `RuntimeError`)
 
 ## Framework / integration_type stamps
 
@@ -133,27 +87,11 @@ Exit-code contract (from `cmd/tg/main.go` cmdEvaluate):
 | Native OpenAI/Anthropic | `"sdk"` | `"sdk"` |
 | MCP | `"mcp"` | `"mcp_proxy"` |
 
-These match the Go constants (`domain.Framework*`, `domain.IntegrationType*`).
+The engine passes these values on unchanged.
 
-## Deferred / known gaps
+## Known gaps
 
-- **`adapters/langchain.py` line 78–82, 104**: The `on_tool_start` error
-  case when input_str is a non-string type (line 104) and the `except`
-  branch for json.loads failure (lines 77–82) are hard to trigger with
-  simple unit tests.  Covered at 78%; would reach ~85% with integration
-  tests using a real LangChain chain.  Full coverage requires installing
-  langchain-core, which is an optional dep not in the test matrix.
-
-- **`adapters/autogen.py` line 71**: The positional-args path (`_args`
-  key) is an edge case; AutoGen always passes kwargs.  At 93%.
-
-- **`client.py` lines 267–268**: The `httpx.ImportError` message path
-  is not covered because httpx is always installed in the test venv.
-  At 96%.
-
-- **Async adapters**: LangGraph's async tool call path (using
-  `on_tool_start_async`) is not yet implemented.  The synchronous handler
-  covers 95% of real LangChain usage.
-
-- **Go CI integration**: done — `.github/workflows/ci.yml` now has an
-  `sdk-python` job (Python 3.10 + 3.12 matrix) running `make sdk-test`.
+- LangGraph's asynchronous tool calls (`on_tool_start_async`) have no
+  adapter yet.
+- The AutoGen adapter passes positional arguments under the key `_args`.
+  A rule on a named parameter does not see them.

@@ -2,9 +2,9 @@
 toolguard.client — ToolGuard client: CLI and proxy backends.
 
 CLI mode  — shells out to ``tg evaluate -policy|-policy-dir ... -call <tmpfile>``.
-            A policy directory is evaluated as one set by the Go engine so
+            A policy directory is evaluated as one set by the engine so
             mixed shadow/enforcement semantics match the proxy exactly.
-            Exit-code contract (from cmd/tg/main.go):
+            Exit codes:
               0 → allowed / allowed_shadow
               3 → denied
               4 → escalated
@@ -20,7 +20,7 @@ before calling the client.
 """
 from __future__ import annotations
 
-import glob
+from pathlib import Path
 import json
 import os
 import subprocess
@@ -41,12 +41,28 @@ from toolguard.types import (
 )
 
 
-# Exit code → Decision (cmd/tg/main.go, cmdEvaluate)
-_EXITCODE_DECISION: dict[int, str] = {
-    0: Decision.ALLOWED,
-    3: Decision.DENIED,
-    4: Decision.ESCALATED,
-}
+def _checked(result: EvaluationResult, status: int) -> EvaluationResult:
+    # A shadow rule can make the recorded decision stricter than the
+    # enforced action. A plain allow, however, always has an allow decision.
+    action = result.action_taken
+    effects = (Decision.ALLOWED, Decision.FLAGGED, Decision.ESCALATED, Decision.DENIED)
+    if result.decision not in effects or (
+        action != ActionTaken.ALLOWED_SHADOW and (
+            action not in effects
+            or effects.index(action) > effects.index(result.decision)
+            or (action == ActionTaken.ALLOWED and result.decision != Decision.ALLOWED)
+        )
+    ):
+        raise ValueError("Evaluation decision and action disagree")
+    if action == ActionTaken.ESCALATED:
+        expected = (4, 202)
+    elif action == ActionTaken.DENIED:
+        expected = (3, 200, 403)
+    else:
+        expected = (0, 200)
+    if status not in expected:
+        raise ValueError(f"Evaluation action disagrees with status {status}")
+    return result
 
 
 class ToolGuard:
@@ -148,24 +164,7 @@ class ToolGuard:
             context=context,
             envelope_id=envelope_id,
         )
-        # Branch on action_taken, NOT decision. In shadow mode the engine
-        # keeps decision="denied"/"escalated" (what WOULD have happened)
-        # but action_taken="allowed_shadow" (what actually happened —
-        # shadow mode never enforces) — see pkg/engine/effects.go. Branching
-        # on `decision` made a shadow-mode deployment enforce through the
-        # SDK when it should only observe; in enforcement mode action_taken
-        # mirrors decision for denied/escalated anyway, so this doesn't
-        # change enforcement-mode behavior.
-        #
-        # Allowlist, not denylist: only these three action_taken values
-        # let the call proceed; anything else — including a future engine
-        # value this SDK version doesn't recognize yet — raises ToolDenied.
-        # A denylist (raise only on the values we know about, proceed on
-        # everything else) would silently allow an unrecognized value
-        # through, which is exactly backwards for a governance layer.
-        # adapters/native.py already used an allowlist here; this brings
-        # evaluate() — and therefore autogen.py/mcp.py, which call it — to
-        # the same posture instead of leaving them on the weaker one.
+        # Shadow decisions record what would have happened. Only the action governs dispatch.
         if result.action_taken in (
             ActionTaken.ALLOWED,
             ActionTaken.ALLOWED_SHADOW,
@@ -193,7 +192,7 @@ class ToolGuard:
         envelope_id: Optional[str] = None,
     ) -> EvaluationResult:
         """
-        Like :meth:`evaluate` but never raises — always returns the result.
+        Return denials and escalations as results. Backend errors still raise.
         Use this when you want to inspect the decision yourself.
         """
         envelope = self._build_envelope(
@@ -243,15 +242,27 @@ class ToolGuard:
     # ------------------------------------------------------------------
 
     def _evaluate_cli(self, envelope: ActionEnvelope) -> EvaluationResult:
-        policy_files = self._resolve_policy_files()
-        if not policy_files:
-            # No policies loaded → allow by convention (mirrors tg-proxy
-            # fail-open default when no policies are present without -fail-closed).
+        if self.policy_dir is not None:
+            folder = Path(self.policy_dir)
+            if not self.policy_dir or not folder.is_dir():
+                raise ValueError(f"Invalid policy directory: {self.policy_dir!r}")
+            files = [p for p in folder.iterdir() if p.suffix in (".yaml", ".yml") and p.is_file()]
+            policy_args = ["-policy-dir", self.policy_dir]
+        elif self.policy_file is not None:
+            files = [Path(self.policy_file)]
+            policy_args = ["-policy", self.policy_file]
+        else:
             return EvaluationResult(
                 decision=Decision.ALLOWED,
                 action_taken=ActionTaken.ALLOWED,
                 decision_reason="No policies configured",
             )
+
+        if not files:
+            raise ValueError(f"No policy files in {self.policy_dir}")
+        for path in files:
+            if not path.is_file() or not path.read_bytes().strip():
+                raise ValueError(f"Missing or empty policy file: {path}")
 
         with tempfile.NamedTemporaryFile(
             suffix=".json", mode="w", delete=False, encoding="utf-8"
@@ -260,10 +271,6 @@ class ToolGuard:
             call_path = f.name
 
         try:
-            if self.policy_dir:
-                policy_args = ["-policy-dir", self.policy_dir]
-            else:
-                policy_args = ["-policy", policy_files[0]]
             return self._run_tg_evaluate(policy_args, call_path)
         finally:
             try:
@@ -271,83 +278,22 @@ class ToolGuard:
             except OSError:
                 pass
 
-    def _resolve_policy_files(self) -> list[str]:
-        """Return sorted list of policy YAML paths to evaluate against."""
-        if self.policy_dir:
-            files = sorted(
-                glob.glob(os.path.join(self.policy_dir, "*.yaml"))
-                + glob.glob(os.path.join(self.policy_dir, "*.yml"))
-            )
-            return files
-        if self.policy_file and os.path.isfile(self.policy_file):
-            return [self.policy_file]
-        return []
-
     def _run_tg_evaluate(
         self, policy_args: list[str], call_path: str
     ) -> EvaluationResult:
-        """
-        Shell out to ``tg evaluate <policy_args> -call <call_path>``.
-
-        Returns an EvaluationResult parsed from stdout JSON.
-        Falls back to mapping the exit code when stdout is empty or
-        unparseable (e.g. engine compiled without a matching policy).
-        """
         cmd = [self.tg_bin, "evaluate", *policy_args, "-call", call_path]
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-        )
-
-        # 1 = internal error, 2 = usage error — propagate as RuntimeError
-        if proc.returncode in (1, 2):
-            raise RuntimeError(
-                f"tg evaluate exited {proc.returncode}: {proc.stderr.strip()}"
-            )
-
-        # Parse the JSON result printed to stdout
-        stdout = proc.stdout.strip()
-        if stdout:
-            try:
-                data = json.loads(stdout)
-                return EvaluationResult.from_dict(data)
-            except (json.JSONDecodeError, TypeError) as exc:
-                if proc.returncode not in _EXITCODE_DECISION:
-                    # Unparseable stdout AND an exit code we don't
-                    # recognize — no principled decision to fall back to.
-                    # Fail closed: raise, don't guess ALLOWED. See the
-                    # comment below for why this branch exists at all.
-                    raise RuntimeError(
-                        f"tg evaluate exited {proc.returncode} with "
-                        f"unparseable stdout — cannot determine a decision "
-                        f"(fail-closed): {stdout[:500]!r}"
-                    ) from exc
-                # Known exit code, just no/bad stdout for it — fall through
-                # to the exit-code fallback below, same as the empty-stdout
-                # case.
-
-        # Fallback: map exit code → decision. Only trusted for the exit
-        # codes cmd/tg/main.go's cmdEvaluate actually documents (0/3/4;
-        # 1/2 already raised above). Any OTHER code — a signal kill, OOM,
-        # a future new exit code the Go CLI adds that this dict doesn't
-        # know about yet — has no principled decision to fall back to, so
-        # this fails closed (raises) instead of defaulting to ALLOWED.
-        # This used to default unknown codes to ALLOWED, which is exactly
-        # the class of bug the 0.5.0 Go-side work ("fail-closed evaluator
-        # errors") was about closing — the SDK reintroduced it in Python.
-        if proc.returncode not in _EXITCODE_DECISION:
-            raise RuntimeError(
-                f"tg evaluate exited unexpected code {proc.returncode} "
-                f"(not 0, 1, 2, 3, or 4) — fail-closed: cannot determine "
-                f"a decision. stderr: {proc.stderr.strip()!r}"
-            )
-        decision = _EXITCODE_DECISION[proc.returncode]
-        return EvaluationResult(decision=decision, action_taken=decision)
-
-    # ------------------------------------------------------------------
-    # Proxy backend  (POST /evaluate)
-    # ------------------------------------------------------------------
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode not in (0, 3, 4):
+            raise RuntimeError(f"tg evaluate exited {proc.returncode}: {proc.stderr.strip()}")
+        try:
+            result = EvaluationResult.from_dict(json.loads(proc.stdout))
+        except (ValueError, TypeError, AttributeError) as exc:
+            # A failure code can still stop a call if the result was lost.
+            if proc.returncode == 0:
+                raise RuntimeError("tg evaluate returned no readable result") from exc
+            decision = Decision.DENIED if proc.returncode == 3 else Decision.ESCALATED
+            return EvaluationResult(decision=decision, action_taken=decision)
+        return _checked(result, proc.returncode)
 
     def _evaluate_proxy(self, envelope: ActionEnvelope) -> EvaluationResult:
         try:
@@ -364,5 +310,10 @@ class ToolGuard:
             json=payload,
             timeout=5.0,
         )
+        if resp.status_code == 403:
+            try:
+                return _checked(EvaluationResult.from_dict(resp.json()), 403)
+            except (ValueError, TypeError, AttributeError):
+                pass
         resp.raise_for_status()
-        return EvaluationResult.from_dict(resp.json())
+        return _checked(EvaluationResult.from_dict(resp.json()), resp.status_code)

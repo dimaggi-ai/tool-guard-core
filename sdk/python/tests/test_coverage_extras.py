@@ -337,16 +337,12 @@ class TestClientEdgePaths:
             org_id="o",
         )
 
-    def test_fallback_when_stdout_empty_exit_0(self, tmp_path):
-        """Empty stdout with exit 0 → allowed fallback."""
+    @pytest.mark.parametrize("stdout", ["", "garbage", "null", "[]", "{}"])
+    def test_exit_zero_needs_result(self, tmp_path, stdout):
         client = self._make_cli_client(tmp_path)
-        proc = MagicMock()
-        proc.returncode = 0
-        proc.stdout = ""
-        proc.stderr = ""
-        with patch("subprocess.run", return_value=proc):
-            result = client.evaluate_raw("search", {})
-        assert result.decision == Decision.ALLOWED
+        proc = MagicMock(returncode=0, stdout=stdout)
+        with patch("subprocess.run", return_value=proc), pytest.raises(RuntimeError):
+            client.evaluate_raw("search", {})
 
     def test_fallback_when_stdout_invalid_json_exit_3(self, tmp_path):
         """Invalid JSON stdout with exit 3 → denied fallback."""
@@ -358,17 +354,6 @@ class TestClientEdgePaths:
         with patch("subprocess.run", return_value=proc):
             result = client.evaluate_raw("issue_refund", {"amount": 1000})
         assert result.decision == Decision.DENIED
-
-    def test_policy_file_not_found_returns_allowed(self, tmp_path):
-        """If policy_file doesn't exist, _resolve_policy_files returns []."""
-        client = ToolGuard(
-            mode="cli",
-            policy_file="/nonexistent/policy.yaml",
-            agent_id="a",
-            org_id="o",
-        )
-        result = client.evaluate_raw("search", {})
-        assert result.decision == Decision.ALLOWED
 
     def test_proxy_mode_raises_on_http_error(self):
         """httpx HTTPStatusError propagates from _evaluate_proxy."""
