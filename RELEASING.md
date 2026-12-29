@@ -44,19 +44,19 @@ Check out the exact remote main commit. Keep the tag local until every
 check passes. The SDK derives its version from that tag.
 
 ```sh
-git fetch origin --tags
-git switch --detach origin/main
-make test lint integration policies sdk-test
-python3 scripts/agents-check.py verify
-git tag -a vX.Y.Z -m "Tool Guard Core vX.Y.Z"
-bash scripts/snapshot-policies.sh --check
-bash scripts/verify-reproducible.sh .git/reproducible --release
-bash scripts/verify-python-reproducible.sh dist/python
-python -m twine check dist/python/*
-python scripts/verify-python-dist.py dist/python --expected-version X.Y.Z
-git fetch origin main
-bash scripts/verify-release-tag-head.sh vX.Y.Z origin/main
-git push origin vX.Y.Z
+git fetch origin --tags \
+  && git switch --detach origin/main \
+  && make test lint integration policies sdk-test \
+  && python3 scripts/agents-check.py verify \
+  && git tag -a vX.Y.Z -m "Tool Guard Core vX.Y.Z" \
+  && bash scripts/snapshot-policies.sh --check \
+  && bash scripts/verify-reproducible.sh .git/reproducible --release \
+  && bash scripts/verify-python-reproducible.sh dist/python \
+  && python -m twine check dist/python/* \
+  && python scripts/verify-python-dist.py dist/python --expected-version X.Y.Z \
+  && git fetch origin main \
+  && bash scripts/verify-release-tag-head.sh vX.Y.Z origin/main \
+  && git push origin vX.Y.Z
 ```
 
 The workflow checks the tag and agent evidence, runs CI and the policy

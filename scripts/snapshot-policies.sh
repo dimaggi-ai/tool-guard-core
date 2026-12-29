@@ -10,6 +10,10 @@ snapshot() {
   dest=testdata/policy-compat/$1
 }
 if [[ ${1:-} == --check ]]; then
+  if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
+    echo "shallow repository: fetch full history and tags before running --check" >&2
+    exit 2
+  fi
   tags=$(git tag --merged HEAD -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v '^v0\.1\.')
   for tag in $tags; do
     snapshot "$tag" "$tag"
