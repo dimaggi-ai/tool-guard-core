@@ -7,9 +7,9 @@ It opens the new file with the C engine before replacing the active copy.
 The proxy prepares its own rules in memory. See the
 [HTTP and log requirements](operating.md#proxy).
 
-Cargo links the C [entry point](../engine/src/main.c) with the engine
+Cargo links the C [entry point](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/engine/src/main.c) with the engine
 for the `tg-hook` binary in release archives. The
-[build script](../crates/tg-hook/build.rs) compiles that entry point.
+[build script](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/crates/tg-hook/build.rs) compiles that entry point.
 
 Keep write access to the installation restricted. A checksum alone cannot
 authenticate the author. The [engine reference](engine.md) describes
@@ -34,7 +34,7 @@ at the end. See [verification and export](audit-export.md).
 Save this as `check.c`. It reads a prepared file on standard input and
 prints the outcome of a refund request. This policy needs no host callbacks.
 For file checks and plug-ins supply the callbacks in
-[tg_host](../engine/include/tg_engine.h). The caller handles logging.
+[tg_host](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/engine/include/tg_engine.h). The caller handles logging.
 
 ```c
 #include <stdio.h>

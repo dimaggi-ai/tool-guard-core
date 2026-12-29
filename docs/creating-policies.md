@@ -381,7 +381,7 @@ counts as a target, also the source of `cp`, `mv` and `ln`.
   `sudo`, `env` and `xargs` and reads shell `-c` arguments and `eval` text.
   If a variable names the program, as in `$SUDO rm file`, it looks for a
   known command in the next words.
-  The [shell definitions](../crates/tg-policy/agents/shell.json) list the names.
+  The [shell definitions](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/crates/tg-policy/agents/shell.json) list the names.
 - The words of a `for` loop count as targets if a command between `do`
   and `done` changes files and uses the loop variable. A name built from
   them, such as `$dir/$file`, counts once for every combination.
@@ -465,7 +465,7 @@ function lists. Use `in_shell.yaml` for shell clients. These files replace
 A prepared file holds at most 64 MiB, 4,096 policies, 65,536 rules, 4,096
 fields and 64 plug-ins. One pattern can have 262,144 steps, all patterns
 together 1,048,576. A letter or a character class is one step, and `x{200}`
-counts as 200. The [format header](../engine/include/tg_format.h) lists the
+counts as 200. The [format header](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/engine/include/tg_format.h) lists the
 remaining limits.
 `tg lint` and `tg apply` report a policy above a limit.
 

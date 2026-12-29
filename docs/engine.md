@@ -5,13 +5,13 @@ them against a JSON object. A host supplies any operating system access.
 
 ## Ownership
 
-- [tg-policy](../crates/tg-policy/src/compile/mod.rs) turns YAML, installation
-  settings and [agent definitions](../crates/tg-policy/agents) into bytes.
+- [tg-policy](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/crates/tg-policy/src/compile/mod.rs) turns YAML, installation
+  settings and [agent definitions](https://github.com/dimaggi-ai/tool-guard-core/tree/v0.9.0/crates/tg-policy/agents) into bytes.
   The CLI writes a prepared file or passes the bytes directly to the binding.
-- [tg-engine](../crates/tg-engine/src/lib.rs) owns an aligned copy for Rust.
-  The proxy keeps this engine in memory. [tg-audit](../crates/tg-audit/src)
+- [tg-engine](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/crates/tg-engine/src/lib.rs) owns an aligned copy for Rust.
+  The proxy keeps this engine in memory. [tg-audit](https://github.com/dimaggi-ai/tool-guard-core/tree/v0.9.0/crates/tg-audit/src)
   handles proxy records, verification and export.
-- The library in [engine/src](../engine/src) does no I/O. It uses caller
+- The library in [engine/src](https://github.com/dimaggi-ai/tool-guard-core/tree/v0.9.0/engine/src) does no I/O. It uses caller
   storage and automatic variables, with no heap allocation, recursion or
   writable global state. The hook adds process I/O, a timer, plug-in
   execution and an audit writer. Its platform adapters are `os_posix.c`
@@ -19,7 +19,7 @@ them against a JSON object. A host supplies any operating system access.
 
 ## Prepared rules file
 
-[tg_format.h](../engine/include/tg_format.h) defines format 2. Each word is
+[tg_format.h](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/engine/include/tg_format.h) defines format 2. Each word is
 a little-endian unsigned 32-bit integer. `TG_NONE` is 0xffffffff.
 The file length and section offsets are multiples of four bytes.
 
@@ -67,10 +67,10 @@ of TOOLS and points to a root node. Its last three members are answers.
 
 ### Validation
 
-[`tg_open`](../engine/src/open.c) checks alignment, header identity, length,
+[`tg_open`](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/engine/src/open.c) checks alignment, header identity, length,
 section bounds, overlap and checksum before exposing a policy. It requires
 one settings record, at least eight fixed fields and `envelope` at agent
-index zero. The [Rust reader](../crates/tg-policy/src/format.rs) also
+index zero. The [Rust reader](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/crates/tg-policy/src/format.rs) also
 checks the digest. Neither checksum establishes who wrote the file.
 
 The reader checks UTF-8, text boundaries and terminators, references,
@@ -115,7 +115,7 @@ policies second. Each set has a stable ascending priority order. Zero
 sorts as 100. Rules keep file order. The [policy language](creating-policies.md)
 defines scope and operators.
 
-[decide.c](../engine/src/decide.c) visits every enabled rule in scope.
+[decide.c](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/engine/src/decide.c) visits every enabled rule in scope.
 The strongest matching effect sets `decision`. In increasing order the
 effects are `TG_ALLOW`, `TG_FLAG`, `TG_ASK` and `TG_DENY`. The first
 match at the winning strength supplies the primary rule. No match allows.
@@ -154,7 +154,7 @@ An incomplete check cannot establish permission.
 
 ## Input and values
 
-[json.c](../engine/src/json.c) follows the selected node tree. A node
+[json.c](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/engine/src/json.c) follows the selected node tree. A node
 binds one input location to zero or more fields. `TG_N_FOLD` enables
 case folding. `TG_N_EACH` visits every array element and `TG_N_FIRST`
 selects only the first. Shifting flags right by `TG_N_TYPES` yields
@@ -171,7 +171,7 @@ previous value except for lists and nullable objects. Null clears
 `integrity` and the verified groups `agent_budget`, `agent_velocity` and
 `justification`. A non-null value outside the mask makes the input unreadable.
 
-The [case tables](../engine/src/case.inc) use Unicode 17.0.0 for simple
+The [case tables](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/engine/src/case.inc) use Unicode 17.0.0 for simple
 lowercase conversion and folding. Regular expressions use Unicode 15.0.0,
 as in 0.8.1, for classes such as `\p{Greek}` and for `(?i)`.
 
@@ -184,7 +184,7 @@ The engine checks only fields that an active rule reads.
 normalizes amounts and marks invalid input with `TG_V_BAD_AMOUNT`.
 `TG_X_WRITES` and `TG_X_MARKED` collect file targets.
 
-[value.c](../engine/src/value.c) decodes strings and renders booleans
+[value.c](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/engine/src/value.c) decodes strings and renders booleans
 as lowercase text and null as `<nil>`. Numbers use round-trip digits
 and exponent notation outside decimal exponents -4 through 5.
 Comparisons use numbers when both operands parse numerically. Otherwise
@@ -197,7 +197,7 @@ other actions, then the stronger decision. A tie keeps the first pass.
 
 ### Pattern scans
 
-[scan.c](../engine/src/scan.c) maps each byte through a 256-byte class
+[scan.c](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/engine/src/scan.c) maps each byte through a 256-byte class
 map at `data`, then indexes a row of 16-bit next states. The row stride
 is a power of two up to 256. State zero rejects and state one accepts.
 Both are terminal. The bitmap at offset `last` supplies end-of-text
@@ -218,7 +218,7 @@ for patterns.
 
 ## Paths and shell text
 
-[path.c](../engine/src/path.c) can compare three forms of a target.
+[path.c](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/engine/src/path.c) can compare three forms of a target.
 
 1. The written path, optionally made absolute (`TG_LF_MAKE_ABS`) and
    cleaned (`TG_LF_CLEAN`).
@@ -241,7 +241,7 @@ the call. So does a path that begins with more than two slashes.
 folders must be spelled as written in the policy or as stored on the disk.
 See [path resolution](creating-policies.md#path-resolution) for host limits.
 
-[shell.c](../engine/src/shell.c) queues nested text instead of recursing.
+[shell.c](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/engine/src/shell.c) queues nested text instead of recursing.
 It stores an unknown target as null with the original word. See
 [shell write detection](creating-policies.md#shell-write-detection)
 for the supported forms and limits.
@@ -265,7 +265,7 @@ caller's arena. Saved values grow up from the low end.
 The library bounds program work. The hook enforces elapsed time.
 
 See the [C example](architecture.md#embed-the-c-engine) and
-[public declarations](../engine/include/tg_engine.h).
+[public declarations](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/engine/include/tg_engine.h).
 
 ## Hook replies
 
@@ -298,7 +298,7 @@ A zero file timeout selects 10000 ms. With no arguments the hook prints
 
 ## Hook audit record
 
-[log.c](../engine/src/log.c) writes one JSON line. The v2 record includes
+[log.c](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/engine/src/log.c) writes one JSON line. The v2 record includes
 trace and envelope IDs, UTC timestamp, organization, agent, session,
 turn, tool and group, amount and parse status, decision, action, reason,
 mode, counts, rule results, citations, suggested response and near miss.
@@ -318,15 +318,15 @@ and [full chain verification](audit-export.md).
 
 ## Changing the format
 
-Change the header and [Rust format constants](../crates/tg-policy/src/format.rs)
+Change the header and [Rust format constants](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/crates/tg-policy/src/format.rs)
 together. Bump the format for incompatible layouts. Update serialization,
-both validators and the C consumers. Update [ffi.rs](../crates/tg-engine/src/ffi.rs)
-when constants or C structures used by Rust change. Keep the [binding](../crates/tg-engine/src)
-and [fixture writer](../engine/tests/fixture.py) in sync. Recompile the
+both validators and the C consumers. Update [ffi.rs](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/crates/tg-engine/src/ffi.rs)
+when constants or C structures used by Rust change. Keep the [binding](https://github.com/dimaggi-ai/tool-guard-core/tree/v0.9.0/crates/tg-engine/src)
+and [fixture writer](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/engine/tests/fixture.py) in sync. Recompile the
 policies before giving a new format to a hook.
 
-Run the [compiler tests](../crates/tg-policy/tests/compiler_tests.rs) for
-checksums, corrupt records and both pattern methods. The [binding tests](../crates/tg-engine/tests/engine_tests.rs)
-check layout and concurrent decisions. The [C tests](../engine/tests)
-exercise opening, values and limits. The [golden replay](../crates/tg-policy/tests/golden.rs)
+Run the [compiler tests](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/crates/tg-policy/tests/compiler_tests.rs) for
+checksums, corrupt records and both pattern methods. The [binding tests](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/crates/tg-engine/tests/engine_tests.rs)
+check layout and concurrent decisions. The [C tests](https://github.com/dimaggi-ai/tool-guard-core/tree/v0.9.0/engine/tests)
+exercise opening, values and limits. The [golden replay](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/crates/tg-policy/tests/golden.rs)
 checks observable decisions.

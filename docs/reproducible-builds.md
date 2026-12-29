@@ -1,6 +1,6 @@
 # Compare release builds
 
-The [verification script](../scripts/verify-reproducible.sh) needs a clean
+The [verification script](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/scripts/verify-reproducible.sh) needs a clean
 commit and an empty output folder. Snapshot mode is the default. Release
 mode requires an exact tag. CI and release mode require GoReleaser 2.18.3.
 

@@ -1,6 +1,6 @@
 # Content generation rules
 
-The [bundle](../examples/content-gen/README.md) separates text, image and
+The [bundle](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/examples/content-gen/README.md) separates text, image and
 audio tools. Match the tool names and groups to the names your runner sends.
 Set `prompt_field` to the submitted text and edit `forbidden` for each tool.
 A model label can be wrong. Include both acceptable and unacceptable examples

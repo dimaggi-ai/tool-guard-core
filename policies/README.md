@@ -50,7 +50,7 @@ If an error occurs or a test inside a policy file fails, `tg apply` leaves the a
 
 Tool Guard 0.9.0 removes the built-in `sql_classify` condition and the `reversibility` field. Both are replaced by `schema_version: 2` policy files whose word lists you can inspect and edit:
 
-- `sql_classify` is replaced by [`sql/mysql.yaml`](sql/mysql.yaml), [`sql/postgres.yaml`](sql/postgres.yaml), [`sql/sqlite.yaml`](sql/sqlite.yaml), and [`sql/sqlserver.yaml`](sql/sqlserver.yaml) for direct SQL tools, and [`sql/in_shell.yaml`](sql/in_shell.yaml) for database clients started from a shell. See [`../examples/postgres-attack/policies/db-protect.yaml`](../examples/postgres-attack/policies/db-protect.yaml) for an example migration.
+- `sql_classify` is replaced by [`sql/mysql.yaml`](sql/mysql.yaml), [`sql/postgres.yaml`](sql/postgres.yaml), [`sql/sqlite.yaml`](sql/sqlite.yaml), and [`sql/sqlserver.yaml`](sql/sqlserver.yaml) for direct SQL tools, and [`sql/in_shell.yaml`](sql/in_shell.yaml) for database clients started from a shell. See [`../examples/postgres-attack/policies/db-protect.yaml`](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/examples/postgres-attack/policies/db-protect.yaml) for an example migration.
 - `reversibility` is replaced by [`irreversibility_floor.yaml`](irreversibility_floor.yaml), which carries the tool-name, group, shell, and SQL word lists directly under `lists:` and `patterns:`.
 
 Additional scenario policies live under [`../examples/`](../examples).

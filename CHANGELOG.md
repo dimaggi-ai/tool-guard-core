@@ -146,8 +146,6 @@ the project adheres to [Semantic Versioning](https://semver.org/).
   prepared when the policies load. The proxy accepts up to 2,048
   simultaneous connections and allows 5 seconds for request headers.
   Check the [HTTP framing rules](docs/operating.md#proxy) for your client.
-- The image plug-in shares the audit writer's Base64 encoder and
-  drops its direct dependency on the `base64` crate.
 - The MCP bridge, demo agents and mock tools use Python.
   The PostgreSQL example keeps its SQL checks in the policy file.
 

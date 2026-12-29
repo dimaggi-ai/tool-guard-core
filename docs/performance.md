@@ -6,7 +6,7 @@ From the repository root run
 make benchmark
 ```
 
-The [benchmark](../crates/tg-cli/src/benchmark.rs) prepares one policy once.
+The [benchmark](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/crates/tg-cli/src/benchmark.rs) prepares one policy once.
 It repeats an `issue_refund` call for 200 against a cap of 500 in enforcement
 mode. Each sample times one in-process decision, including JSON input.
 It truncates elapsed time to whole microseconds before sorting.
