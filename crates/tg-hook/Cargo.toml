@@ -1,0 +1,16 @@
+[package]
+name = "tg-hook"
+version = "0.9.0"
+edition = "2021"
+
+[[bin]]
+name = "tg-hook"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+tg-engine = { path = "../tg-engine" }
+
+[build-dependencies]
+cc = "1"

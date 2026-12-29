@@ -1,0 +1,17 @@
+[package]
+name = "tg-cli"
+version = "0.9.0"
+edition = "2021"
+
+[[bin]]
+name = "tg"
+path = "src/main.rs"
+
+[dependencies]
+tg-audit = { path = "../tg-audit" }
+tg-engine = { path = "../tg-engine" }
+tg-policy = { path = "../tg-policy" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+shlex = "2"
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
