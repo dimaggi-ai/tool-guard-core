@@ -22,7 +22,7 @@ labels: bug
 ## Environment
 
 - Tool Guard version (`tg version` output):
-- Go version (`go version`):
+- Rust and C compiler versions:
 - OS / arch (`uname -srm`):
 - Run mode (CLI / proxy / library-embed):
 

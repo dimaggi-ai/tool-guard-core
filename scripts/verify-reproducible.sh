@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-output_dir="${1:?usage: verify-go-reproducible.sh OUTPUT_DIR [--release]}"
+output_dir="${1:-.git/reproducible}"
 mode="${2:---snapshot}"
 case "$mode" in
   --snapshot) mode_args=(--snapshot) ;;
@@ -20,7 +20,7 @@ if [[ "$mode" == --release ]]; then
 fi
 goreleaser_bin="$(command -v goreleaser)"
 goreleaser_bin="$(realpath "$goreleaser_bin")"
-if ! "$goreleaser_bin" --version | grep -Eq '^GitVersion: +v?2\.18\.3$'; then
+if [[ "$mode" == --release || -n ${CI:-} ]] && ! "$goreleaser_bin" --version | grep -Eq '^GitVersion: +v?2\.18\.3$'; then
   echo "GoReleaser 2.18.3 official binary is required" >&2
   exit 1
 fi
@@ -37,7 +37,7 @@ for run in 1 2; do
   source_dir="$probe_dir/source$run"
   git -c core.autocrlf=false clone --quiet --no-local "$repo_root" "$source_dir"
   git -C "$source_dir" -c core.autocrlf=false checkout --quiet --detach "$commit"
-  mkdir -p "$probe_dir/home$run" "$probe_dir/gopath$run" "$probe_dir/cache$run" "$probe_dir/tmp$run"
+  mkdir -p "$probe_dir/home$run" "$probe_dir/cache$run" "$probe_dir/tmp$run"
   echo "Building clean environment $run at $commit"
   (
     cd "$source_dir"
@@ -46,16 +46,16 @@ for run in 1 2; do
       git ls-files -z | xargs -0 touch -d "@$((epoch + 12345))"
       chmod -R go-rwx docs policies
     fi
-    env -i PATH="$PATH" HOME="$probe_dir/home$run" \
-      TMPDIR="$probe_dir/tmp$run" GOPATH="$probe_dir/gopath$run" \
-      GOMODCACHE="$probe_dir/gopath$run/pkg/mod" GOCACHE="$probe_dir/cache$run" \
-      GOTOOLCHAIN=go1.26.12 GOENV=off GOWORK=off \
+    env -i PATH="$PATH" HOME="$probe_dir/home$run" PWD="$PWD" \
+      TMPDIR="$probe_dir/tmp$run" XDG_CACHE_HOME="$probe_dir/cache$run" \
+      CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+      CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" GOMAXPROCS=4 \
       SOURCE_DATE_EPOCH="$epoch" TZ=UTC LC_ALL=C \
-      "$goreleaser_bin" release --clean --timeout=30m --parallelism=1 \
+      "$goreleaser_bin" release --clean --timeout=45m --parallelism=1 \
       --skip=publish,announce,docker,sbom,sign "${mode_args[@]}" \
       --release-notes /dev/null
   ) 2>&1 | tee "$output_dir/build$run.log"
-  python3 "$repo_root/scripts/go-reproducible-manifest.py" "$source_dir/dist" \
+  python3 "$repo_root/scripts/reproducible-manifest.py" "$source_dir/dist" \
     > "$output_dir/build$run.sha256"
 done
 if ! diff -u "$output_dir/build1.sha256" "$output_dir/build2.sha256"; then
@@ -65,4 +65,4 @@ if ! diff -u "$output_dir/build1.sha256" "$output_dir/build2.sha256"; then
 fi
 cp -a "$probe_dir/source1/dist" "$output_dir/dist"
 cat "$output_dir/build1.sha256"
-echo "OK: all Go binaries and archives are byte-identical across two clean builds"
+echo "OK: all binaries and archives are byte-identical across two clean builds"

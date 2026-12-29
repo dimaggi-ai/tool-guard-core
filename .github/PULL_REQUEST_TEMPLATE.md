@@ -2,13 +2,13 @@
 Thanks for opening a PR! A few things to check before requesting review:
 
 1. Does `make build && make test && make integration` pass locally?
-2. Does `make lint` (go vet) pass?
+2. Does `make lint` pass?
 3. If you touched a classifier, did you add an attack-class test for the
    bypass class it closes?
 4. If you renamed or removed an exported symbol, is the migration
    documented in CHANGELOG.md [Unreleased]?
 5. For new lint heuristics, did you add a golden test pinning the rule
-   name (see cmd/tg/golden_test.go)?
+   name?
 -->
 
 ## What this PR does

@@ -35,8 +35,8 @@ class ReproducibilityTests(unittest.TestCase):
             {"type": "Archive", "path": "dist/release.tar.gz"},
         ]
         self.write_artifacts()
-        self.manifest = load("go-reproducible-manifest")
-        self.gate = load("verify-go-release-archive")
+        self.manifest = load("reproducible-manifest")
+        self.gate = load("verify-release-archive")
 
     def write_artifacts(self):
         (self.dist / "artifacts.json").write_text(json.dumps(self.artifacts))
@@ -45,6 +45,21 @@ class ReproducibilityTests(unittest.TestCase):
         path = self.root / "build1.sha256"
         path.write_text(self.manifest.manifest(self.dist))
         return path
+
+    def test_release_build_inputs(self):
+        setup = (ROOT / "scripts/setup-cross.sh").read_text()
+        version, = [line.split("=")[1] for line in setup.splitlines() if line.startswith("version=")]
+        self.assertIn("Rust " + version, (ROOT / "RELEASING.md").read_text())
+        docker = (ROOT / "Dockerfile").read_text()
+        # Docker Hub gets a new Rust later than rustup, so the image can stay on an older exact version.
+        self.assertRegex(docker, r"^FROM rust:\d+\.\d+\.\d+-alpine AS build\n")
+        self.assertIn("COPY policies/coding_agent_shell.yaml", docker)
+        release = (ROOT / ".github/workflows/release.yml").read_text()
+        step = release.split("- name: Run GoReleaser")[1].split("- name:")[0]
+        self.assertIn("SOURCE_DATE_EPOCH: ${{ steps.release-time.outputs.epoch }}", step)
+        self.assertIn("git show -s --format=%ct HEAD", release)
+        self.assertIn("TZ: UTC", step)
+        self.assertIn("LC_ALL: C", step)
 
     def test_manifest_ignores_input_order(self):
         first = self.manifest.manifest(self.dist)
@@ -103,7 +118,7 @@ class ReproducibilityTests(unittest.TestCase):
         tool.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/args"\n')
         tool.chmod(0o755)
         env = dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}", HOME=str(self.root))
-        cmd = ["python3", str(ROOT / "scripts/verify-go-release-archive.py"),
+        cmd = ["python3", str(ROOT / "scripts/verify-release-archive.py"),
                str(evidence), str(self.archive), "sbom.json"]
         subprocess.run(cmd, check=True, env=env, capture_output=True)
         args = self.root / "args"

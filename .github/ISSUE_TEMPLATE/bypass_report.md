@@ -54,7 +54,7 @@ labels: bypass, security
 ## Environment
 
 - Tool Guard version:
-- Go version:
+- Rust and C compiler versions:
 - Classifier(s) involved (sql_classify / path_classify / shell_classify / llm_classify):
 - If `llm_classify`: Ollama model + version (`ollama show <model>`):
 

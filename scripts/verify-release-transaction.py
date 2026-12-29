@@ -78,7 +78,7 @@ pypi_publisher_indices = matching_step_indices(
 pypi_verifier_indices = matching_step_indices(
     python_publish_steps, pypi_verifier_name
 )
-binding_name = "      - name: Bind harness evidence to release source\n"
+binding_name = "      - name: Bind agent evidence to release source\n"
 preflight_steps = steps(preflight)
 binding_indices = matching_step_indices(preflight_steps, binding_name)
 active_finalizer = active(finalizer)
@@ -136,10 +136,13 @@ goreleaser_publisher = """- name: Run GoReleaser
         with:
           distribution: goreleaser
           version: "v2.18.3"
-          args: release --clean --parallelism=1
+          args: release --clean --parallelism=1 --timeout=45m
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GO_REPRODUCIBLE_MANIFEST: ${{ github.workspace }}/.git/go-reproducible/build1.sha256"""
+          SOURCE_DATE_EPOCH: ${{ steps.release-time.outputs.epoch }}
+          TZ: UTC
+          LC_ALL: C
+          TG_REPRODUCIBLE_MANIFEST: ${{ github.workspace }}/.git/reproducible/build1.sha256"""
 pypi_publisher = """- name: Publish with PyPI trusted publishing
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1, reviewed 2026-08-26
         with:
@@ -160,14 +163,12 @@ tag_push_index = runbook.find("git push origin vX.Y.Z")
 installer = step(release_job, "Install pinned GoReleaser")
 rebuild = step(release_job, "Compare clean tagged builds")
 checks = {
-    "Go release requires harness evidence before publication": (
+    "Native release requires agent evidence before publication": (
         len(binding_indices) == 1
         and binding_indices[0] == len(preflight_steps) - 1
-        and step(preflight, "Bind harness evidence to release source").strip()
-        == 'run: bash scripts/rebuild-measured-tg.sh "${RUNNER_TEMP}/measured" && '
-        'python3 scripts/check-harness-evidence.py --tg "${RUNNER_TEMP}/measured/tg"'
-        and active(workflow).count("scripts/check-harness-evidence.py") == 1
-        # --source-only skips the measured binary; it is not release evidence.
+        and step(preflight, "Bind agent evidence to release source").strip()
+        == 'run: python3 scripts/agents-check.py verify'
+        and active(workflow).count("scripts/agents-check.py") == 1
         and "--source-only" not in active(workflow)
         and "    needs: preflight" in region(workflow, "\n  verify:\n", "\n  policy-protection:\n")
         and "    needs: verify" in region(workflow, "\n  python-package:\n", "\n  release:\n")
@@ -176,22 +177,24 @@ checks = {
         and "    uses: ./.github/workflows/policy-protection.yml" in region(
             workflow, "\n  policy-protection:\n", "\n  python-package:\n")
     ),
-    "Go release checks upload archives before generating SBOMs": (
+    "Native release checks upload archives before generating SBOMs": (
         region(goreleaser, "\nsboms:\n", "\nrelease:\n").strip() == """- artifacts: archive
     # This stage runs before publication. Check the actual upload bytes,
     # then run syft with the same arguments and metadata setting as before.
     cmd: python3
     args:
-      - ../scripts/verify-go-release-archive.py
-      - "{{ .Env.GO_REPRODUCIBLE_MANIFEST }}"
+      - ../scripts/verify-release-archive.py
+      - "{{ .Env.TG_REPRODUCIBLE_MANIFEST }}"
       - $artifact
       - $document
     env:
       - SYFT_FILE_METADATA_CATALOGER_ENABLED=true"""
     ),
-    "Go release requires clean rebuilds before publication": (
-        rebuild.strip() == "run: bash scripts/verify-go-reproducible.sh .git/go-reproducible --release"
+    "Native release requires clean rebuilds before publication": (
+        rebuild.strip() == "run: bash scripts/verify-reproducible.sh .git/reproducible --release"
         and 0 <= release_job.find("- name: Compare clean tagged builds") < release_job.find(artifact_verifier_name)
+        and step(release_job, "Record release timestamp").strip() == '''id: release-time
+        run: echo "epoch=$(git show -s --format=%ct HEAD)" >> "$GITHUB_OUTPUT"'''
         and installer.strip() == """uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
         with:
           distribution: goreleaser
