@@ -1,5 +1,6 @@
 import concurrent.futures
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -260,6 +261,31 @@ def broken_log(path):
         rows=[json.loads(line) for line in log.read_bytes().splitlines()]
         assert [r.get('previous_trace_hash','') for r in rows]==['']+[r['trace_hash'] for r in rows[:-1]]
         assert len(rows)==records,(len(rows),data[-40:])
+    # A full 0.8.1 record omits empty fields that still contribute to its hash.
+    row=json.loads(first)
+    row.update(engine_version='0.8.1',session_id='',amount=0,evaluation_duration_ms=0)
+    def compact(r):
+        return json.dumps(r,separators=(',',':')).encode()
+    legacy={k:v for k,v in row.items() if k not in (
+        'agent_version','turn_number','applied_rule_results','primary_citation','applied_primary_citation',
+        'suggested_response','escalated_to','previous_trace_hash','signed_by','deep_eval')}
+    row['session_id']=legacy['session_id']='s'*(4*1024*1024-len(compact(legacy)))
+    row['trace_hash']=''
+    canonical=compact(row).replace(b'"amount":0,',b'"amount_bits":0,').replace(
+        b'"evaluation_duration_ms":0,',b'"evaluation_duration_micros":0,')
+    assert len(canonical)>4*1024*1024
+    legacy['trace_hash']='sha256:'+hashlib.sha256(canonical).hexdigest()
+    full=compact(legacy)
+    assert len(full)==4*1024*1024
+    after(full+b'\r\n',2)
+    after(full+b'\n'+second[:200],2)
+    after(first+full[:len(full)-1],2)
+    after(full+b'\n'+full[:len(full)-1],2)
+    after(full+b'\n'+full[:-1]+b' \r\r\r',2)
+    for invalid in (full+b' ',full.replace(b'sssss',b'sssst',1)):
+        log.write_bytes(invalid+b'\n')
+        run(command,call('ok'),2)
+        assert log.read_bytes()==invalid+b'\n'
     # A crash can stop a record at any byte.
     for k in [*range(1,64),*range(64,len(second)-1,37),len(second)-2]:
         after(first+second[:k],2)

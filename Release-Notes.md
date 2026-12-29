@@ -5,7 +5,7 @@ per-change record see [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-## 0.9.0 — 2026-12-28
+## 0.9.0 — 2026-12-29
 
 Rules now come from policy files that your team writes or copies. The engine
 holds none of its own. The checks for SQL and for irreversible actions
@@ -20,7 +20,7 @@ compiler are written in Rust. A complete hook call with the audit log on took
 records in the log, the new hook took 1.7 ms and 0.8.1 took 166 to 173 ms.
 See [how we measured](docs/performance.md).
 
-File protection denies fewer commands. When paths were protected, 0.8.1
+File protection denied fewer calls in our recorded-call comparison. When paths were protected, 0.8.1
 denied every write it found to a file named by a variable. 0.9.0 follows
 variables set in the same command. We ran 88,627 recorded agent calls through
 both versions with the same policies and protected paths.
@@ -48,6 +48,12 @@ both versions with the same policies and protected paths.
   settings of a project. Claude can still write its plans and notes.
 
 ### Upgrade from 0.8.1
+
+Before upgrading or rolling back, stop all writers that share the audit
+log. Back up the log and check its record count against the calls you
+expect. Run `tg verify -file PATH` before and after the switch. Restart
+writers only after all writers sharing the log use the same version. If a 0.8.1 writer times out waiting for
+the lock, it can skip a record. The chain can still pass verification.
 
 If you installed the hook with `examples/coding-agent-guard/install.sh`,
 follow [these steps](examples/coding-agent-guard/README.md#replace-the-081-example-hook)

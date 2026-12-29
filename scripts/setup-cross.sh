@@ -5,6 +5,7 @@ version=1.101.0
 if [[ ${1:-} == --native ]]; then
   if [[ ${RUNNER_OS:-} == Windows ]]; then version+=-x86_64-pc-windows-gnu; fi
   rustup default "$version"
+  if [[ ${RUNNER_OS:-} == Linux ]]; then rustup component add rustfmt clippy; fi
   exit 0
 fi
 rustup toolchain install "$version" --profile minimal

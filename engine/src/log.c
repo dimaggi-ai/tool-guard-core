@@ -2,7 +2,6 @@
 #include "os.h"
 #include <stdio.h>
 #include <stdlib.h>
-#include <time.h>
 
 void hex_hash(str data, char out[65]) {
     static const char hex[] = "0123456789abcdef";
@@ -156,6 +155,39 @@ static bool old_results(buf *b, tg_value v) {
     byte(b, ']');
     return true;
 }
+// As with put(), return the required size even if the buffer was too small.
+static size_t canonical_tail(const tg_value *v, const char *const *names, char *scratch, size_t cap) {
+    buf b = {scratch, 0, cap};
+    add(&b, "{\"_canonical_v\":\"v2\"");
+    for (int i = 1; names[i]; i++) {
+        if (i == 11 || i == 30) {
+            double d = 0;
+            if (v[i].type && (v[i].type != TG_T_NUMBER || !tg_parse_number(v[i].raw, v[i].raw_len, &d))) return 0;
+            if (i == 11) {
+                uint64_t bits;
+                memcpy(&bits, &d, 8);
+                integer(&b, "amount_bits", bits);
+            } else {
+                if (d < 0 || d >= 9e15) return 0;
+                integer(&b, "evaluation_duration_micros", (uint64_t)(1000 * d + 0.5));
+            }
+        } else if (i == 31) {
+            if (v[i].type && v[i].type != TG_T_NULL) return 0;
+            add(&b, ",\"deep_eval\":null");
+        } else {
+            key(&b, names[i]);
+            if (i == 20 || i == 21) {
+                if (!old_results(&b, v[i])) return 0;
+            } else if (i == 22 || i == 23) {
+                if (!old_citation(&b, v[i], true)) return 0;
+            } else if (i == 27) add(&b, "\"\"");
+            else if (!scalar(&b, v[i], i == 25 ? TG_T_BOOL : (i == 8 || (i >= 17 && i <= 19)) ? TG_T_NUMBER : TG_T_TEXT))
+                return 0;
+        }
+    }
+    byte(&b, '}');
+    return b.n;
+}
 // The last record must be intact. 0.7 and older hashed other fields: here only the form of such a
 // record counts, tg verify recalculates it.
 static bool verify_tail(str row, char *scratch, char prev[72]) {
@@ -209,38 +241,23 @@ static bool verify_tail(str row, char *scratch, char prev[72]) {
         return true;
     }
     if (!eq(string_of(v), lit("v2"))) return false;
-    buf b = {scratch, 0, LOG_MAX + 2};
-    add(&b, "{\"_canonical_v\":\"v2\"");
-    for (int i = 1; names[i]; i++) {
-        if (i == 11 || i == 30) {
-            double d = 0;
-            if (v[i].type && (v[i].type != TG_T_NUMBER || !tg_parse_number(v[i].raw, v[i].raw_len, &d))) return false;
-            if (i == 11) {
-                uint64_t bits;
-                memcpy(&bits, &d, 8);
-                integer(&b, "amount_bits", bits);
-            } else {
-                if (d < 0 || d >= 9e15) return false;
-                integer(&b, "evaluation_duration_micros", (uint64_t)(1000 * d + 0.5));
-            }
-        } else if (i == 31) {
-            if (v[i].type && v[i].type != TG_T_NULL) return false;
-            add(&b, ",\"deep_eval\":null");
-        } else {
-            key(&b, names[i]);
-            if (i == 20 || i == 21) {
-                if (!old_results(&b, v[i])) return false;
-            } else if (i == 22 || i == 23) {
-                if (!old_citation(&b, v[i], true)) return false;
-            } else if (i == 27) add(&b, "\"\"");
-            else if (!scalar(&b, v[i], i == 25 ? TG_T_BOOL : (i == 8 || (i >= 17 && i <= 19)) ? TG_T_NUMBER : TG_T_TEXT))
-                return false;
+    size_t n = canonical_tail(v, names, scratch, LOG_MAX + 2);
+    if (!n) return false;
+    // The size limit applies to the stored JSON. Reinstating empty fields omitted
+    // by 0.8.1 can make the canonical bytes larger, especially in rule lists.
+    char *expanded = NULL;
+    if (n > LOG_MAX + 2) {
+        if (n > 3 * LOG_MAX) return false;
+        expanded = malloc(n);
+        if (!expanded) return false;
+        if (canonical_tail(v, names, expanded, n) != n) {
+            free(expanded);
+            return false;
         }
     }
-    byte(&b, '}');
-    if (b.n > b.cap) return false;
     memcpy(prev, "sha256:", 7);
-    hex_hash(view(b), prev + 7);
+    hex_hash((str){(const uint8_t *)(expanded ? expanded : scratch), (uint32_t)n}, prev + 7);
+    free(expanded);
     return !memcmp(v[27].text, prev, 71);
 }
 // The beginning of a record that a crash or a power failure cut off. Its call got no answer.
@@ -255,8 +272,11 @@ static bool torn(str row) {
 static bool previous(journal log, char *data, char prev[72], bool *sep) {
     size_t n, cap = 8192, drop = 0;
     for (;;) {
-        if (!os_tail(log, data, cap, &n)) return false;
-        size_t end = n - drop;
+        // A torn write can follow a full record. Read past the torn bytes
+        // into the scratch area, then reuse that space to verify the record.
+        if (!os_tail(log, data, cap + drop, &n) || n < drop) return false;
+        n -= drop;
+        size_t end = n;
         *sep = end && data[end - 1] != '\n';
         while (end && (data[end - 1] == '\n' || data[end - 1] == '\r')) end--;
         size_t start = end;
@@ -287,14 +307,21 @@ static const char *record(journal log, char *data, tg_call *c, const tg_result *
     bool sep = false;
     if (!previous(log, data, prev, &sep)) return "the last record of the audit log is damaged";
     uint64_t now = os_time(true);
-    time_t sec = (time_t)(now / 1000000000);
-    struct tm utc;
-#ifdef _WIN32
-    if (gmtime_s(&utc, &sec)) return "no valid time for the audit log";
-#else
-    if (!gmtime_r(&sec, &utc)) return "no valid time for the audit log";
-#endif
-    if (!strftime(timebuf, 32, "%Y-%m-%dT%H:%M:%S", &utc)) return "no valid time for the audit log";
+    uint64_t secs = now / 1000000000;
+    uint64_t z = secs / 86400 + 719468;
+    uint64_t era = z / 146097;
+    unsigned doe = (unsigned)(z - era * 146097);
+    unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    uint64_t y = (uint64_t)yoe + era * 400;
+    unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    unsigned mp = (5 * doy + 2) / 153;
+    unsigned day = doy - (153 * mp + 2) / 5 + 1;
+    unsigned mon = mp < 10 ? mp + 3 : mp - 9;
+    y += (mon <= 2);
+    if (y > 9999) return "no valid time for the audit log";
+    unsigned tod = (unsigned)(secs % 86400);
+    sprintf(timebuf, "%04u-%02u-%02uT%02u:%02u:%02u",
+            (unsigned)y, mon, day, tod / 3600, (tod / 60) % 60, tod % 60);
     sprintf(timebuf + 19, ".%09u", (unsigned)(now % 1000000000));
     unsigned k = 29;
     while (timebuf[k - 1] == '0') k--;
@@ -380,7 +407,7 @@ const char *write_log(tg_call *c, const tg_result *r, str reason, uint64_t us, b
     journal log;
     const tg_policy *p = c->policy;
     if (!os_begin(&log, tg_str(p, SET(p).log_path))) return "cannot open or lock the audit log";
-    char *data = malloc(2 * LOG_MAX + 6);
+    char *data = malloc(2 * LOG_MAX + 8);
     const char *problem = data ? record(log, data, c, r, reason, us, unreadable) : "no memory for the audit log";
     free(data);
     os_end(log);

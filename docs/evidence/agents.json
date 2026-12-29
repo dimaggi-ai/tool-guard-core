@@ -28,12 +28,12 @@
       "version": "codex-cli 0.180.0"
     }
   },
-  "date": "2026-12-28",
+  "date": "2026-12-29",
   "trees": {
     "Cargo.lock": "3329eba97673ad3fd6fe1c5d7f40489eae935824",
     "Cargo.toml": "52c9914d25b029f90bfa6c03f06c70c9e45f262d",
     "crates": "2b1464709888d80ecb43cb4453af3d54b6de63cf",
-    "engine": "c1e4d2684b4fc5f1535a3ea4facf79211d57b53b",
+    "engine": "f9702e27b19442d60fb0fef185e74d8430452083",
     "policies": "c635c341e380dd66a0e4140fcb10ffd09c4db891"
   }
 }

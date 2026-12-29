@@ -49,6 +49,7 @@ jobs:
           make fuzz policies
           node --test examples/coding-agent-guard/opencode/toolguard.test.mjs
           python3 scripts/notices.py --check
+          python3 scripts/agents-check.py verify
           python3 -m unittest discover -s scripts
 
   sdk-python:
