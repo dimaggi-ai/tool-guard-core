@@ -10,7 +10,7 @@ snapshot() {
   dest=testdata/policy-compat/$1
 }
 if [[ ${1:-} == --check ]]; then
-  tags=$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v '^v0\.1\.')
+  tags=$(git tag --merged HEAD -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v '^v0\.1\.')
   for tag in $tags; do
     snapshot "$tag" "$tag"
     diff -ru "$dest" "$tmp"

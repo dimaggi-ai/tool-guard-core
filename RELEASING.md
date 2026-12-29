@@ -23,11 +23,11 @@ output directory.
    a failed control blocks the release.
 
 ```sh
-scripts/snapshot-policies.sh vX.Y.Z HEAD
-python3 scripts/agents-check.py run
-python3 scripts/agents-check.py verify --binaries bin
-git add testdata/policy-compat/vX.Y.Z docs/evidence/agents.json
-git commit -m "Record release policies and agent results for vX.Y.Z"
+scripts/snapshot-policies.sh vX.Y.Z HEAD \
+  && python3 scripts/agents-check.py run \
+  && python3 scripts/agents-check.py verify --binaries bin \
+  && git add testdata/policy-compat/vX.Y.Z docs/evidence/agents.json \
+  && git commit -m "Record release policies and agent results for vX.Y.Z"
 ```
 
 Hosted CI and release preflight run `python3 scripts/agents-check.py verify` to
