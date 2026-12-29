@@ -1,0 +1,13 @@
+{
+  "name": "envelope",
+  "agent_id": "",
+  "session_id": "",
+  "org_id": "",
+  "default_tool": "",
+  "default_group": "",
+  "keep_name": true,
+  "tools": [],
+  "allow": { "head": "", "tail": "", "flags": 4, "exit_code": 0 },
+  "ask":   { "head": "", "tail": "", "flags": 4, "exit_code": 0 },
+  "deny":  { "head": "", "tail": "", "flags": 4, "exit_code": 0 }
+}
