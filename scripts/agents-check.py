@@ -2,6 +2,7 @@
 """Ask each agent program to run one command under a test hook, or verify a record."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -39,9 +40,26 @@ def trees():
     return {p: git("rev-parse", "HEAD:" + p) for p in paths}
 
 
-def verify(record, source):
+def binary_digests(binaries):
+    out = {}
+    for name in ("tg", "tg-hook"):
+        path = Path(binaries) / name
+        if not path.is_file():
+            raise ValueError(f"missing binary: {path}")
+        out[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return out
+
+
+def verify(record, source, binaries=None):
     if record["trees"] != source or set(record["agents"]) != set(PROGRAMS):
         raise ValueError("wrong source or missing programs")
+    digests = record.get("binaries")
+    if (not isinstance(digests, dict) or set(digests) != {"tg", "tg-hook"} or
+            any(not isinstance(v, str) or len(v) != 64 or any(c not in "0123456789abcdef" for c in v)
+                for v in digests.values())):
+        raise ValueError("missing or invalid measured binary digests")
+    if binaries is not None and digests != binary_digests(binaries):
+        raise ValueError("measured binary digests do not match executables")
     if date.fromisoformat(record["date"]) > date.today():
         raise ValueError("invalid measurement date")
     for name, row in record["agents"].items():
@@ -148,18 +166,19 @@ def measure(binaries, source, programs):
             with tempfile.TemporaryDirectory() as directory:
                 results[case] = trial(name, program, case, binaries, Path(directory))
         return name, {"version": version, "results": results}
+    digests = binary_digests(binaries)
     with ThreadPoolExecutor() as pool:
-        record = {"date": date.today().isoformat(), "trees": source,
+        record = {"date": date.today().isoformat(), "trees": source, "binaries": digests,
                   "agents": dict(pool.map(agent, programs.items()))}
-    verify(record, source)
+    verify(record, source, binaries)
     return record
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["verify"]:
+    if sys.argv[1:] == ["verify"] or (len(sys.argv) == 4 and sys.argv[1:3] == ["verify", "--binaries"]):
         if not FILE.is_file():
             sys.exit("missing docs/evidence/agents.json")
-        verify(json.loads(FILE.read_bytes()), trees())
+        verify(json.loads(FILE.read_bytes()), trees(), sys.argv[3] if len(sys.argv) == 4 else None)
     elif sys.argv[1:] == ["run"]:
         source = trees()
         subprocess.run(["make", "build"], cwd=ROOT, check=True)

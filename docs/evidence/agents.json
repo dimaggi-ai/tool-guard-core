@@ -28,6 +28,10 @@
       "version": "codex-cli 0.180.0"
     }
   },
+  "binaries": {
+    "tg": "509babea2a484a00f0888d7379c15996414675513005fec14d9f8148996655d5",
+    "tg-hook": "d79ae8d0b6bc7114e7fb4882e355af88ad6f48c870315115b19d8c831fe04b0b"
+  },
   "date": "2026-12-29",
   "trees": {
     "Cargo.lock": "3329eba97673ad3fd6fe1c5d7f40489eae935824",

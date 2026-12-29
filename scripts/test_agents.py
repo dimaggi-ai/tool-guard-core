@@ -69,17 +69,24 @@ class AgentCheck(unittest.TestCase):
             binaries = Path(os.getenv("TG_BIN_DIR", agents.ROOT / "bin")).resolve()
             record = agents.measure(binaries, source, programs)
             agents.verify(record, source)
+            agents.verify(record, source, binaries)
             for edit in (lambda r: r["agents"].pop("codex"),
                          lambda r: r["agents"]["claude"]["results"].update(deny="ran"),
                          lambda r: r["agents"]["codex"]["results"].update(ask="ran"),
                          lambda r: r["agents"]["antigravity"]["results"].update(allow="stopped"),
                          lambda r: r["agents"]["claude"]["results"].pop("unreadable"),
                          lambda r: r["trees"].update(engine="wrong"),
-                         lambda r: r["trees"].update(crates="wrong")):
+                         lambda r: r["trees"].update(crates="wrong"),
+                         lambda r: r.pop("binaries"),
+                         lambda r: r["binaries"].update(tg="not-a-sha256")):
                 invalid = copy.deepcopy(record)
                 edit(invalid)
                 with self.assertRaises(ValueError):
                     agents.verify(invalid, source)
+            wrong_bin = copy.deepcopy(record)
+            wrong_bin["binaries"]["tg"] = "0" * 64
+            with self.assertRaises(ValueError):
+                agents.verify(wrong_bin, source, binaries)
             path.write_text("#!/bin/sh\necho done\n")
             with self.assertRaises(FileNotFoundError):
                 agents.measure(binaries, source, {"antigravity": str(path)})

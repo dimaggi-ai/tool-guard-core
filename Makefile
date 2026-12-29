@@ -32,6 +32,7 @@ integration: build
 policies: build
 	python3 scripts/policies.py $(TG)
 	bash scripts/snapshot-policies.sh --check
+	diff -qr --exclude=README.md policies testdata/policy-compat/v0.9.0
 
 fuzz:
 	$(MAKE) -C engine fuzz FUZZ_SECONDS=$(or $(FUZZ_SECONDS),60)
