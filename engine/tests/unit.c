@@ -338,6 +338,12 @@ static void checksum(void) {
     assert(tg_checksum(b, 0) == 0xd828a3543634b09cULL);
     assert(tg_checksum(b, 4) == 0x75cb83f3d78a8203ULL);
     assert(tg_checksum(b, 100) == 0x94c7659e1a5bff01ULL);
+    // Unaligned input and zero padding at the block boundary (tests/fixture.py).
+    assert(tg_checksum(b + 1, 31) == 0x737fd2c5ba5b3627ULL);
+    assert(tg_checksum(b + 1, 32) == 0xe4e2fabd4e436232ULL);
+    assert(tg_checksum(b + 1, 33) == 0x988b470174817e92ULL);
+    assert(tg_checksum(b + 1, 64) == 0xf3d350f305fadcc7ULL);
+    assert(tg_checksum(b + 1, 71) == 0x5f309b5803adb9f3ULL);
     uint8_t hash[32];
     tg_sha256("abc", 3, hash);
     assert(!memcmp(hash,

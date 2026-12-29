@@ -25,6 +25,7 @@ fn ffi_layout_matches_c_headers() {
     assert_eq!(offset_of!(TgPolicy, size), c.off_pol_size);
     assert_eq!(offset_of!(TgPolicy, sec), c.off_pol_sec);
     assert_eq!(offset_of!(TgPolicy, count), c.off_pol_count);
+    assert_eq!(offset_of!(TgPolicy, tool_keys), c.off_pol_tool_keys);
 
     assert_eq!(offset_of!(TgValue, r#type), c.off_val_type);
     assert_eq!(offset_of!(TgValue, flags), c.off_val_flags);

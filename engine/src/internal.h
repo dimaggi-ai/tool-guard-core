@@ -17,6 +17,9 @@ typedef struct {
     uint32_t n;
 } str;
 static inline str txt(const tg_policy *p, tg_text t) { return (str){AT(p, STRINGS, uint8_t) + t.off, t.len}; }
+static inline uint8_t tool_key(str name) {
+    return name.n ? (uint8_t)(name.n * 31 + *name.s) : 0;
+}
 static inline str lit(const char *s) { return (str){(const uint8_t *)s, (uint32_t)strlen(s)}; }
 static inline bool eq(str a, str b) { return a.n == b.n && (!a.n || !memcmp(a.s, b.s, a.n)); }
 typedef struct {

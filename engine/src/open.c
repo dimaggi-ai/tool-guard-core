@@ -25,6 +25,13 @@ static bool indexes(const tg_policy *p, tg_range r) {
 static bool answer(const tg_policy *p, tg_answer a) {
     return text(p, a.head) && text(p, a.tail) && a.flags < 8 && a.exit_code <= 255;
 }
+// Keep the reduction separate from the early exits in table() so GCC can vectorize it.
+static __attribute__((noinline)) bool states_valid(const uint16_t *next, unsigned count, unsigned n) {
+    uint16_t largest = 0;
+    for (unsigned i = 0; i < count; i++)
+        if (next[i] > largest) largest = next[i];
+    return largest < n;
+}
 static bool table(const tg_policy *p, const tg_table *t) {
     uint32_t n = t->states, k = t->stride;
     if (n < 2 || n > TG_MAX_STATES || t->start >= n || !t->classes || t->classes > k || k > 256 || (k & (k - 1)) ||
@@ -38,10 +45,7 @@ static bool table(const tg_policy *p, const tg_table *t) {
     const uint16_t *next = (const uint16_t *)(d + t->data + 256);
     for (unsigned i = 0; i < t->classes; i++)
         if (next[i] || next[k + i] != 1) return false;
-    // Keep the bounds check branchless so the compiler can check a whole vector.
-    uint16_t bad = 0;
-    for (unsigned i = 0; i < n * k; i++) bad |= (next[i] >= n);
-    return !bad;
+    return states_valid(next, n * k, n);
 }
 static bool program(tg_policy *p, const tg_prog *g) {
     uint32_t n = g->insts.count;
@@ -236,6 +240,7 @@ int tg_open(tg_policy *p, const void *bytes, size_t len) {
             (h->checksum[0] | (uint64_t)h->checksum[1] << 32) ||
         !records(&q) || tg_find_agent(&q, "envelope") != 0)
         return TG_E_FILE;
+    ITEMS(i, &q, TOOLS) q.tool_keys[i] = tool_key(txt(&q, AT(&q, TOOLS, tg_tool)[i].native));
     *p = q;
     return TG_OK;
 }

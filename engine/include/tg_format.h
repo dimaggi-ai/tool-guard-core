@@ -9,6 +9,7 @@
 #define TG_FORMAT_H
 
 #include <stdint.h>
+#include <string.h>
 
 #define TG_MAGIC 0x32504754u /* the bytes "TGP2" */
 #define TG_FORMAT 2u
@@ -234,13 +235,25 @@ typedef struct {
 static inline uint64_t tg_checksum(const void *data, uint32_t len) {
     const uint8_t *p = (const uint8_t *)data;
     uint64_t h[4] = { 0x9e3779b97f4a7c15u, 0xc2b2ae3d27d4eb4fu, 0x165667b19e3779f9u, 0x27d4eb2f165667c5u };
-    for (uint32_t i = 0; i < len; i += 32) {
+    // Work on whole blocks. Only the final partial block needs zero padding.
+    uint8_t tail[32];
+    for (uint32_t left = len; left;) {
+        const uint8_t *block = p;
+        if (left < 32) {
+            memset(tail, 0, sizeof tail);
+            memcpy(tail, p, left);
+            block = tail;
+            left = 0;
+        } else {
+            p += 32;
+            left -= 32;
+        }
         for (uint32_t k = 0; k < 4; k++) {
-            uint64_t w = 0;
-            for (uint32_t b = 0; b < 8; b++) {
-                uint32_t at = i + k * 8 + b;
-                if (at < len) w |= (uint64_t)p[at] << (8 * b);
-            }
+            uint64_t w;
+            memcpy(&w, block + k * 8, sizeof w);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+            w = __builtin_bswap64(w);
+#endif
             h[k] = (h[k] ^ w) * 0xff51afd7ed558ccdu;
             h[k] = h[k] << 29 | h[k] >> 35;
         }

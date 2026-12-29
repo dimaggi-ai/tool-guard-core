@@ -1,4 +1,7 @@
 #include "internal.h"
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 typedef struct {
     const uint8_t *start;
@@ -24,6 +27,16 @@ static const uint8_t *skip(const uint8_t *p, const uint8_t *end) {
 static bool digit(unsigned x) { return x >= '0' && x <= '9'; }
 static inline const uint8_t *plain_run(const uint8_t *p, const uint8_t *end) {
     // Stop before a quote, escape, control, or non-ASCII byte.
+#if defined(__SSE2__)
+    while (end - p >= 16) {
+        __m128i v = _mm_loadu_si128((const __m128i *)(const void *)p);
+        // Signed comparison also stops at every byte with the high bit set.
+        __m128i special = _mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('"')), _mm_cmpeq_epi8(v, _mm_set1_epi8('\\')));
+        unsigned mask = (unsigned)_mm_movemask_epi8(_mm_or_si128(special, _mm_cmplt_epi8(v, _mm_set1_epi8(32))));
+        if (mask) return p + __builtin_ctz(mask);
+        p += 16;
+    }
+#else
     const uint64_t one = UINT64_C(0x0101010101010101), top = one * 128;
     while (end - p >= 8) {
         uint64_t v;
@@ -32,6 +45,7 @@ static inline const uint8_t *plain_run(const uint8_t *p, const uint8_t *end) {
         if ((v | (v - one * 32) | ((quote - one) & ~quote) | ((slash - one) & ~slash)) & top) break;
         p += 8;
     }
+#endif
     return p;
 }
 static inline __attribute__((always_inline)) const uint8_t *token(const uint8_t *p, const uint8_t *end, uint8_t *type,
@@ -325,7 +339,14 @@ static bool direct(tg_call *c, const uint8_t *p, const uint8_t *end) {
                 const tg_node *n = nodes + j;
                 if (n->flags & (TG_N_EACH | TG_N_FIRST)) continue;
                 str name = txt(pol, n->key);
-                if (name.n && k.n && *name.s < 128 && (*name.s | 32) != (*key | 32)) continue;
+                // Reject different ASCII prefixes before a full case-insensitive comparison.
+                // Non-ASCII aliases still need Unicode folding.
+                if (name.n >= 8 && k.n >= 8) {
+                    uint64_t a, b;
+                    memcpy(&a, name.s, sizeof a);
+                    memcpy(&b, key, sizeof b);
+                    if (!(a & UINT64_C(0x8080808080808080)) && ((a ^ b) & UINT64_C(0xdfdfdfdfdfdfdfdf))) continue;
+                } else if (name.n && k.n && *name.s < 128 && (*name.s | 32) != (*key | 32)) continue;
                 if (!eq(k, name) && (!(n->flags & TG_N_FOLD) || !equal_fold(k, name))) continue;
                 uint64_t bit = UINT64_C(1) << (j & 63);
                 if (match != TG_NONE || (used & bit)) return false;

@@ -35,6 +35,7 @@ typedef struct {
     uint32_t size, max_prog;
     const void *sec[TG_S_COUNT];
     uint32_t count[TG_S_COUNT];
+    uint8_t tool_keys[TG_MAX_TOOLS]; /* one filter byte per alias, in file order */
 } tg_policy;
 
 /* Checks every offset, index, number and table of the file, so that no later function has to. `bytes` must start at a

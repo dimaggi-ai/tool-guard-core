@@ -95,6 +95,44 @@ def call(x,**extras):
 def check(path,data):
     return json.loads(run([batch,path],data))
 
+def fast_paths(path):
+    # "nother" and "native" share a filter byte. Only an exact alias may match.
+    s=sections(fixture())
+    def alias(name,tool):
+        start=len(s[0])
+        s[0]+=name+b'\0'+tool+b'\0'
+        return pack(start,len(name),start+len(name)+1,len(tool))+s[16][16:24]
+    s[16]=alias(b'nother',b'else')+s[16]+alias(b'native',b'else')
+    s[17][136+48:136+56]=pack(0,3)
+    path.write_bytes(file(s))
+    for name,matched in [('Native',1),('nother',0),('nxxxxx',0)]:
+        data=json.dumps({'tool_name':name,'parameters':{'x':'!'}}).encode()
+        assert json.loads(run([batch,'-agent','test',path],data))['policies_matched']==matched
+
+    # Exercise quotes, escapes, control bytes and high bytes at each position in a vector.
+    path.write_bytes(fixture())
+    for size in range(32):
+        prefix=b'{"TOOL_NAME":"run","PARAMETERS":{"x":"'+b'a'*size
+        for suffix in (b'!',b'\\"!',b'\\u0021','é!'.encode()):
+            assert check(path,prefix+suffix+b'"}}')['decision']=='denied'
+        assert check(path,prefix+b'\x1f!"}}')=={'error':'json'}
+
+    # Distinct final match after four, eight and nine table lookups on one field.
+    for count in (4,5,8,9):
+        s=sections(fixture())
+        s[1][33]=0
+        s[1][ord('?')]=1
+        s[1]+=b'\0'+sections(fixture())[1]
+        s[12]+=pack(270,538,3,2,2,2)
+        s[11]=s[11]*(count-1)+pack(8,0,1)
+        s[3][-4:]=pack(count)
+        s[6]=b''.join(pack(1,8,i)+s[6][12:] for i in range(count))
+        s[5]=b''.join(pack(3,i) for i in range(count))
+        s[4][-4:]=pack(count)
+        path.write_bytes(file(s))
+        assert check(path,call('!'))['decision']=='denied'
+        assert check(path,call('?'))['decision']=='allowed'
+
 def decisions(path):
     cases={'table':('!','OK'),'prog':('a!','x'),'path':('/safe/x/file','/safe.txt'),
            'cmp':('0x1p-2',1),'field':(1,2),'in':('block','x'),'type':([],{}),
@@ -611,6 +649,7 @@ if __name__=='__main__':
     with tempfile.TemporaryDirectory() as d:
         path=Path(d)/'policy.tgp'
         bad_files(path)
+        fast_paths(path)
         decisions(path)
         hooks(path)
         broken_log(path)

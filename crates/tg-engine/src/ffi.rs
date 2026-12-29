@@ -11,6 +11,7 @@ pub const TG_V_BAD_AMOUNT: u8 = 4;
 
 pub const TG_NONE: u32 = 0xffff_ffff;
 
+pub const TG_MAX_TOOLS: usize = 1024;
 pub const TG_MAX_FIELDS: usize = 4096;
 pub const TG_MAX_RULES: usize = 65536;
 pub const TG_MAX_VALUES: usize = 16384;
@@ -127,6 +128,7 @@ pub struct TgPolicy {
     pub max_prog: u32,
     pub sec: [*const c_void; TG_S_COUNT],
     pub count: [u32; TG_S_COUNT],
+    pub tool_keys: [u8; TG_MAX_TOOLS],
 }
 
 #[repr(C)]
@@ -225,6 +227,7 @@ pub struct TgLayoutInfo {
     pub off_pol_size: usize,
     pub off_pol_sec: usize,
     pub off_pol_count: usize,
+    pub off_pol_tool_keys: usize,
     pub off_val_type: usize,
     pub off_val_flags: usize,
     pub off_val_next: usize,

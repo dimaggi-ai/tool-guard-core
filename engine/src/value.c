@@ -34,8 +34,16 @@ void rune(buf *b, int x) {
     byte(b, 128 | (x & 63));
 }
 bool valid_utf8(str s) {
-    while (s.n)
-        if (take(&s) < 0) return false;
+    while (s.n) {
+        while (s.n >= 8) {
+            uint64_t chunk;
+            memcpy(&chunk, s.s, sizeof chunk);
+            if (chunk & UINT64_C(0x8080808080808080)) break;
+            s.s += 8;
+            s.n -= 8;
+        }
+        if (s.n && take(&s) < 0) return false;
+    }
     return true;
 }
 // A pattern reads a damaged byte as U+FFFD. The text keeps the byte, because it can be part of a file name.
@@ -331,13 +339,16 @@ static int normalize(tg_call *c) {
         if (!save(c, b)) return TG_E_LIMIT;
         name = view(b);
     }
-    EACH(i, a->tools) {
-        const tg_tool *t = AT(c->policy, TOOLS, tg_tool) + i;
-        if (t->native.len != name.n) continue;
-        str native = txt(c->policy, t->native);
-        if ((!name.n || *name.s == *native.s) && eq(name, native)) {
-            name = txt(c->policy, t->tool);
-            group = txt(c->policy, t->group);
+    const tg_policy *p = c->policy;
+    // Skip unlikely aliases in bulk. Verify every candidate in the original order.
+    uint8_t key = tool_key(name);
+    const uint8_t *at = p->tool_keys + a->tools.first, *end = at + a->tools.count;
+    while ((at = memchr(at, key, (size_t)(end - at)))) {
+        const tg_tool *t = AT(p, TOOLS, tg_tool) + (at - p->tool_keys);
+        at++;
+        if (eq(name, txt(p, t->native))) {
+            name = txt(p, t->tool);
+            group = txt(p, t->group);
             break;
         }
     }

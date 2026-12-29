@@ -83,6 +83,12 @@ static bool test(eval *e, const tg_leaf *l, tg_value *v) {
         if (one && l->a + 4 <= e->stop && !(x[0].kind | x[1].kind | x[2].kind | x[3].kind) && x[3].field == x->field) {
             bool fifth = l->a + 5 == e->stop && !x[4].kind && x[4].field == x->field;
             tables(p, x, s, e->hits + l->a, fifth);
+            // A second group can reuse this field without another lookup.
+            // Scans are sorted by field and stay inside the current policy.
+            if (l->a + 8 <= e->stop && x[7].field == x->field && !(x[4].kind | x[5].kind | x[6].kind | x[7].kind)) {
+                bool ninth = l->a + 9 == e->stop && !x[8].kind && x[8].field == x->field;
+                tables(p, x + 4, s, e->hits + l->a + 4, ninth);
+            }
             return e->hits[l->a] == 2;
         }
         bool hit = scan(p, x, s, &e->work, e->seen);
@@ -241,13 +247,14 @@ void tg_decide(const tg_policy *p, tg_call *c, const tg_host *h, uint32_t mode, 
     if (e && rows && bytes + pad <= c->arena_size - c->arena_used) {
         r->rule = (tg_rule_result *)(void *)(c->arena + c->arena_used + pad);
         c->arena_used += bytes + pad;
-        memset(e, 0, meta);
+        memset(e, 0, sizeof *e);
+        if (N(p, PLUGINS)) memset(e->plugin, 0, N(p, PLUGINS) * sizeof *e->plugin);
         e->c = c;
         e->h = h;
         // Two rows, one shared array of marks, then one byte per scan.
         e->seen = rows + 2 * n;
         e->hits = (uint8_t *)(rows + 3 * n);
-        memset(e->seen, 0, n * sizeof *rows);
+        if (n) memset(e->seen, 0, n * sizeof *rows);
         decide(e, mode, r);
         if (!e->error && e->again) {
             tg_result second = {.rule = scratch(c, bytes)};

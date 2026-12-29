@@ -6,7 +6,7 @@ typedef struct {
     size_t sz_text, sz_range, sz_settings, sz_policy_rec, sz_rule_rec, sz_answer, sz_agent;
     size_t sz_policy, sz_value, sz_call, sz_host, sz_rule_result, sz_result;
 
-    size_t off_pol_base, off_pol_size, off_pol_sec, off_pol_count;
+    size_t off_pol_base, off_pol_size, off_pol_sec, off_pol_count, off_pol_tool_keys;
     size_t off_val_type, off_val_flags, off_val_next, off_val_raw, off_val_raw_len, off_val_text, off_val_text_len, off_val_num;
     size_t off_call_policy, off_call_agent, off_call_first, off_call_last, off_call_count, off_call_values;
     size_t off_call_used_values, off_call_arena, off_call_arena_size, off_call_arena_used;
@@ -37,6 +37,7 @@ void tg_binding_layout_info(tg_layout_info *out) {
     out->off_pol_size = offsetof(tg_policy, size);
     out->off_pol_sec = offsetof(tg_policy, sec);
     out->off_pol_count = offsetof(tg_policy, count);
+    out->off_pol_tool_keys = offsetof(tg_policy, tool_keys);
 
     out->off_val_type = offsetof(tg_value, type);
     out->off_val_flags = offsetof(tg_value, flags);
