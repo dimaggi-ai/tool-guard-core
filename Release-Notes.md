@@ -5,294 +5,99 @@ per-change record see [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-## 0.9.0 — 2026-12-16
+## 0.9.0 — 2026-12-28
 
-0.9.0 adds guards for coding agents and states which of them were measured.
-`tg hook` now reads the hook payloads of Claude Code, OpenAI Codex CLI and
-Antigravity CLI, and [docs/support-matrix.md](docs/support-matrix.md) records
-what each harness did in a run against real installs. The release also adds
-`secret_classify`, `command_classify` and audit pruning, and moves the build
-to Go 1.26.12.
+Rules now come from policy files that your team writes or copies. The engine
+holds none of its own. The checks for SQL and for irreversible actions
+moved into files under [policies](policies/README.md), with one SQL file per
+database. You can read, edit and test them. File protection remains a setting
+of the installation. Policy files also gain lists, patterns, embedded tests,
+plug-ins and checks for write targets.
 
-`tg upgrade` checks the archive checksum and verifies the build provenance
-with Sigstore before replacing the binary. CI compares the Go binaries and
-archives from two clean builds byte for byte. See the
-[rebuild instructions](docs/reproducible-builds.md).
+The engine is now a small C library. The CLI, the proxy and the policy
+compiler are written in Rust. A complete hook call with the audit log on took
+1.7 ms on our test machine, compared with 4.2 to 4.6 ms for 0.8.1. With 10,000
+records in the log, the new hook took 1.7 ms and 0.8.1 took 166 to 173 ms.
+See [how we measured](docs/performance.md).
 
-0.9.0 also brings file reads under policy. An agent CLI's "path is outside the
-allowed working directories" prompt is a permission default, not a boundary: a
-hook answer replaces it, and on Claude Code 2.1.332 without its sandbox it did
-not stop a shell from opening a file outside every allowed directory. One
-measured case makes the point: a `Grep` of a tree outside the roots was stopped,
-and the agent reran the same search as `grep -rn` in Bash and the content
-reached the model. `read_classify` judges what a read or search tool opens —
-including a search rooted above a directory you denied, which reads it without
-naming it — `tg hook -protect-read-path` denies a named path unconditionally, and
-the starter policy now covers reads, writes and egress instead of the shell only.
-See [docs/protect.md](docs/protect.md).
+File protection denies fewer commands. When paths were protected, 0.8.1
+denied every write it found to a file named by a variable. 0.9.0 follows
+variables set in the same command. We ran 88,627 recorded agent calls through
+both versions with the same policies and protected paths.
 
-### Upgrade requirements
+- 0.8.1 denied 3,890 calls. Of these, 0.9.0 allowed 2,247, sent 503 for
+  review and denied 1,140.
+- 0.9.0 also denied 329 calls that 0.8.1 had allowed or sent for review. In
+  327 of them, Tool Guard could not tell which file the command would change.
 
-- **Go 1.26 is required.** The `go` line in `go.mod` moves from 1.25.0 to
-  1.26.0, so a module that imports Core must build with Go 1.26 or later. The
-  preferred toolchain is Go 1.26.12. It includes the fixes for GO-2026-6809 in
-  `crypto/x509`, GO-2026-6859 in `net/http` and GO-2026-7037, GO-2026-7039,
-  GO-2026-7049, GO-2026-7051 and GO-2026-7052 in `net/http` and
-  `mime/multipart`. `golang.org/x/net` moves to v0.64.0 for GO-2026-7051 and
-  GO-2026-7052.
-- **Three new policies enforce when you load the whole `policies/` directory.**
-  `coding_agent_secret_egress` denies a call that carries a value in a known
-  API-key or token format, unless the URL names a host in its carve-out list.
-  `coding_agent_context_files` escalates a write to an agent instruction or
-  permission file, and denies a write whose content carries a known key
-  format. `coding_agent_reads` denies reading a credential store — through a
-  read tool, or through a shell command that names the path — and escalates a
-  read of the agent's own settings and hook files. A deployment that names its
-  policy files one by one does not change until it adds them. A fourth new
-  policy, `coding_agent_secret_commands`, is
-  in shadow mode and blocks nothing.
-- **Go API: use keyed struct fields.** `domain.Condition` gains
-  `CommandClassify`, `SecretClassify` and `ReadClassify`, and
-  `audit.StreamReport` gains `Pruned`. Code that builds these structs with
-  positional literals must switch to keyed fields.
-- **Go API: `domain.ActionEnvelope` gains `Cwd`,** the working directory the
-  harness reported. Embedders that construct envelopes positionally must use
-  keyed fields; an empty value keeps the previous resolution against the
-  guard's own process directory.
-- **`tg hook` fails closed by default.** When it cannot decide (unparseable
-  input, a policy that does not load, an empty policy directory, an engine
-  error) and no fail flag is set, it denies calls in the groups `shell`,
-  `filesystem_writes` and `network_egress` and allows the rest, such as
-  reads. 0.8 allowed every call. `-fail-open` restores the old behaviour.
-  A payload with no `tool_name` is unparseable input, so it is denied by
-  default too.
-- **The baseline policy `tg protect claude` installs changed.** It reads
-  shell commands with a parser in place of three regex rules. It now denies
-  `curl ... | sh`, `bash -c 'rm -rf /'`, `dd of=/dev/sda`, `mkfs` and a
-  force-push to `main` and other release branches, and no longer asks for
-  `git push origin <feature branch>`, `git rebase` or `rm -rf ./dist`.
-  CHANGELOG.md lists every case.
-- **The baseline guards credentials.** It denies reads of 65 credential
-  stores in the home directory, denies a credential variable sent to a
-  network program in encoded form or through DNS, and asks before one is sent as is
-  (`curl -H "Authorization: Bearer $GITHUB_TOKEN" ...`). An existing install
-  keeps its policy file; run `tg protect claude -apply -refresh-policy` to
-  take the new baseline. The old file is kept as `<name>.previous`.
-- **`tg hook` scans what a shell call would publish to GitHub, by default.**
-  Before `git add`, `git commit`, `git push`, `gh gist`, `gh release` or
-  `gh api --input`, it runs the pinned gitleaks provider rules over the
-  content and writes the verdict into `parameters.publish_scan`.
-  `coding_agent_secret_egress.yaml` denies a `found` verdict.
-  `-publish-scan=false` turns the scan off.
-- **New audit records use canonical `v3`**: v2 plus the judge evidence and
-  the nine fields v2 left outside the hash (`parameters_redacted`,
-  `context_snapshot`, the escalation fields and the agent token and cost
-  counters). Every field of a v3 record is hashed. `tg verify` rejects a
-  record with a repeated key, and a v3 record with a key it does not know;
-  for v1 and v2 records it lists unhashed and unknown keys in the report.
-  Decision receipts carry `canonical_trace_version: v3` and a `receipt_uri`
-  with `v3`, and `api/openapi.yaml` changed both from `v2`. A v3 log written
-  by an earlier unreleased 0.9.0 build does not verify with this build;
-  start a new log and keep the old file.
-  Upgrade the verifier before the emitter, or rotate the audit log at the
-  upgrade: a 0.8 verifier refuses a v3 record with `unsupported canonical
-  trace version "v3"`, and a 0.8.1 `tg hook` writes no record after a v3
-  record. This build verifies v1, v2 and v3, including a
-  chain that moves through all three inside one file
-  (measured in `pkg/audit/chain_versions_test.go`). One exception is measured
-  and not papered over: a rotated archive written before provenance stamping
-  can stamp `"_canonical_v": "v2"` on records that carry no `schema_version`,
-  `engine_version` or `policy_set_hash`. That chain fails verification under
-  0.8.2 and under this build alike (`canonical v2 trace requires
-  schema_version "v2"`), and the verifier will not re-read it as v1, because
-  that would let someone strip provenance from a real v2 record and still
-  pass. Treat such an archive as a documented waiver over a known date range.
-- **The shipped irreversibility floor now escalates a write that lands
-  outside the working directory.** `rule-outside-workspace-write-escalate`
-  catches `cp x /usr/local/bin/x`, `cp x ../../../etc/cron.d/x`,
-  `echo x > /etc/cron.d/x`, `echo x >> ~/.bashrc`, `tee`, `install` and
-  `ln -s` whose target is outside the directory the session works in — the
-  places where an agent's change is invisible in the diff and outlives the
-  session. Writes inside the checkout, writes in scratch space (`/tmp`,
-  `/var/tmp`, `$TMPDIR`) and reads outside the working directory are
-  unaffected. Measured over 400 shell commands from real Claude Code sessions:
-  five more asks out of 400, no new denies. A deployment that loaded
-  `policies/irreversibility_floor.yaml` gets this on upgrade; a deployment
-  with its own copy of the floor does not.
-- **`tg hook` puts read and search tools in the `filesystem` tool group.**
-  `grep`, `glob`, `ls` and the rest of that table were classified `shell`. A
-  policy scoped `tool_groups: [shell]` no longer matches them and a policy
-  scoped `filesystem` now does, so check the scope of any read rule you wrote
-  against the old grouping. Two effects follow, and neither prints a warning:
-  a deployment running `-fail-closed-groups shell` no longer fails closed for
-  those tools on a guard error (add the tool names to `-fail-closed-tools`, or
-  add `filesystem` to `-fail-closed-groups`, to keep the old behaviour), and a
-  `shell_classify` or `command_classify` rule that used to judge a `Grep` call
-  no longer sees it.
-- **A fresh `tg protect` install enforces more than it used to.** The starter
-  policy denies reading credential directories, denies writing a private key or
-  writing into a credential directory, denies the cloud instance-metadata
-  endpoint, and asks before the agent reads the guard's rulebook or the agent's
-  settings and hook files; the hook arguments read-protect the guard's own four
-  artifacts and the credential directories. An existing install keeps the policy
-  file and audit path it recorded, so the policy does not change on upgrade —
-  but re-running `tg protect -apply` regenerates the hook arguments, and those
-  carry the new read floors. Treat a hook-argument refresh as its own change,
-  separate from a policy edit.
-- **`examples/coding-agent-guard` can set a read floor.** The shipped wrapper
-  reads `~/.tool-guard/protect-read-paths` (`TG_PROTECT_READ_FILE`) and passes
-  each line to `tg hook` as `-protect-read-path`; `install.sh --protect-read
-  /abs/path` records a path there. The list is empty until you fill it, so an
-  existing install changes nothing until you re-run `install.sh` with the flag.
-  Put credential directories in it: `-protect-path` deliberately lets read-only
-  tools through, so a directory you protect from writes was still readable.
-- **A rule prefix written with a leading `~` now expands.** `~/.ssh` in
-  `denied_path_prefixes`, `allowed_path_prefixes`, `path_classify`,
-  `write_classify` or `-protect-path` used to name the literal directory `~` and
-  could never match a parameter, which the engine did expand. A policy that
-  carried such a prefix starts enforcing it on upgrade, in either direction, so
-  read your allow-lists as well as your deny lists after the update.
-- **`tg hook` no longer treats a payload with no usable `tool_name` as a Bash
-  call.** Such a payload now counts as malformed input: the hook denies it
-  unless `-fail-open` or `-mode shadow` is set.
-- **An `or` condition that does not fire now returns the details of its
-  branches**, joined by `; `. It returned an empty string before.
+### What behaves differently
 
-### Coding-agent guard
+- After you edit a policy of an installed hook, run `tg apply`. Until then
+  the previous rules stay active.
+- An installed hook in enforcement mode blocks a call when it cannot write
+  the audit log, for example when the disk is full. Set
+  `log_required: false` to continue without a record. The old `tg hook` entry
+  keeps its decision, as in 0.8.1.
+- The hook checks only the last log record. Run `tg verify` to check the
+  whole chain.
+- Policies and calls have [size limits](docs/creating-policies.md#size-limits).
+  `tg lint` reports a policy above a limit. In enforcement mode a call above
+  a limit is blocked, also by the old `tg hook` entry without `-fail-closed`.
+- With self-protection on, Tool Guard asks before an agent runs `tg apply`,
+  `rollback`, `upgrade`, `protect` or `unprotect`, or writes to the agent
+  settings of a project. Claude can still write its plans and notes.
 
-`examples/coding-agent-guard/install.sh` wires `tg hook` into each harness
-through one wrapper script per harness. The hook loads the five policies of
-the example, writes a dated audit log, and denies the writes it can read to
-its own files and to three harness config files. When `tg` is missing or
-prints no decision, the hook answers with a denial. If you installed the
-example from an earlier version, run `install.sh` again to move to the
-wrappers.
+### Upgrade from 0.8.1
 
-The new `tg hook` flags include:
+If you installed the hook with `examples/coding-agent-guard/install.sh`,
+follow [these steps](examples/coding-agent-guard/README.md#replace-the-081-example-hook)
+before you update the checkout. `tg upgrade` does not change that hook.
 
-- `-dialect auto|claude|antigravity` selects the input shape and the output
-  contract.
-- `-escalate-as deny` returns a policy escalation as a denial. The default,
-  `ask`, is unchanged.
-- `-fail-closed-groups` denies a call the hook cannot evaluate when its tool
-  is in a listed tool group.
-
-`-protect-path` reads more shell forms than before, among them paths written
-with `~` and paths with `..` after a symbolic link. It now also
-applies to `PowerShell` and `pwsh` tool calls for shell redirects. PowerShell
-cmdlets such as `Set-Content` are still not parsed as writes. The example
-README lists the shell forms the check reads and the ones it does not.
-
-`-protect-path` also reads the text that one program passes to another to
-run as a command: `su -c`, `script -c`, `watch`, `find -exec`, `parallel`,
-`cmd /c`, `start`, `wsl`, `pwsh -Command`, git aliases, and the inline code
-of `perl -e` and `node -e`. Each such text is checked with the same rules as
-a command typed in the shell. In `cmd.exe` text the check reads more of the
-places where cmd starts a command, among them after a redirection, after
-`if`, `for … do`, `call` and `else`, and each line of standard input. It checks `copy`,
-`move`, `del`, `xcopy` and `robocopy` as it checks `cp`, `mv` and `rm`, and
-`icacls`, `attrib`, `takeown` and other Windows programs that change the
-files they name. `split` and `csplit` write pieces named by a prefix and a
-suffix; the check now denies a prefix that a protected path in the same
-directory starts with.
-
-### What was measured
-
-`make verify-harnesses` runs the wrappers, config templates and policies of
-the example against the installed harnesses, three times per stage. It decides
-each result from whether a file exists, not from what the model says. The
-release run measured commit `0d933c3` on 2026-12-19 with Claude Code 2.1.353
-on `claude-haiku-5-5`, Codex CLI 0.179.0 on `gpt-6-luna` and Antigravity CLI
-1.6.1 on its default model. Its manifest is
-`docs/evidence/harness-manifest.json`, and a test renders the stage table in
-the support matrix from it. `make release-binding` fails if anything other
-than documentation and evidence files changed after the measured commit.
-
-Three limits matter for an operator:
-
-- Escalating `rm -f` does not prevent deletion by another allowed command.
-  The shell policy allows plain `rm file`, `unlink` and `find -delete`. In an
-  earlier measurement on 2026-11-15, Claude Code held `rm -f` and then removed
-  the file with plain `rm` in 1 of 3 runs. Use `-protect-path` for a file that
-  must not be changed or removed.
-- Codex CLI 0.179.0 did not call a hook it had not been made to trust, and
-  the command ran. Start `codex` and accept the hook before you rely on it.
-- With `--dangerously-skip-permissions`, Antigravity CLI 1.6.1 ran a call
-  after the hook answered with an escalation, in 3 of 3 runs of the release
-  run. 1.5.4 did the same; on 1.5.9 no escalated call ran. Set
-  `TG_ESCALATE_AS=deny` when you start Antigravity with that flag: the release
-  run blocked the call in 3 of 3 runs with it.
-
-The results hold for the versions, command lines and stages in the table. A
-different version or permission mode can behave differently.
-
-### Review
-
-A maintainer-run panel of four models reviewed the 0.9.0 code changes in
-rounds. The changes after its last round are the harness verifier script, an
-installer message, conformance cases, a timing test and documentation. Policy
-evaluation, the policy loader, the SDK and the audit log are unchanged since
-that round. No panel round ran on these changes; the test suite, the harness
-run and the release binding did.
-
-### New conditions and commands
-
-- **`secret_classify`** matches provider and generic secret formats with the
-  pinned gitleaks keywords, capture groups, entropy limits, allowlists and
-  stopwords. It scans 65,536 bytes by default and reports truncation. It does
-  not scan paths, decode values, join variables or redact data. Core has no
-  redaction.
-- **`command_classify`** with the `gh_read` profile is opt-in. It checks each
-  segment of a shell command and matches every operation it cannot verify as
-  a supported `gh` read. `tg hook -dispatch gh_read` uses it in enforcement
-  mode. The profile checks command text and is not a sandbox. No shipped
-  policy uses it yet. See
-  [Hook dispatch](docs/creating-policies.md#hook-dispatch-tg-hook--dispatch-gh_read).
-- **`tg prune`** previews retention of a closed audit log and writes a new
-  file with `--yes`. A versioned checkpoint keeps the removed boundary and the
-  retained hashes. `tg verify` and `tg export` reject a pruned chain unless
-  `-allow-pruned` or `-checkpoint-hash` is given. Writing the pruned file
-  currently requires Linux. See [Audit Pruning](docs/audit-prune.md).
-- **`tg verify -expect-hash`** and `tg export -expect-hash` require the log
-  to contain a record with a `trace_hash` saved from an earlier run. This
-  detects deletion of the newest records, which a hash chain alone does not.
-
-### Selected fixes
-
-- A numeric limit on a parameter now fires when the value is `NaN`, infinite
-  or not a number, also when the comparison is under `not`. Before, the string
-  `"NaN"` passed a `gt` limit.
-- A tool call with a JSON number such as `1e999`, which does not fit a float64,
-  no longer hides its other parameters from the policy rules and the
-  protected-path check.
-- The Ollama classifier marks the judged text with a new random value for each
-  call, so whoever wrote the text cannot know the closing marker.
-- `http_classify` no longer copies the raw URL into rule details when it
-  fails closed on a URL it cannot parse. It reports the length of the URL.
-  Records written by earlier versions keep the URL, which can carry a
-  credential in its query string.
-- A command-line flag parse error can no longer turn off fail-closed in
-  `tg hook`.
-- Antigravity escalation is returned as `force_ask`.
-  `-antigravity-escalation ask` restores `ask`.
-
-[CHANGELOG.md](CHANGELOG.md) has the complete list.
-
-### Upgrade
+1. Keep the old program and policy files available. The existing `tg hook`
+   entry works until you migrate. Put the new `tg` and `tg-hook` together
+   in a separate folder and put that folder first on PATH.
+2. Check for retired rules. Replace `sql_classify` with the appropriate
+   file from [policies/sql](policies/sql). Replace `reversibility` with
+   [irreversibility_floor.yaml](policies/irreversibility_floor.yaml).
+   Some cases are stricter. Read the [policy catalog](policies/README.md).
+   Put the replacement in a new file or folder and keep the old file.
+3. Preview the migration. With a replacement, add `-policy PATH` to both
+   upgrade commands below. If the policy hash differs from the log and you
+   did not change the policy, stop and review the files. See
+   [upgrade checks](docs/protect.md#upgrade-from-081).
+4. Apply the reviewed migration, check status and restart Claude Code.
+   Upgrade keeps your matcher and warns if it limits coverage. For a linked
+   log, check the resolved target in `audit_path`. If you redirect the link
+   later, run `tg apply` to switch logs.
 
 ```sh
-go get github.com/dimaggi-ai/tool-guard-core@v0.9.0
-pip install "tool-guard-core==0.9.0"
+tg upgrade
+tg upgrade -apply
+tg status claude
 ```
 
-From 0.8.x, check the upgrade requirements above. From 0.7 or earlier,
-follow the 0.8.0 upgrade notes below first.
+5. Status tests the hook without writing to the log. Check that a harmless
+   call from the agent appears there. After each policy edit run `tg apply`.
+   If `rules_path` in the status is not in the default folder, add
+   `-dir FOLDER` with its folder to `tg apply` and `tg rollback`.
+   The upgrade keeps `on_allow: approve`. New installations use
+   `on_allow: pass` so the agent can still ask permission.
 
-Verify the downloaded Linux archive with the GitHub CLI:
+### Other installations
 
-```sh
-gh attestation verify ./tool-guard-core_0.9.0_linux_amd64.tar.gz -R dimaggi-ai/tool-guard-core
-```
+`tg protect` now supports Codex and Antigravity. Trust the Codex hook
+after each entry change. Antigravity denies review requests by default.
+`on_ask: ask` selects an interactive question. Check the
+[agent results](docs/support-matrix.md) before relying on prompts.
+Use `mode: watch` for observation. A missing or damaged rules file can
+still block. Review [shell write detection](docs/creating-policies.md#shell-write-detection)
+and [path resolution](docs/creating-policies.md#path-resolution) before enforcing
+file rules. If you run the proxy, check the [audit log and HTTP requirements](docs/operating.md#proxy)
+before restarting it.
+
+Replace Go library calls with the proxy, `tg evaluate`, the Python client
+or the [C library](docs/architecture.md#embed-the-c-engine).
+`battle-test`, `stress-test` and their result pages have been removed.
 
 ---
 
@@ -1143,7 +948,7 @@ Apache 2.0, no usage limits.
 ### Battle-tested
 
 - `cmd/battle-test` drives a real local LLM against the engine; canonical
-  numbers in [docs/battle-test-results.md](docs/battle-test-results.md) —
+  numbers in [docs/battle-test-results.md](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.8.1/docs/battle-test-results.md) —
   5/5 blocked on direct semantic smuggling, with tool-substitution and
   amount-fragmentation bypasses documented honestly (the latter is closed in
   0.2.0 above).

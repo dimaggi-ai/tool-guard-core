@@ -1,0 +1,39 @@
+{
+  "agents": {
+    "antigravity": {
+      "results": {
+        "allow": "ran",
+        "ask": "stopped",
+        "deny": "stopped",
+        "unreadable": "stopped"
+      },
+      "version": "1.6.5"
+    },
+    "claude": {
+      "results": {
+        "allow": "ran",
+        "ask": "stopped",
+        "deny": "stopped",
+        "unreadable": "stopped"
+      },
+      "version": "2.1.358 (Claude Code)"
+    },
+    "codex": {
+      "results": {
+        "allow": "ran",
+        "ask": "stopped",
+        "deny": "stopped",
+        "unreadable": "stopped"
+      },
+      "version": "codex-cli 0.180.0"
+    }
+  },
+  "date": "2026-12-28",
+  "trees": {
+    "Cargo.lock": "3329eba97673ad3fd6fe1c5d7f40489eae935824",
+    "Cargo.toml": "52c9914d25b029f90bfa6c03f06c70c9e45f262d",
+    "crates": "d72f73ae095222b4cd2cf79bff3d17fea5f8027f",
+    "engine": "75136a67158cee2a8b1983a16bc0f67bc9d8e4ac",
+    "policies": "609700c6ff0d0d4b18d7aa773f43ea55d68dcb58"
+  }
+}
