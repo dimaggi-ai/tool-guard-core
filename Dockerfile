@@ -1,4 +1,4 @@
-FROM rust:1.100.1-alpine AS build
+FROM rust:1.101.0-alpine AS build
 RUN apk add --no-cache build-base cmake perl
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./

@@ -277,10 +277,13 @@ conditions:
 ```
 
 Use absolute paths on the system that runs the check or start a path with
-`~/`. In `tg-proxy`, `~/` refers to the proxy account's home directory.
-The proxy reads `HOME` on Unix and `USERPROFILE` on Windows. If the variable
-is empty or unset, the proxy rejects policies that use `~/`. Use absolute
-paths to protect another user's files.
+`~/`. In `tg-proxy`, `~/` in policy files refers to the proxy account's home
+directory. The proxy reads `HOME` on Unix and `USERPROFILE` on Windows. If
+the variable is empty or unset, the proxy rejects policies that use `~/`.
+Use absolute paths to protect another user's files. In `tg-proxy`, `~`,
+`$HOME`, and bare `cd` inside evaluated shell commands stay unknown so shell
+checks fail closed when the proxy runs under a different account than the
+agent.
 
 A star matches one component and `**` matches zero or more. The engine
 makes paths absolute, cleans them and checks link

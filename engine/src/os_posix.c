@@ -233,8 +233,9 @@ static void child(int fd, const char *path, const char *const *names) {
     if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() == 1) _exit(127);
 #endif
     setpgid(0, 0);
-    int null = open("/dev/null", O_WRONLY);
+    int null = open("/dev/null", O_WRONLY | O_CLOEXEC);
     if (dup2(fd, 0) < 0 || dup2(fd, 1) < 0 || null < 0 || dup2(null, 2) < 0) _exit(127);
+    if (fcntl(0, F_SETFD, 0) < 0 || fcntl(1, F_SETFD, 0) < 0 || fcntl(2, F_SETFD, 0) < 0) _exit(127);
     if (fd > 2) close(fd);
     if (null > 2) close(null);
     char *env[TG_MAX_ENV + 1] = {0};
@@ -251,7 +252,16 @@ static void child(int fd, const char *path, const char *const *names) {
 bool os_exec(const char *path, const char *const *names, uint32_t ms, str req, buf *reply) {
     uint64_t deadline = os_time(false) + (uint64_t)ms * 1000000;
     int pair[2];
+#ifdef SOCK_CLOEXEC
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair)) return false;
+#else
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return false;
+    if (fcntl(pair[0], F_SETFD, FD_CLOEXEC) < 0 || fcntl(pair[1], F_SETFD, FD_CLOEXEC) < 0) {
+        close(pair[0]);
+        close(pair[1]);
+        return false;
+    }
+#endif
     pid_t pid = fork();
     if (!pid) {
         close(pair[0]);

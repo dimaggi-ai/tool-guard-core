@@ -1097,6 +1097,7 @@ fn call_fields_and_shell_json_v2_and_v1_isolation() {
 
     let s = Settings {
         home: "/users/tester".into(),
+        shell_home: "/users/tester".into(),
         ..Settings::default()
     };
     let b_v2 = compile(&[p_v2.clone()], &[], &s, false).unwrap();

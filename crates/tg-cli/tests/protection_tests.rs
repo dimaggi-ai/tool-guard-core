@@ -76,6 +76,7 @@ fn system_policies_protected_files_symlinks_wildcards_and_agents() {
 
     let settings = Settings {
         home: "/users/me".to_string(),
+        shell_home: "/users/me".to_string(),
         ..Settings::default()
     };
     let bytes = compile(std::slice::from_ref(&p_user), &sys, &settings, false).unwrap();

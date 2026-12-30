@@ -601,6 +601,7 @@ fn base_trace(facts: Facts, meta: EnvelopeMeta) -> Trace {
 }
 
 struct VelocityState {
+    _eval_guard: crate::velocity::VelocityEvalGuard,
     window: Arc<VelocityWindow>,
     amount: f64,
     now: Timestamp,
@@ -661,8 +662,9 @@ impl Proxy {
                 };
 
                 let vel = self.velocity.as_ref().map(|vt| {
-                    let now = Timestamp::now_utc();
                     let window = vt.window_for(self.cfg.velocity_key_by.value(&facts));
+                    let eval_guard = window.acquire_eval();
+                    let now = Timestamp::now_utc();
                     let has_amount = facts.amount_ok && facts.amount > 0.0;
                     let amount = if has_amount { facts.amount } else { 0.0 };
                     let injected = (!meta.has_caller_velocity).then(|| {
@@ -677,6 +679,7 @@ impl Proxy {
                         }
                     });
                     VelocityState {
+                        _eval_guard: eval_guard,
                         window,
                         amount,
                         now,
@@ -708,6 +711,7 @@ impl Proxy {
                         "read body: envelope exceeds 1 MiB limit after adding velocity tracking",
                     ));
                 }
+                let eval_start = std::time::Instant::now();
                 let result = recover_evaluation(|| {
                     let outcome = match augmented.as_deref() {
                         Some(buf) => active
@@ -720,6 +724,7 @@ impl Proxy {
                     }
                     Ok(apply_outcome(&mut trace, outcome, mode))
                 });
+                trace.evaluation_duration_ms = eval_start.elapsed().as_secs_f64() * 1000.0;
                 match result {
                     Ok(None) => Ok((trace, timestamp, vel)),
                     Ok(Some(reason)) => {

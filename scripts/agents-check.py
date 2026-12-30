@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Ask each agent program to run one command under a test hook, or verify a record."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, datetime, timezone
 import hashlib
 import json
 import os
@@ -60,7 +60,7 @@ def verify(record, source, binaries=None):
         raise ValueError("missing or invalid measured binary digests")
     if binaries is not None and digests != binary_digests(binaries):
         raise ValueError("measured binary digests do not match executables")
-    if date.fromisoformat(record["date"]) > date.today():
+    if date.fromisoformat(record["date"]) > datetime.now(timezone.utc).date():
         raise ValueError("invalid measurement date")
     for name, row in record["agents"].items():
         if not row["version"].strip() or row["results"] != EXPECTED:
@@ -168,7 +168,7 @@ def measure(binaries, source, programs):
         return name, {"version": version, "results": results}
     digests = binary_digests(binaries)
     with ThreadPoolExecutor() as pool:
-        record = {"date": date.today().isoformat(), "trees": source, "binaries": digests,
+        record = {"date": datetime.now(timezone.utc).date().isoformat(), "trees": source, "binaries": digests,
                   "agents": dict(pool.map(agent, programs.items()))}
     verify(record, source, binaries)
     return record
@@ -189,4 +189,4 @@ if __name__ == "__main__":
     elif len(sys.argv) == 7 and sys.argv[1] == "hook":
         observe(sys.argv[2], sys.argv[3:])
     else:
-        sys.exit("usage: agents-check.py run | verify")
+        sys.exit("usage: agents-check.py run | verify [--binaries DIR]")

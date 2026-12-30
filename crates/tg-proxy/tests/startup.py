@@ -15,10 +15,12 @@ HOME = "USERPROFILE" if os.name == "nt" else "HOME"
 
 
 def check(proxy, folder):
-    args = [proxy, "-listen", "127.0.0.1:0", "-audit-log", folder / "audit.jsonl"]
+    audit_log = folder / "audit.jsonl"
+    args = [proxy, "-listen", "127.0.0.1:0", "-audit-log", audit_log]
     env = dict(os.environ, HOME="", USERPROFILE="")
     missing = subprocess.run(args, cwd=ROOT, env=env, capture_output=True, timeout=10)
     assert missing.returncode == 1 and b"no home is set" in missing.stderr, missing
+    assert not audit_log.exists(), "audit log should not be created when policy load fails"
 
     env[HOME] = str(folder)
     log = folder / "stderr"
@@ -41,6 +43,31 @@ def check(proxy, folder):
                 assert response.status == 200 and body["status"] == "ready", body
                 count = sum(p.suffix in (".yaml", ".yml") for p in (ROOT / "policies").iterdir() if p.is_file())
                 assert body["policies"] == count > 0, body
+
+                targets = [folder / ".ssh/id_ed25519"]
+                if sys.platform == "darwin":
+                    targets.append(folder / ".SSH/id_ed25519")
+                for target in targets:
+                    payload = json.dumps({
+                        "tool_name": "Read",
+                        "tool_group": "filesystem",
+                        "parameters": {"file_path": str(target)},
+                    }).encode()
+                    conn.request("POST", "/evaluate", body=payload, headers={"Content-Type": "application/json"})
+                    r = conn.getresponse()
+                    res = json.load(r)
+                    assert r.status == 200 and res["decision"] == "denied", (target, res)
+
+                payload = json.dumps({
+                    "tool_name": "bash",
+                    "tool_group": "shell",
+                    "cwd": str(folder),
+                    "parameters": {"command": "cat ~/.ssh/id_ed25519"},
+                }).encode()
+                conn.request("POST", "/evaluate", body=payload, headers={"Content-Type": "application/json"})
+                r = conn.getresponse()
+                res = json.load(r)
+                assert r.status == 200 and res["decision"] == "denied", res
                 print(f"Proxy ready with {count} shipped policies")
             finally:
                 conn.close()

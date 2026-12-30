@@ -416,8 +416,10 @@ pub struct Settings {
     pub agent_ids: BTreeMap<String, String>,
     pub on_allow: OnAllow,
     pub on_ask: OnAsk,
-    /// Home directory for line 6 of TG_X_WRITES shell data (`""` = none).
+    /// Home directory for expanding `~/` in policy paths (`""` = none).
     pub home: String,
+    /// Home directory for expanding `~`, `$HOME`, and bare `cd` in shell commands (`""` = unknown).
+    pub shell_home: String,
     /// Watch-only mode (`mode: watch`): log everything and never stop a call.
     pub watch: bool,
     pub plugins: Vec<PluginConfig>,
@@ -444,6 +446,7 @@ impl Default for Settings {
             on_allow: OnAllow::Pass,
             on_ask: OnAsk::Deny,
             home: String::new(),
+            shell_home: String::new(),
             watch: false,
             plugins: Vec::new(),
             program_dir: PathBuf::new(),

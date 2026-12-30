@@ -471,8 +471,10 @@ impl Install {
         paths.sort();
         paths.dedup();
         protection.paths = paths;
+        let user_home = text(&home().unwrap_or_default())?;
         let mut settings = Settings {
-            home: text(&home().unwrap_or_default())?,
+            home: user_home.clone(),
+            shell_home: user_home,
             watch: self.mode == "watch",
             agent_ids: self
                 .agents

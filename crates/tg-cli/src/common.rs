@@ -24,11 +24,13 @@ pub fn load_policy_set(policy_dir: &str, policy_file: &str) -> Result<Vec<Policy
 
 /// The settings of the commands that read policy files directly.
 pub fn settings(caller_mode: PolicyMode) -> Settings {
+    let user_home = home()
+        .and_then(|p| p.into_os_string().into_string().ok())
+        .unwrap_or_default();
     Settings {
         engine_version: ENGINE_VERSION.to_string(),
-        home: home()
-            .and_then(|p| p.into_os_string().into_string().ok())
-            .unwrap_or_default(),
+        home: user_home.clone(),
+        shell_home: user_home,
         windows_paths: cfg!(windows),
         fold_paths: cfg!(target_os = "macos"),
         caller_mode,

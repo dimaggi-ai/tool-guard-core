@@ -4,7 +4,7 @@
 use crate::ratelimit::PerKey;
 use std::collections::VecDeque;
 use std::io::Write as _;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 pub const VELOCITY_MAX_EVENTS_PER_KEY: usize = 20_000;
@@ -19,6 +19,20 @@ struct VelocityEvent {
 
 pub struct VelocityWindow {
     inner: Mutex<WindowInner>,
+    busy: Mutex<bool>,
+    ready: Condvar,
+}
+
+pub struct VelocityEvalGuard {
+    window: Arc<VelocityWindow>,
+}
+
+impl Drop for VelocityEvalGuard {
+    fn drop(&mut self) {
+        let mut busy = self.window.busy.lock().unwrap_or_else(|e| e.into_inner());
+        *busy = false;
+        self.window.ready.notify_one();
+    }
 }
 
 struct WindowInner {
@@ -33,6 +47,21 @@ impl VelocityWindow {
                 events: VecDeque::new(),
                 last_access: Instant::now(),
             }),
+            busy: Mutex::new(false),
+            ready: Condvar::new(),
+        }
+    }
+
+    /// Serializes aggregate -> evaluate -> record for concurrent requests on the same key
+    /// without blocking `PerKey` eviction (`last_access`) or other keys.
+    pub fn acquire_eval(self: &Arc<Self>) -> VelocityEvalGuard {
+        let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        while *busy {
+            busy = self.ready.wait(busy).unwrap_or_else(|e| e.into_inner());
+        }
+        *busy = true;
+        VelocityEvalGuard {
+            window: Arc::clone(self),
         }
     }
 

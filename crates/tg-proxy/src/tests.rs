@@ -1360,3 +1360,251 @@ fn an_address_without_host_takes_ipv4_and_ipv6() {
     let taken = format!(":{port}");
     assert!(crate::config::listen(&taken).is_err());
 }
+
+#[test]
+fn proxy_shell_home_fails_closed_and_records_duration() {
+    let pol = r#"schema_version: 2
+policy_id: pol-shell-home
+name: Protect agent private dir
+version: 1
+status: approved
+mode: enforcement
+scope:
+  tool_names: [bash]
+rules:
+  - rule_id: r-private
+    name: Block writes to agent private dir
+    effect: deny
+    conditions:
+      field: call.writes
+      operator: inside
+      value: [/home/agent/private/**]
+"#;
+    // 1. Policy-only protection of /home/agent/private/** (no -protect-path) -> 200 denied + positive duration.
+    let dir_pol = temp_dir("shell-home-pol");
+    let proxy_pol = make_proxy(
+        &dir_pol,
+        pol,
+        Config {
+            audit_sync_mode: AuditSyncMode::None,
+            ..Config::default()
+        },
+    );
+    for (idx, cmd) in [
+        "echo x > ~/private/k",
+        "echo x > $HOME/private/k",
+        "rm -rf ~/private",
+        "cd && rm -rf private",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let body = format!(
+            r#"{{"envelope_id":"sh-pol-{idx}","tool_name":"bash","cwd":"/work","parameters":{{"command":{cmd:?}}}}}"#
+        );
+        let resp = proxy_pol.dispatch(&req_post("/evaluate", body.as_bytes()));
+        assert_eq!(resp.status, 200, "cmd={cmd}");
+        let j = parse_resp_json(&resp);
+        assert_eq!(
+            j["decision"], "denied",
+            "proxy must fail closed on agent home expansion for {cmd}: {j}"
+        );
+    }
+
+    // Verify evaluation_duration_ms is populated in the audit log.
+    let audit_text = fs::read_to_string(dir_pol.join("decisions.jsonl")).unwrap();
+    let last_line = audit_text.lines().last().unwrap();
+    let trace: serde_json::Value = serde_json::from_str(last_line).unwrap();
+    let dur = trace["evaluation_duration_ms"].as_f64().unwrap();
+    assert!(
+        dur > 0.0,
+        "expected positive evaluation_duration_ms, got {dur}"
+    );
+
+    // 2. System -protect-path /home/agent/.ssh -> 403 denied for agent home commands too.
+    let dir = temp_dir("shell-home-sys");
+    let cfg = Config {
+        protect_paths: vec!["/home/agent/.ssh".to_string()],
+        audit_sync_mode: AuditSyncMode::None,
+        ..Config::default()
+    };
+    let proxy = make_proxy(&dir, pol, cfg);
+    let resp = proxy.dispatch(&req_post(
+        "/evaluate",
+        br#"{"envelope_id":"sh-sys-0","tool_name":"bash","cwd":"/work","parameters":{"command":"echo x > ~/.ssh/authorized_keys"}}"#,
+    ));
+    assert_eq!(resp.status, 403);
+    assert_eq!(parse_resp_json(&resp)["decision"], "denied");
+}
+
+#[test]
+fn concurrent_velocity_accounting_is_atomic() {
+    let pol = r#"schema_version: 1
+policy_id: pol-vel-race
+name: Cap 1h spend at 100
+version: 1
+status: approved
+mode: enforcement
+scope:
+  tool_names: [pay]
+rules:
+  - rule_id: r-vel-cap
+    name: Hourly cap
+    effect: deny
+    conditions:
+      field: context.verified.agent_velocity.monetary_sum_1h
+      operator: gt
+      value: 100
+"#;
+    let dir = temp_dir("vel-race");
+    let cfg = Config {
+        audit_sync_mode: AuditSyncMode::None,
+        velocity_track: true,
+        ..Config::default()
+    };
+    let proxy = Arc::new(make_proxy(&dir, pol, cfg));
+    let threads = 8;
+    let barrier = Arc::new(std::sync::Barrier::new(threads));
+    let mut handles = Vec::with_capacity(threads);
+    for i in 0..threads {
+        let p = Arc::clone(&proxy);
+        let b = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            let body = format!(
+                r#"{{"envelope_id":"vr-{i}","agent_id":"same-agent","tool_name":"pay","parameters":{{"amount":60}}}}"#
+            );
+            b.wait();
+            let resp = p.dispatch(&req_post("/evaluate", body.as_bytes()));
+            assert_eq!(resp.status, 200);
+            parse_resp_json(&resp)["decision"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        }));
+    }
+    let decisions: Vec<String> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    let allowed = decisions.iter().filter(|d| d.as_str() == "allowed").count();
+    let denied = decisions.iter().filter(|d| d.as_str() == "denied").count();
+    assert_eq!(allowed, 1, "expected exactly 1 allowed, got {decisions:?}");
+    assert_eq!(
+        denied,
+        threads - 1,
+        "expected {} denied, got {decisions:?}",
+        threads - 1
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn concurrent_plugin_calls_do_not_leak_sockets() {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::PermissionsExt;
+
+    let sha_hex = |data: &[u8]| -> String {
+        let mut h = Sha256::new();
+        h.update(data);
+        h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    };
+
+    let dir = temp_dir("plugin-cloexec");
+    let slow = dir.join("slow.sh");
+    let fast = dir.join("fast.sh");
+    let slow_src = b"#!/bin/sh\nread -r _\nsleep 0.4\nprintf '{\"result\":true}\\n'\n";
+    let fast_src = b"#!/bin/sh\nread -r _\nprintf '{\"result\":true}\\n'\n";
+    fs::write(&slow, slow_src).unwrap();
+    fs::write(&fast, fast_src).unwrap();
+    fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&fast, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let pol = r#"schema_version: 2
+policy_id: pol-plug-conc
+name: Concurrent plugin test
+version: 1
+status: approved
+mode: enforcement
+scope:
+  tool_names: [slow_tool, fast_tool]
+rules:
+  - rule_id: r-slow
+    name: Slow plugin
+    effect: deny
+    conditions:
+      and:
+        - field: tool_name
+          operator: eq
+          value: slow_tool
+        - plugin:
+            name: slow-plug
+            fields: [parameters.msg]
+  - rule_id: r-fast
+    name: Fast plugin
+    effect: deny
+    conditions:
+      and:
+        - field: tool_name
+          operator: eq
+          value: fast_tool
+        - plugin:
+            name: fast-plug
+            fields: [parameters.msg]
+"#;
+    let cfg = Config {
+        audit_sync_mode: AuditSyncMode::None,
+        plugins: vec![
+            tg_policy::PluginConfig {
+                name: "slow-plug".into(),
+                path: slow.to_string_lossy().into_owned(),
+                sha256: sha_hex(slow_src),
+                env: vec![],
+                time_ms: 2000,
+                max_output: 0,
+            },
+            tg_policy::PluginConfig {
+                name: "fast-plug".into(),
+                path: fast.to_string_lossy().into_owned(),
+                sha256: sha_hex(fast_src),
+                env: vec![],
+                time_ms: 250,
+                max_output: 0,
+            },
+        ],
+        ..Config::default()
+    };
+    let proxy = Arc::new(make_proxy(&dir, pol, cfg));
+
+    // Run multiple waves where slow and fast overlap; if slow inherits fast's socketpair FD,
+    // fast waits 400ms for EOF and exceeds its 250ms timeout.
+    for round in 0..4 {
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let p1 = Arc::clone(&proxy);
+        let b1 = Arc::clone(&barrier);
+        let h_slow = std::thread::spawn(move || {
+            let body = format!(
+                r#"{{"envelope_id":"slow-{round}","tool_name":"slow_tool","parameters":{{"msg":"hi"}}}}"#
+            );
+            b1.wait();
+            p1.dispatch(&req_post("/evaluate", body.as_bytes()))
+        });
+        let p2 = Arc::clone(&proxy);
+        let b2 = Arc::clone(&barrier);
+        let h_fast = std::thread::spawn(move || {
+            let body = format!(
+                r#"{{"envelope_id":"fast-{round}","tool_name":"fast_tool","parameters":{{"msg":"hi"}}}}"#
+            );
+            b2.wait();
+            let t0 = Instant::now();
+            let resp = p2.dispatch(&req_post("/evaluate", body.as_bytes()));
+            (resp, t0.elapsed())
+        });
+        let slow_resp = h_slow.join().unwrap();
+        let (fast_resp, fast_elapsed) = h_fast.join().unwrap();
+        assert_eq!(slow_resp.status, 200);
+        assert_eq!(fast_resp.status, 200);
+        assert_eq!(parse_resp_json(&slow_resp)["decision"], "denied");
+        assert_eq!(parse_resp_json(&fast_resp)["decision"], "denied");
+        assert!(
+            fast_elapsed < Duration::from_millis(300),
+            "round {round}: fast plugin blocked on slow child FD ({fast_elapsed:?})"
+        );
+    }
+}

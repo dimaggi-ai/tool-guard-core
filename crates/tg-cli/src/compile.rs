@@ -122,6 +122,7 @@ fn build(parsed: &crate::flags::ParsedFlags) -> Result<(), i32> {
     settings.watch = watch;
     if !home.is_empty() {
         settings.home = home.to_string();
+        settings.shell_home = home.to_string();
     }
 
     let bytes = compile(&policies, &system, &settings, quick).map_err(error)?;

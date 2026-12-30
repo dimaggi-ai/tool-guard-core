@@ -57,6 +57,9 @@ impl PolicySnapshot {
         let settings = Settings {
             engine_version: ENGINE_VERSION.to_string(),
             home: env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default(),
+            // Proxy evaluates remote/other-user shell commands; keep shell_home empty
+            // so agent `~`, `$HOME`, and bare `cd` stay unknown and fail closed.
+            shell_home: String::new(),
             windows_paths: cfg!(windows),
             fold_paths: cfg!(target_os = "macos"),
             caller_mode: cfg.default_mode,
@@ -81,6 +84,7 @@ impl Proxy {
         )
         .map_err(|e| format!("audit log: {e}"))?
         .into();
+        let snapshot = PolicySnapshot::load(&cfg)?;
         let audit = AuditChain::open(
             &cfg.audit_log,
             cfg.audit_sync_mode,
@@ -93,7 +97,7 @@ impl Proxy {
         Ok(Self {
             started_at: Timestamp::now_utc(),
             started_mono: Instant::now(),
-            snapshot: ArcSwap::from_pointee(PolicySnapshot::load(&cfg)?),
+            snapshot: ArcSwap::from_pointee(snapshot),
             cfg,
             audit,
             escalations: EscalationStore::new(),

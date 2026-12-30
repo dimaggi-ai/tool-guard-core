@@ -285,7 +285,7 @@ impl<'a> Builder<'a> {
         }
         lines.push(
             self.settings
-                .home
+                .shell_home
                 .trim_end_matches(['\r', '\n'])
                 .to_string(),
         );
