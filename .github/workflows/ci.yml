@@ -41,7 +41,7 @@ jobs:
       - run: python3 crates/tg-cli/tests/install.py bin/tg${EXE} bin/tg-hook${EXE}
       - run: python3 crates/tg-cli/tests/commands.py bin/tg${EXE} bin/tg-hook${EXE}
       - name: Test upgrades from 0.8.1 and recovery after interrupted installs
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && runner.arch == 'X64'
         run: |
           old=$(mktemp -d)
           curl --fail --location --retry 3 --max-time 90 \

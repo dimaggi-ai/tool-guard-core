@@ -14,7 +14,8 @@ class SnapshotTests(unittest.TestCase):
             repo = Path(tmp)
 
             def git(*args):
-                subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+                subprocess.run(["git", "-c", "tag.gpgSign=false", "-c", "commit.gpgSign=false", *args],
+                               cwd=repo, check=True, capture_output=True)
 
             def check(*args):
                 return subprocess.run(["bash", SCRIPT, "--check", *args], cwd=repo,
@@ -40,8 +41,13 @@ class SnapshotTests(unittest.TestCase):
             self.assertIn("v1.0.0", result.stderr)
             self.assertNotEqual(check("--pending", "v1.0.0").returncode, 0)
             git("tag", "v1.0.0")
+            self.assertNotEqual(check(*pending).returncode, 0)
+            git("init", "-q", "--bare", "remote.git")
+            git("remote", "add", "origin", str(repo / "remote.git"))
             self.assertEqual(check(*pending).returncode, 0)
             self.assertIn("v1.2.0", check().stderr)
+            git("push", "-q", "origin", "HEAD:refs/tags/v1.2.0")
+            self.assertIn("exists on origin", check(*pending).stderr)
             git("tag", "v1.2.0")
             self.assertEqual(check().returncode, 0)
             (repo / "testdata/policy-compat/v1.2.0/one.yaml").write_text("changed\n")
