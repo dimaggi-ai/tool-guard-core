@@ -29,15 +29,15 @@
     }
   },
   "binaries": {
-    "tg": "3df08eb7bebe27e43b0fddcaf4aae8ebe339359ec18dd9b77f8d31a0003c8ca6",
-    "tg-hook": "a2b13e87ddabd4d9c74892a7e64da077d93535ad0d55dcb436e4a231893f6df2"
+    "tg": "ddd7e8d26348f87b694d5f2cb4b2278548996a0f78a4a3a9a64da98d36d1e896",
+    "tg-hook": "f0cc371ba0dd08a39ed868119b0d1a1582e13f3f86a175bf5ebdb3d4306116a9"
   },
   "date": "2026-12-30",
   "trees": {
     "Cargo.lock": "3329eba97673ad3fd6fe1c5d7f40489eae935824",
     "Cargo.toml": "52c9914d25b029f90bfa6c03f06c70c9e45f262d",
-    "crates": "0e22ee0c5d1365a08af6911f28444e0eb57157df",
-    "engine": "d0c15dfbcdfb1259e1ce3e055828f682c66e6bf3",
-    "policies": "3ee7ef23a81cef7693c0c8394916a8f62f264d05"
+    "crates": "b8d11c2ddc7b5635306085440fd1853c41fa041e",
+    "engine": "47f576c7e4a43404c3710411fdece608a4758372",
+    "policies": "efbd8ea700517b11599829eda1f49a0bdee1da29"
   }
 }
