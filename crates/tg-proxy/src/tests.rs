@@ -1509,8 +1509,10 @@ fn concurrent_plugin_calls_do_not_leak_sockets() {
     let dir = temp_dir("plugin-cloexec");
     let slow = dir.join("slow.sh");
     let fast = dir.join("fast.sh");
-    let slow_src = b"#!/bin/sh\nread -r _\nsleep 0.4\nprintf '{\"result\":true}\\n'\n";
-    let fast_src = b"#!/bin/sh\nread -r _\nprintf '{\"result\":true}\\n'\n";
+    // Return match:false so any plug-in error or FD-leak timeout fails closed to "denied".
+    let slow_src = b"#!/bin/sh\nread -r _\nsleep 0.4\nprintf '{\"match\":false,\"detail\":\"slow-clean\"}\\n'\n";
+    let fast_src =
+        b"#!/bin/sh\nread -r _\nprintf '{\"match\":false,\"detail\":\"fast-clean\"}\\n'\n";
     fs::write(&slow, slow_src).unwrap();
     fs::write(&fast, fast_src).unwrap();
     fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1600,11 +1602,16 @@ rules:
         let (fast_resp, fast_elapsed) = h_fast.join().unwrap();
         assert_eq!(slow_resp.status, 200);
         assert_eq!(fast_resp.status, 200);
-        assert_eq!(parse_resp_json(&slow_resp)["decision"], "denied");
-        assert_eq!(parse_resp_json(&fast_resp)["decision"], "denied");
+        assert_eq!(parse_resp_json(&slow_resp)["decision"], "allowed");
+        assert_eq!(parse_resp_json(&fast_resp)["decision"], "allowed");
         assert!(
-            fast_elapsed < Duration::from_millis(300),
+            fast_elapsed < Duration::from_millis(200),
             "round {round}: fast plugin blocked on slow child FD ({fast_elapsed:?})"
         );
     }
+    let audit_text = fs::read_to_string(dir.join("decisions.jsonl")).unwrap();
+    assert!(
+        !audit_text.contains("plug-in failed"),
+        "unexpected plug-in error in audit log: {audit_text}"
+    );
 }

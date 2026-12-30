@@ -19,6 +19,9 @@
 #elif defined __linux__
 #include <sys/prctl.h>
 #endif
+#ifndef SOCK_CLOEXEC
+#include <pthread.h>
+#endif
 
 static volatile sig_atomic_t json_failure, watching;
 void os_watch(void) { watching = true; }
@@ -254,15 +257,23 @@ bool os_exec(const char *path, const char *const *names, uint32_t ms, str req, b
     int pair[2];
 #ifdef SOCK_CLOEXEC
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair)) return false;
+    pid_t pid = fork();
 #else
-    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return false;
+    static pthread_mutex_t fork_lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&fork_lock);
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) {
+        pthread_mutex_unlock(&fork_lock);
+        return false;
+    }
     if (fcntl(pair[0], F_SETFD, FD_CLOEXEC) < 0 || fcntl(pair[1], F_SETFD, FD_CLOEXEC) < 0) {
         close(pair[0]);
         close(pair[1]);
+        pthread_mutex_unlock(&fork_lock);
         return false;
     }
-#endif
     pid_t pid = fork();
+    if (pid != 0) pthread_mutex_unlock(&fork_lock);
+#endif
     if (!pid) {
         close(pair[0]);
         child(pair[1], path, names);
