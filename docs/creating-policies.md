@@ -276,8 +276,14 @@ conditions:
     - {field: parameters.path, operator: inside, value: ['/work/*/private/**']}
 ```
 
-Use absolute folders of the system that runs the check or `~/`. A star
-matches one component and `**` matches zero or more. The engine makes paths absolute, cleans them and checks link
+Use absolute paths on the system that runs the check or start a path with
+`~/`. In `tg-proxy`, `~/` refers to the proxy account's home directory.
+The proxy reads `HOME` on Unix and `USERPROFILE` on Windows. If the variable
+is empty or unset, the proxy rejects policies that use `~/`. Use absolute
+paths to protect another user's files.
+
+A star matches one component and `**` matches zero or more. The engine
+makes paths absolute, cleans them and checks link
 targets. Use the opposite operator instead of `not`. Missing ordinary fields
 match only `outside`. Nontext targets match both.
 

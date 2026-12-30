@@ -43,6 +43,13 @@ source tree changed. Refresh the snapshot if the policies changed.
 Check out the exact remote main commit. Keep the tag local until every
 check passes. The SDK derives its version from that tag.
 
+If a check fails after you create the local tag but before you push it,
+confirm that the tag is absent from the remote and that the reviewed
+commit is still at the tip of main. Retry the entire block in a fresh
+clone with full history and tags. This keeps the first local tag untouched
+and gives both reproducibility checks empty output directories. If the
+tag reached the remote, use the workflow retry instructions below.
+
 ```sh
 git fetch origin --tags \
   && git switch --detach origin/main \

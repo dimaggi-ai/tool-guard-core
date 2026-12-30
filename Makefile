@@ -26,13 +26,14 @@ sdk-test: build
 	cd sdk/python && TG_BIN_DIR="$(CURDIR)/$(BIN)" .venv/bin/python -m pytest tests --cov-fail-under=90
 
 integration: build
+	python3 crates/tg-proxy/tests/startup.py $(BIN)/tg-proxy$(EXE)
 	python3 crates/tg-cli/tests/install.py $(TG) $(BIN)/tg-hook$(EXE)
 	python3 crates/tg-cli/tests/commands.py $(TG) $(BIN)/tg-hook$(EXE)
 	TG_TEST_BIN="$(CURDIR)/$(TG)" node --test examples/coding-agent-guard/opencode/toolguard.test.mjs
 
 policies: build
 	python3 scripts/policies.py $(TG)
-	bash scripts/snapshot-policies.sh --check
+	bash scripts/snapshot-policies.sh --check --pending v$(VERSION)
 	test -d testdata/policy-compat/v$(VERSION) && diff -qr --exclude=README.md policies testdata/policy-compat/v$(VERSION)
 
 fuzz:

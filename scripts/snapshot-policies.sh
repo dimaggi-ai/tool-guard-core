@@ -14,7 +14,27 @@ if [[ ${1:-} == --check ]]; then
     echo "shallow repository: fetch full history and tags before running --check" >&2
     exit 2
   fi
-  tags=$(git tag --merged HEAD -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v '^v0\.1\.')
+  pending=
+  if (( $# != 1 )); then
+    version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/tg-cli/Cargo.toml)
+    [[ $# == 3 && $2 == --pending && $3 == "v$version" ]] || exit 2
+    pending=$3
+  fi
+  tags=$(git tag --merged HEAD -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v '^v0\.1\.') || {
+    echo "no merged release tags to check" >&2
+    exit 2
+  }
+  for dir in testdata/policy-compat/v*; do
+    [[ -d $dir ]] || continue
+    tag=${dir##*/}
+    if [[ $tag == "$pending" ]] && ! git show-ref --verify --quiet "refs/tags/$tag"; then
+      continue
+    fi
+    if ! grep -Fxq "$tag" <<<"$tags"; then
+      echo "missing merged release tag for $dir" >&2
+      exit 2
+    fi
+  done
   for tag in $tags; do
     snapshot "$tag" "$tag"
     diff -ru "$dest" "$tmp"

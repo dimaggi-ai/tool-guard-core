@@ -56,6 +56,7 @@ impl PolicySnapshot {
         let system = system_policies(cfg, &policies)?;
         let settings = Settings {
             engine_version: ENGINE_VERSION.to_string(),
+            home: env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default(),
             windows_paths: cfg!(windows),
             fold_paths: cfg!(target_os = "macos"),
             caller_mode: cfg.default_mode,
@@ -333,7 +334,10 @@ fn main() {
 
     eprintln!(
         "tg-proxy: listening on {} (default-mode={} fail-closed={} unknown-tools-deny={})",
-        cfg.listen,
+        listener
+            .local_addr()
+            .map(|addr| addr.to_string())
+            .unwrap_or_else(|_| cfg.listen.clone()),
         cfg.default_mode.as_str(),
         cfg.fail_closed,
         cfg.unknown_tools_deny

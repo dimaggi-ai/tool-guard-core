@@ -37,8 +37,20 @@ jobs:
       - run: make build
       - run: cargo test --locked
       - run: make -C engine test
+      - run: python3 crates/tg-proxy/tests/startup.py bin/tg-proxy${EXE}
       - run: python3 crates/tg-cli/tests/install.py bin/tg${EXE} bin/tg-hook${EXE}
       - run: python3 crates/tg-cli/tests/commands.py bin/tg${EXE} bin/tg-hook${EXE}
+      - name: Test upgrades from 0.8.1 and recovery after interrupted installs
+        if: runner.os == 'Linux'
+        run: |
+          old=$(mktemp -d)
+          curl --fail --location --retry 3 --max-time 90 \
+            https://github.com/dimaggi-ai/tool-guard-core/releases/download/v0.8.1/tool-guard-core_0.8.1_linux_amd64.tar.gz \
+            -o "$old/tg.tar.gz"
+          echo "4fc30eaf478e63d24157d225da9317dec9acea7b08400d56db976b79dbf64870  $old/tg.tar.gz" | sha256sum --check
+          tar -xzf "$old/tg.tar.gz" -C "$old" tg
+          TG_INSTALL_TEST_BUILD=1 cargo build --locked -p tg-cli -p tg-hook
+          python3 crates/tg-cli/tests/install.py target/debug/tg target/debug/tg-hook "$old/tg" --crashes
       - name: Check native builds, policies and integrations
         if: runner.os == 'Linux'
         run: |

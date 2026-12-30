@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[3]
 WIN = os.name == "nt"
@@ -723,6 +724,9 @@ rules:
         if kind == "changed":
             policy = Path(state["policy_path"])
             policy.write_bytes(policy.read_bytes().replace(b"effect: deny", b"effect: flag"))
+            # The diagnostic lists only files newer than the last audit record.
+            # Force a distinct mtime even on filesystems with coarse timestamps.
+            os.utime(policy, (policy.stat().st_atime, time.time() + 2))
         before = snapshot(p.home)
         result = p.run(*upgrade, "-apply", code=1)
         assert (b"policy_set_hash" if kind == "changed" else b"sql_classify") in result.stderr, result
