@@ -30,7 +30,7 @@ patterns:
   sqlite_opt: '(?:-(?:readonly|header|column|csv|json|line|list|table|noheader))'
   read_sql: '(?i:\s*${reads}\s+[A-Za-z0-9_.,*()=<>!+\s/-]+)'
   quoted_read: '(?:"${read_sql}"|''${read_sql}'')'
-  plain_read_cli: '^\s*${bin_prefix}(?:(?:mysql|mariadb)(?:\.exe)?(?:\s+${conn_opt})*(?:\s+[A-Za-z0-9_.][A-Za-z0-9_.-]*)?\s+(?:-e\s+|--execute(?:=|\s+))${quoted_read}|psql(?:\.exe)?(?:\s+${conn_opt})*(?:\s+[A-Za-z0-9_.][A-Za-z0-9_.-]*)?\s+(?:-c\s+|--command(?:=|\s+))${quoted_read}|sqlcmd(?:\.exe)?(?:\s+${conn_opt})*\s+-[Qq]\s+${quoted_read}|sqlite3(?:\.exe)?(?:\s+${sqlite_opt})*\s+[A-Za-z0-9_./][A-Za-z0-9_./-]*\s+${quoted_read})\s*$'
+  plain_read_cli: '^\s*${bin_prefix}(?:(?:mysql|mariadb)(?:\.exe)?(?:\s+${conn_opt})*(?:\s+[A-Za-z0-9_.][A-Za-z0-9_.-]*)?\s+(?:-e\s+|--execute(?:=|\s+))${quoted_read}|psql(?:\.exe)?(?:\s+${conn_opt})*(?:\s+[A-Za-z0-9_.][A-Za-z0-9_.-]*)?\s+(?:-c\s+|--command(?:=|\s+))${quoted_read}|sqlcmd(?:\.exe)?(?:\s+${conn_opt})*\s+-[Qq]\s+${quoted_read}|sqlite3(?:\.exe)?(?:\s+${sqlite_opt})*\s+(?:-readonly(?:\s+${sqlite_opt})*\s+[A-Za-z0-9_./]|[A-Za-z0-9_.])[A-Za-z0-9_./-]*\s+${quoted_read})\s*$'
   sql_unsafe: '(?i)(?:"[^"]*(?:(?:^|[^a-z_])${changes}(?:[^a-z0-9_]|$)|--|/\*)|''[^'']*(?:(?:^|[^a-z_])${changes}(?:[^a-z0-9_]|$)|--|/\*))|[#\\;$`<>\n\r]'
 
 rules:
@@ -74,6 +74,9 @@ tests:
     expect: allow
   - call: "sqlite3 -readonly /tmp/example.db 'SELECT 1'"
     expect: allow
+  - call: "sqlite3 /tmp/example.db 'SELECT 1'"
+    expect: ask
+    rule: sql-in-shell-review
   - call: {tool_name: shell, tool_group: shell, parameters: {argv: [echo, sqlite3]}}
     expect: allow
   - call: {tool_name: shell, tool_group: shell, parameters: {argv: [psql, -d, app, -c, "DROP TABLE users"]}}
