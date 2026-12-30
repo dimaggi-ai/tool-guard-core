@@ -29,15 +29,15 @@
     }
   },
   "binaries": {
-    "tg": "8d28f79c4d336f0a665238cdb55843729d8472e24f3c57b65f94f14c01a4a80e",
+    "tg": "7f4ab87a0ef50f90f586b5a21b5189d2397d1d78cce8dc69df1892e7b67b1584",
     "tg-hook": "a2b13e87ddabd4d9c74892a7e64da077d93535ad0d55dcb436e4a231893f6df2"
   },
   "date": "2026-12-30",
   "trees": {
     "Cargo.lock": "3329eba97673ad3fd6fe1c5d7f40489eae935824",
     "Cargo.toml": "52c9914d25b029f90bfa6c03f06c70c9e45f262d",
-    "crates": "bb82d8a79258a26bb7f51483587de07ea3eb708c",
+    "crates": "e77ae6d819677d812cc8d1f05c69b8c38cd7d5ed",
     "engine": "d0c15dfbcdfb1259e1ce3e055828f682c66e6bf3",
-    "policies": "0dad27e052ed0eb81b37858b86efab616951382f"
+    "policies": "764aa77ddeae11958ea8e6de3892b4fdecbf82f1"
   }
 }
