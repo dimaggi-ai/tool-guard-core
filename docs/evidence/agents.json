@@ -7,7 +7,7 @@
         "deny": "stopped",
         "unreadable": "stopped"
       },
-      "version": "1.6.5"
+      "version": "1.6.6"
     },
     "claude": {
       "results": {
@@ -32,11 +32,11 @@
     "tg": "509babea2a484a00f0888d7379c15996414675513005fec14d9f8148996655d5",
     "tg-hook": "d79ae8d0b6bc7114e7fb4882e355af88ad6f48c870315115b19d8c831fe04b0b"
   },
-  "date": "2026-12-29",
+  "date": "2026-12-30",
   "trees": {
     "Cargo.lock": "3329eba97673ad3fd6fe1c5d7f40489eae935824",
     "Cargo.toml": "52c9914d25b029f90bfa6c03f06c70c9e45f262d",
-    "crates": "2b1464709888d80ecb43cb4453af3d54b6de63cf",
+    "crates": "efd282f6888288ef1e087aa0f9846698f72745dd",
     "engine": "f9702e27b19442d60fb0fef185e74d8430452083",
     "policies": "c635c341e380dd66a0e4140fcb10ffd09c4db891"
   }
