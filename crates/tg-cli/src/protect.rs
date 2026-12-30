@@ -664,7 +664,12 @@ impl Profile {
         let mut hook_ok = warning.is_none()
             && if legacy {
                 current.is_some_and(|h| {
-                    h["type"] == "command" && h["command"] == program && h["args"] == s["args"]
+                    h["type"] == "command"
+                        && h["command"] == program
+                        && h["args"] == s["args"]
+                        && h["async"] != true
+                        && h["asyncRewake"] != true
+                        && h["if"].is_null()
                 })
             } else {
                 current == s.get("handler") && current.is_some() && self.matcher() == s["matcher"]

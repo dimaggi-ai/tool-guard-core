@@ -209,3 +209,33 @@ class TestToolGuardCallbackHandler:
                 ToolGuardCallbackHandler.__init__(instance, real_client)
         finally:
             lc_mod._Base = original
+
+    def test_prefers_structured_inputs_kwarg_and_parses_python_dict_repr(self):
+        """Structured kwargs['inputs'] and Python dict repr are parsed instead of wrapped."""
+        client = MagicMock()
+        handler = ToolGuardCallbackHandler(client)
+
+        handler.on_tool_start(
+            {"name": "issue_refund"},
+            "{'amount': 1000}",
+            inputs={"amount": 1000},
+        )
+        client.evaluate.assert_called_with(
+            tool_name="issue_refund",
+            parameters={"amount": 1000},
+            tool_group="general",
+        )
+
+        client.reset_mock()
+        handler.on_tool_start({"name": "issue_refund"}, "{'amount': 1000}")
+        client.evaluate.assert_called_with(
+            tool_name="issue_refund",
+            parameters={"amount": 1000},
+            tool_group="general",
+        )
+
+        with pytest.raises(ValueError, match="could not parse structured tool input"):
+            handler.on_tool_start({"name": "issue_refund"}, "{amount: unquoted_bad}")
+
+        with pytest.raises(ValueError, match="unsupported non-dict inputs"):
+            handler.on_tool_start({"name": "issue_refund"}, "x", inputs=["bad"])
