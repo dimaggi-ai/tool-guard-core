@@ -1503,26 +1503,63 @@ rules:
 }
 
 #[test]
+fn velocity_wait_expires_with_audited_denial() {
+    let dir = temp_dir("vel-queue");
+    let cfg = Config {
+        audit_sync_mode: AuditSyncMode::None,
+        velocity_track: true,
+        fail_closed: false,
+        ..Config::default()
+    };
+    let proxy = Arc::new(make_proxy(&dir, "", cfg));
+    // Simulate a slow evaluation on the shared key for calls without an agent ID.
+    let hold = proxy.velocity.as_ref().unwrap().acquire_eval("").unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    let p = Arc::clone(&proxy);
+    let worker = thread::spawn(move || {
+        let response = p.dispatch(&req_post(
+            "/evaluate",
+            br#"{"envelope_id":"waiting","tool_name":"read_file"}"#,
+        ));
+        send.send(response).unwrap();
+    });
+    let result = receive.recv_timeout(Duration::from_secs(5));
+    drop(hold);
+    worker.join().unwrap();
+    let response = result.expect("request should time out before the holder finishes");
+    assert_eq!(response.status, 429);
+    let body = parse_resp_json(&response);
+    assert_eq!(body["decision"], "denied");
+    assert_eq!(body["decision_reason"], "velocity queue wait timed out");
+    let log = fs::read_to_string(dir.join("decisions.jsonl")).unwrap();
+    let trace: serde_json::Value = serde_json::from_str(&log).unwrap();
+    assert_eq!(trace["envelope_id"], "waiting");
+    assert_eq!(trace["decision"], "denied");
+    assert_eq!(trace["decision_reason"], body["decision_reason"]);
+    let retry = proxy.dispatch(&req_post(
+        "/evaluate",
+        br#"{"envelope_id":"retry","tool_name":"read_file"}"#,
+    ));
+    assert_eq!(retry.status, 200);
+}
+
+#[test]
 fn velocity_eval_guard_isolates_keys_and_releases_on_panic() {
     let vt = crate::velocity::VelocityTracker::new();
-    let win_a = vt.window_for("agent-a");
-    let win_b = vt.window_for("agent-b");
-
     // Holding agent-a's guard must not block agent-b.
-    let guard_a = win_a.acquire_eval();
-    let guard_b = win_b.acquire_eval();
+    let guard_a = vt.acquire_eval("agent-a").unwrap();
+    let guard_b = vt.acquire_eval("agent-b").unwrap();
     drop(guard_b);
     drop(guard_a);
 
     // A panic while holding the guard must release it so the next waiter proceeds.
-    let win_panic = Arc::clone(&win_a);
-    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        let _g = win_panic.acquire_eval();
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _g = vt.acquire_eval("agent-a").unwrap();
         panic!("simulated evaluation panic");
     }));
     assert!(panicked.is_err());
 
-    let _recovered = win_a.acquire_eval();
+    let _recovered = vt.acquire_eval("agent-a").unwrap();
 }
 
 #[test]

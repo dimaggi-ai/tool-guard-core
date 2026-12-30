@@ -115,6 +115,9 @@ def install(folder):
     if WIN:
         assert p.call(bash("echo x > nul")) == "pass"
     assert p.call(bash("rm -rf /")) == "deny"
+    assert p.call(bash("rm -rf ~/project/node_modules")) == "ask"
+    assert p.call(bash("rm -rf /home/me/project/build")) == "ask"
+    assert p.call(bash("rm /home/me/my-report.txt")) == "pass"
     assert p.call(bash("git push")) == "ask"
     for key, value in read(p.manifest)["sources"].items():
         assert hashlib.sha256(Path(key).read_bytes()).hexdigest() == value

@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{ser::SerializeMap, Serialize, Serializer};
@@ -17,7 +16,7 @@ use tg_engine::{Error as EngineError, Facts, Mode, Outcome, RuleOutcome};
 use tg_policy::{Policy, PolicyMode};
 
 use crate::http::{panic_message, percent_encode_path_segment, Request, Response, MAX_BODY_BYTES};
-use crate::velocity::{append_velocity_block, VelocityTotals, VelocityWindow};
+use crate::velocity::{append_velocity_block, VelocityEvalGuard, VelocityTotals};
 use crate::Proxy;
 
 const AMOUNT_PARSE_OK: &str = "ok";
@@ -601,8 +600,7 @@ fn base_trace(facts: Facts, meta: EnvelopeMeta) -> Trace {
 }
 
 struct VelocityState {
-    _eval_guard: crate::velocity::VelocityEvalGuard,
-    window: Arc<VelocityWindow>,
+    guard: VelocityEvalGuard,
     amount: f64,
     now: Timestamp,
     injected: Option<VelocityTotals>,
@@ -661,15 +659,25 @@ impl Proxy {
                     })?,
                 };
 
-                let vel = self.velocity.as_ref().map(|vt| {
-                    let window = vt.window_for(self.cfg.velocity_key_by.value(&facts));
-                    let eval_guard = window.acquire_eval();
+                let vel = if let Some(vt) = &self.velocity {
+                    let guard = match vt.acquire_eval(self.cfg.velocity_key_by.value(&facts)) {
+                        Ok(guard) => guard,
+                        Err(reason) => {
+                            return Err(self.boundary_deny(
+                                base_trace(facts, meta),
+                                429,
+                                reason.into(),
+                                mode,
+                                &snap.policy_set_hash,
+                            ))
+                        }
+                    };
                     let now = Timestamp::now_utc();
                     let has_amount = facts.amount_ok && facts.amount > 0.0;
                     let amount = if has_amount { facts.amount } else { 0.0 };
                     let injected = (!meta.has_caller_velocity).then(|| {
                         let (s1, c1, s24, c24) =
-                            window.aggregate(now.unix_secs(), now.subsec_nanos());
+                            guard.window.aggregate(now.unix_secs(), now.subsec_nanos());
                         let count = i64::from(has_amount);
                         VelocityTotals {
                             sum_1h: s1 + amount,
@@ -678,14 +686,15 @@ impl Proxy {
                             count_24h: c24 + count,
                         }
                     });
-                    VelocityState {
-                        _eval_guard: eval_guard,
-                        window,
+                    Some(VelocityState {
+                        guard,
                         amount,
                         now,
                         injected,
-                    }
-                });
+                    })
+                } else {
+                    None
+                };
                 let mut trace = base_trace(facts, meta);
                 if snap.policies.is_empty() && self.cfg.fail_closed {
                     return Err(self.boundary_deny(
@@ -833,7 +842,8 @@ impl Proxy {
 
         if let Some(ref v) = vel {
             if v.amount > 0.0 && action_proceeds(&trace.action_taken) {
-                v.window
+                v.guard
+                    .window
                     .record(v.now.unix_secs(), v.now.subsec_nanos(), v.amount);
             }
         }

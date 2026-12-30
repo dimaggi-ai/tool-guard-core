@@ -4,12 +4,16 @@
 use crate::ratelimit::PerKey;
 use std::collections::VecDeque;
 use std::io::Write as _;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub const VELOCITY_MAX_EVENTS_PER_KEY: usize = 20_000;
 const ONE_HOUR_SECS: i64 = 3600;
 const TWENTY_FOUR_HOURS_SECS: i64 = 24 * 3600;
+const MAX_WAITERS_PER_KEY: usize = 16;
+const MAX_WAITERS: usize = 128;
+const MAX_WAIT: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Copy)]
 struct VelocityEvent {
@@ -19,18 +23,24 @@ struct VelocityEvent {
 
 pub struct VelocityWindow {
     inner: Mutex<WindowInner>,
-    busy: Mutex<bool>,
+    queue: Mutex<EvalQueue>,
     ready: Condvar,
 }
 
+#[derive(Default)]
+struct EvalQueue {
+    busy: bool,
+    waiting: usize,
+}
+
 pub struct VelocityEvalGuard {
-    window: Arc<VelocityWindow>,
+    pub window: Arc<VelocityWindow>,
 }
 
 impl Drop for VelocityEvalGuard {
     fn drop(&mut self) {
-        let mut busy = self.window.busy.lock().unwrap_or_else(|e| e.into_inner());
-        *busy = false;
+        let mut queue = self.window.queue.lock().unwrap_or_else(|e| e.into_inner());
+        queue.busy = false;
         self.window.ready.notify_one();
     }
 }
@@ -47,21 +57,8 @@ impl VelocityWindow {
                 events: VecDeque::new(),
                 last_access: Instant::now(),
             }),
-            busy: Mutex::new(false),
+            queue: Mutex::new(EvalQueue::default()),
             ready: Condvar::new(),
-        }
-    }
-
-    /// Serializes aggregate -> evaluate -> record for concurrent requests on the same key
-    /// without blocking `PerKey` eviction (`last_access`) or other keys.
-    pub fn acquire_eval(self: &Arc<Self>) -> VelocityEvalGuard {
-        let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
-        while *busy {
-            busy = self.ready.wait(busy).unwrap_or_else(|e| e.into_inner());
-        }
-        *busy = true;
-        VelocityEvalGuard {
-            window: Arc::clone(self),
         }
     }
 
@@ -112,11 +109,62 @@ impl VelocityWindow {
     }
 }
 
-pub type VelocityTracker = PerKey<VelocityWindow>;
+pub struct VelocityTracker {
+    windows: PerKey<VelocityWindow>,
+    waiting: AtomicUsize,
+}
 
 impl VelocityTracker {
+    pub fn new() -> Self {
+        Self {
+            windows: PerKey::new(),
+            waiting: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn stats(&self) -> usize {
+        self.windows.stats()
+    }
+
     pub fn window_for(&self, key: &str) -> Arc<VelocityWindow> {
-        self.get(key, VelocityWindow::new, VelocityWindow::last_access)
+        self.windows
+            .get(key, VelocityWindow::new, VelocityWindow::last_access)
+    }
+
+    /// Serialize aggregate through record. Only blocked callers consume queue slots.
+    pub fn acquire_eval(&self, key: &str) -> Result<VelocityEvalGuard, &'static str> {
+        let window = self.window_for(key);
+        let mut queue = window.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if queue.busy {
+            if queue.waiting >= MAX_WAITERS_PER_KEY {
+                return Err("velocity queue full for this key");
+            }
+            // This counter only limits capacity. The per-key mutex protects ownership.
+            self.waiting
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                    (n < MAX_WAITERS).then_some(n + 1)
+                })
+                .map_err(|_| "velocity queue full for this proxy")?;
+            queue.waiting += 1;
+            let start = Instant::now();
+            let (mut next, timeout) = window
+                .ready
+                .wait_timeout_while(queue, MAX_WAIT, |q| q.busy)
+                .unwrap_or_else(|e| e.into_inner());
+            next.waiting -= 1;
+            self.waiting.fetch_sub(1, Ordering::Relaxed);
+            if timeout.timed_out() || start.elapsed() >= MAX_WAIT {
+                // Hand a late wakeup to another waiter if the holder already left.
+                if !next.busy {
+                    window.ready.notify_one();
+                }
+                return Err("velocity queue wait timed out");
+            }
+            queue = next;
+        }
+        queue.busy = true;
+        drop(queue);
+        Ok(VelocityEvalGuard { window })
     }
 }
 
@@ -162,5 +210,48 @@ fn format_json_num(v: f64) -> String {
         format!("{}", v as i64)
     } else {
         format!("{v}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn velocity_limits_count_only_waiters_and_return_slots() {
+        let tracker = VelocityTracker::new();
+        let holder = tracker.acquire_eval("a").unwrap();
+        let window = &holder.window;
+        // Seed full queues without creating hundreds of waiting threads.
+        window.queue.lock().unwrap().waiting = MAX_WAITERS_PER_KEY;
+        tracker
+            .waiting
+            .store(MAX_WAITERS_PER_KEY, Ordering::Relaxed);
+        assert_eq!(
+            tracker.acquire_eval("a").err(),
+            Some("velocity queue full for this key")
+        );
+        assert_eq!(tracker.waiting.load(Ordering::Relaxed), MAX_WAITERS_PER_KEY);
+        let other = tracker.acquire_eval("b").unwrap();
+        tracker.waiting.store(MAX_WAITERS, Ordering::Relaxed);
+        assert_eq!(
+            tracker.acquire_eval("b").err(),
+            Some("velocity queue full for this proxy")
+        );
+        assert_eq!(other.window.queue.lock().unwrap().waiting, 0);
+        assert_eq!(tracker.waiting.load(Ordering::Relaxed), MAX_WAITERS);
+        // An idle key needs no queue slot, even when all waiting slots are in use.
+        let _independent = tracker.acquire_eval("c").unwrap();
+        window.queue.lock().unwrap().waiting -= 1;
+        tracker.waiting.fetch_sub(1, Ordering::Relaxed);
+        assert_eq!(
+            tracker.acquire_eval("a").err(),
+            Some("velocity queue wait timed out")
+        );
+        assert_eq!(
+            window.queue.lock().unwrap().waiting,
+            MAX_WAITERS_PER_KEY - 1
+        );
+        assert_eq!(tracker.waiting.load(Ordering::Relaxed), MAX_WAITERS - 1);
     }
 }

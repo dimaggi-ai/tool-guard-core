@@ -8,9 +8,10 @@ scope:
   tool_groups: [shell]
 patterns:
   rm_cmd: '(?:^|[\s;&|("''\\])(?:\S+/)?(?:\\|[''"])?rm(?:[''"])?(?:\s|$)'
-  rm_rec: '(--r(?:e(?:c(?:u(?:r(?:s(?:i(?:ve?)?)?)?)?)?)?)?|-[a-zA-Z]*[rR])'
-  rm_force: '(--force|-[a-zA-Z]*f)'
-  rm_root: '(?:\s|["''=])(?:/+(?:\.|\*)?|/(?:bin|boot|dev|etc|home|lib|lib64|opt|proc|root|sbin|srv|sys|usr|var|Users|System|Library)(?:/\S*)?|(?:[$][{]?HOME[}]?|~)(?:/\S*)?)(?:\s|["'');&|]|$)'
+  rm_rec: '(?:^|\s)["''\\]*(?:--r(?:e(?:c(?:u(?:r(?:s(?:i(?:ve?)?)?)?)?)?)?)?|-[a-zA-Z]*[rR])'
+  rm_force: '(?:^|\s)["''\\]*(?:--force|-[a-zA-Z]*f)'
+  # Match the directory itself or all its contents. A parent component can change the target.
+  rm_root: '(?:^|[\s"''=])(?:/+[.*]?|(?:/+(?:bin|boot|dev|etc|lib|lib64|opt|proc|root|sbin|srv|sys|usr|var|System|Library|(?:home|Users)(?:/+[^\s/"'';&|)]+)?)|[$][{]?HOME[}]?|~)(?:/+[.*]?)?|(?:\S*/)?\.\.(?:/\S*)?)(?:[\s"'');&|]|$)'
   git_danger: '\bgit(?:\s+(?:-[Cc]\s+\S+|(?:--git-dir|--work-tree)(?:=|\s+)\S+|-[^\s]+))*\s+(?:push\b|reset\b[^|;&]*\s--hard|clean\b[^|;&]*\s(?:-[a-zA-Z]*f[a-zA-Z]*|--force)\b|rebase\b|filter-repo|filter-branch|update-ref\s+-d|branch\b[^|;&]*\s(?:-D|--delete\b[^|;&]*\s(?:-[a-zA-Z]*f[a-zA-Z]*|--force)\b))'
 
 rules:
@@ -59,6 +60,20 @@ rules:
 tests:
   - {call: 'ls -la', expect: allow}
   - {call: 'rm note', expect: allow}
+  - {call: 'rm /home/me/my-report.txt', expect: allow}
+  - {call: 'rm /Users/me/my-file.txt', expect: allow}
+  - {call: 'rm -rf ~/project/node_modules', expect: ask, rule: review-recursive-or-forced-delete}
+  - {call: 'rm -rf /home/me/project/build', expect: ask, rule: review-recursive-or-forced-delete}
+  - {call: 'rm -rf /Users/me/project/build', expect: ask, rule: review-recursive-or-forced-delete}
+  - {call: 'rm -rf /var/tmp/build', expect: ask, rule: review-recursive-or-forced-delete}
+  - {call: 'rm -rf /home/me', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'rm -rf /Users/me/', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'rm -rf /home/me/*', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'rm -rf /etc/*', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'rm -rf ~/project/..', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'rm -rf ../build', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'rm -rf ~/project/v1..2', expect: ask, rule: review-recursive-or-forced-delete}
+  - {call: 'rm -rf "${HOME}/*"', expect: deny, rule: deny-recursive-root-delete}
   - {call: 'git status', expect: allow}
   - {call: 'rm -r ${HOME}', expect: deny, rule: deny-recursive-root-delete}
   - {call: 'rm -rf /', expect: deny, rule: deny-recursive-root-delete}

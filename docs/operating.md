@@ -100,6 +100,18 @@ connection above that number without an answer. A client has 5 seconds from
 accept to send the headers of the first request. Treat a closed connection
 like a denied call.
 
+With `-velocity-track`, the proxy evaluates one call at a time per key.
+It uses the updated totals unless the caller supplies
+`context.verified.agent_velocity`. The default key is `agent_id`.
+Calls without an agent ID share one key by default. Calls without an
+amount also wait their turn.
+
+Up to 16 calls can wait per key and 128 across the proxy. If the queue
+is full or a call waits 250 ms, the proxy denies the call, logs the
+decision and returns HTTP 429. Calls for idle keys can still start.
+The 250 ms limit applies only to the wait for a turn. It does not
+interrupt a plug-in that is already running.
+
 Send exactly one `Host` header for HTTP/1.1 and no leading blank line. Up
 to 256 header lines (64 KiB total) are accepted; more return HTTP 431. If
 you repeat `Content-Length`, each value must contain only decimal digits
