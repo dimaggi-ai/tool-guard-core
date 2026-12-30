@@ -759,3 +759,37 @@ fn writer_trims_torn_tail_and_leaves_other_damage_untouched() {
         );
     }
 }
+
+#[test]
+fn verify_allows_folded_keys_in_context_snapshot_and_rejects_in_schema() {
+    let tmp = TempDir::new("folded_keys");
+    let ts = Timestamp::parse_rfc3339("2026-08-25T12:00:00Z").unwrap();
+
+    // 1. Folded-case keys inside free-form context_snapshot must pass verification.
+    let ok_path = tmp.path().join("snapshot.jsonl");
+    let mut t = make_v2_trace("t-snap", ts, ACTION_ALLOWED, &["p1"], "");
+    t.context_snapshot = Some(
+        serde_json::value::RawValue::from_string("{\"Name\":\"a\",\"name\":\"b\"}".to_string())
+            .unwrap(),
+    );
+    Writer::new(&ok_path).append(&mut t).unwrap();
+    let rep = verify_file(&ok_path).unwrap();
+    assert!(rep.intact, "expected intact chain, got: {:?}", rep);
+    assert_eq!(rep.records, 1);
+
+    // 2. Duplicate folded schema key at top level must be rejected.
+    let bad_path = tmp.path().join("dup_schema.jsonl");
+    let raw = fs::read_to_string(&ok_path).unwrap();
+    let tampered = raw.replacen(
+        "\"decision\":\"allowed\"",
+        "\"decision\":\"denied\",\"Decision\":\"allowed\"",
+        1,
+    );
+    assert_ne!(raw, tampered);
+    fs::write(&bad_path, tampered).unwrap();
+    let bad_rep = verify_file(&bad_path).unwrap();
+    assert!(
+        !bad_rep.intact,
+        "duplicate folded schema key must fail verify"
+    );
+}

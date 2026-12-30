@@ -572,7 +572,13 @@ impl<'a> Parser<'a> {
                 let _ = self.parse_string()?;
                 Ok(())
             }
-            Some(b'{') => self.parse_object(|p, _| p.skip_value()),
+            Some(b'{') => {
+                let prev = self.strict_unique_keys;
+                self.strict_unique_keys = false;
+                let res = self.parse_object(|p, _| p.skip_value());
+                self.strict_unique_keys = prev;
+                res
+            }
             Some(b'[') => self.parse_array("array", Self::skip_value),
             Some(b't') if self.buf[self.pos..].starts_with(b"true") => {
                 self.pos += 4;
@@ -607,7 +613,8 @@ impl<'a> Parser<'a> {
             self.leave();
             return Ok(());
         }
-        let mut seen: Vec<String> = Vec::new();
+        let mut seen: Option<std::collections::HashSet<String>> =
+            self.strict_unique_keys.then(std::collections::HashSet::new);
         loop {
             // Go folds two non-ASCII letters onto ASCII struct keys.
             let mut key = self.parse_string()?;
@@ -615,11 +622,10 @@ impl<'a> Parser<'a> {
             if !key.is_ascii() {
                 key = key.replace('\u{212a}', "k").replace('\u{017f}', "s");
             }
-            if self.strict_unique_keys {
-                if seen.iter().any(|k| k == &key) {
+            if let Some(ref mut set) = seen {
+                if !set.insert(key.clone()) {
                     return Err(Error::Json(format!("duplicate folded key {key:?}")));
                 }
-                seen.push(key.clone());
             }
             self.expect_byte(b':')?;
             on_field(self, &key)?;

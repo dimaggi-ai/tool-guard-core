@@ -106,12 +106,14 @@ class ToolGuardCallbackHandler(_Base):  # type: ignore[misc]
         tool_name = serialized.get("name", "unknown")
         tool_group = self._tool_groups.get(tool_name, "general")
 
-        # Parse input: prefer structured kwargs["inputs"] when LangChain supplies it;
-        # otherwise parse JSON or Python dict repr from input_str, failing closed on
-        # malformed structured payloads instead of hiding them under {"input": ...}.
+        # Parse input: prefer structured kwargs["inputs"] when LangChain supplies it.
+        # Plain string inputs (e.g. single-arg @tool) stay wrapped as {"input": ...};
+        # when inputs is absent, brace-prefixed input_str must parse as a dict or fail closed.
         raw_inputs = kwargs.get("inputs")
         if isinstance(raw_inputs, dict):
             parameters: Dict[str, Any] = raw_inputs
+        elif isinstance(raw_inputs, str):
+            parameters = {"input": raw_inputs}
         elif raw_inputs is not None:
             raise ValueError(
                 f"ToolGuardCallbackHandler: unsupported non-dict inputs type {type(raw_inputs).__name__}"
@@ -121,8 +123,8 @@ class ToolGuardCallbackHandler(_Base):  # type: ignore[misc]
             try:
                 parsed = json.loads(input_str)
             except (json.JSONDecodeError, TypeError):
-                stripped = input_str.strip() if isinstance(input_str, str) else ""
-                if stripped.startswith("{") and stripped.endswith("}"):
+                stripped = input_str.lstrip() if isinstance(input_str, str) else ""
+                if stripped.startswith("{"):
                     import ast
 
                     try:
@@ -131,6 +133,10 @@ class ToolGuardCallbackHandler(_Base):  # type: ignore[misc]
                         raise ValueError(
                             "ToolGuardCallbackHandler: could not parse structured tool input"
                         ) from exc
+                    if not isinstance(parsed, dict):
+                        raise ValueError(
+                            "ToolGuardCallbackHandler: structured tool input must be a dict"
+                        )
                 else:
                     parsed = {"input": str(input_str)}
             if not isinstance(parsed, dict):

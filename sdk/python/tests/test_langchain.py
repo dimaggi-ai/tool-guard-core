@@ -215,14 +215,28 @@ class TestToolGuardCallbackHandler:
         client = MagicMock()
         handler = ToolGuardCallbackHandler(client)
 
+        # Distinct amounts prove kwargs['inputs'] takes precedence over input_str.
         handler.on_tool_start(
             {"name": "issue_refund"},
-            "{'amount': 1000}",
+            "{'amount': 1}",
             inputs={"amount": 1000},
         )
         client.evaluate.assert_called_with(
             tool_name="issue_refund",
             parameters={"amount": 1000},
+            tool_group="general",
+        )
+
+        # Plain string tool input (even brace-delimited) stays wrapped when inputs is str.
+        client.reset_mock()
+        handler.on_tool_start(
+            {"name": "echo_tool"},
+            "{hello world}",
+            inputs="{hello world}",
+        )
+        client.evaluate.assert_called_with(
+            tool_name="echo_tool",
+            parameters={"input": "{hello world}"},
             tool_group="general",
         )
 
@@ -236,6 +250,12 @@ class TestToolGuardCallbackHandler:
 
         with pytest.raises(ValueError, match="could not parse structured tool input"):
             handler.on_tool_start({"name": "issue_refund"}, "{amount: unquoted_bad}")
+
+        with pytest.raises(ValueError, match="could not parse structured tool input"):
+            handler.on_tool_start({"name": "issue_refund"}, "{'amount': 1000")
+
+        with pytest.raises(ValueError, match="must be a dict"):
+            handler.on_tool_start({"name": "issue_refund"}, "{1, 2}")
 
         with pytest.raises(ValueError, match="unsupported non-dict inputs"):
             handler.on_tool_start({"name": "issue_refund"}, "x", inputs=["bad"])
