@@ -7,11 +7,14 @@ scope:
   tool_names: [bash, shell, run_command]
   tool_groups: [shell]
 patterns:
-  rm_cmd: '(?:^|[;&|(\n]\s*|\b(?:sudo|env|xargs)\s+(?:-[^\s]+\s+)*|\b(?:ba|z|da|k)?sh\s+-[a-zA-Z]*c\s+["'']\s*)(?:\S+/)?(?:\\|[''"])?rm(?:[''"])?(?:\s|$)'
+  # Match the executable token even after shell keywords, assignments or wrappers.
+  rm_cmd: '(?:^|[\s`;&|("''\\])(?:\S+/)?(?:\\|[''"])?rm(?:[''"])?(?:\s|$)'
+  # Only exempt a whole command that prints or records one quoted literal.
+  literal_text: '^[ \t]*(?:echo|git[ \t]+commit[ \t]+-m)[ \t]+(?:''[^''\r\n]*''|"[^"$`\\\r\n]*")[ \t]*$'
   rm_rec: '(?:^|\s)["''\\]*(?:--r(?:e(?:c(?:u(?:r(?:s(?:i(?:ve?)?)?)?)?)?)?)?|-[a-zA-Z]*[rR])'
   rm_force: '(?:^|\s)["''\\]*(?:--force|-[a-zA-Z]*f)'
   # Match the directory itself or all its contents. A parent component can change the target.
-  rm_root: '(?:^|[\s"''=])(?:/+[.*]?|(?:/+(?:bin|boot|dev|etc|lib|lib64|opt|proc|root|sbin|srv|sys|usr|var|System|Library|(?:home|Users)(?:/+[^\s/"'';&|)]+)?)|[$][{]?HOME[}]?|~)(?:/+[.*]?)?|(?:\S*/)?\.\.(?:/\S*)?)(?:[\s"'');&|]|$)'
+  rm_root: '(?:^|[\s"''=])(?:/+[.*]?|(?:/+(?:bin|boot|dev|etc|lib|lib64|opt|proc|root|sbin|srv|sys|usr|var|System|Library|(?:home|Users)(?:/+[^\s/"'';&|)]+)?)|[$][{]?HOME[}]?|~)(?:/+[.*]?)?|(?:\S*/)?\.\.(?:/\S*)?)(?:[\s`"'');&|]|$)'
   git_danger: '\bgit(?:\s+(?:-[Cc]\s+\S+|(?:--git-dir|--work-tree)(?:=|\s+)\S+|-[^\s]+))*\s+(?:push\b|reset\b[^|;&]*\s--hard|clean\b[^|;&]*\s(?:-[a-zA-Z]*f[a-zA-Z]*|--force)\b|rebase\b|filter-repo|filter-branch|update-ref\s+-d|branch\b[^|;&]*\s(?:-D|--delete\b[^|;&]*\s(?:-[a-zA-Z]*f[a-zA-Z]*|--force)\b))'
 
 rules:
@@ -21,10 +24,12 @@ rules:
       or:
         - and:
             - {field: parameters.command, operator: regex, value: '${rm_cmd}'}
+            - not: {field: parameters.command, operator: regex, value: '${literal_text}'}
             - {field: parameters.command, operator: regex, value: '${rm_rec}'}
             - {field: parameters.command, operator: regex, value: '${rm_root}'}
         - and:
             - {field: parameters.cmd, operator: regex, value: '${rm_cmd}'}
+            - not: {field: parameters.cmd, operator: regex, value: '${literal_text}'}
             - {field: parameters.cmd, operator: regex, value: '${rm_rec}'}
             - {field: parameters.cmd, operator: regex, value: '${rm_root}'}
     effect: deny
@@ -36,11 +41,13 @@ rules:
       or:
         - and:
             - {field: parameters.command, operator: regex, value: '${rm_cmd}'}
+            - not: {field: parameters.command, operator: regex, value: '${literal_text}'}
             - or:
                 - {field: parameters.command, operator: regex, value: '${rm_rec}'}
                 - {field: parameters.command, operator: regex, value: '${rm_force}'}
         - and:
             - {field: parameters.cmd, operator: regex, value: '${rm_cmd}'}
+            - not: {field: parameters.cmd, operator: regex, value: '${literal_text}'}
             - or:
                 - {field: parameters.cmd, operator: regex, value: '${rm_rec}'}
                 - {field: parameters.cmd, operator: regex, value: '${rm_force}'}
@@ -61,6 +68,13 @@ tests:
   - {call: 'ls -la', expect: allow}
   - {call: 'rm note', expect: allow}
   - {call: "echo 'rm -rf /'", expect: allow}
+  - {call: 'git commit -m "fix rm -rf / handling"', expect: allow}
+  - {call: 'time rm -rf ~', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'FOO=1 rm -rf ~', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'if true; then rm -rf ~; fi', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'timeout 5 rm -rf /', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'echo `rm -rf ~`', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'time rm -rf ~/project/build', expect: ask, rule: review-recursive-or-forced-delete}
   - {call: 'rm /home/me/my-report.txt', expect: allow}
   - {call: 'rm /Users/me/my-file.txt', expect: allow}
   - {call: 'rm -rf ~/project/node_modules', expect: ask, rule: review-recursive-or-forced-delete}

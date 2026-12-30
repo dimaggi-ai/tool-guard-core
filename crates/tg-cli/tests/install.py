@@ -115,6 +115,14 @@ def install(folder):
     if WIN:
         assert p.call(bash("echo x > nul")) == "pass"
     assert p.call(bash("rm -rf /")) == "deny"
+    for command in (
+        "time rm -rf ~",
+        "FOO=1 rm -rf ~",
+        "if true; then rm -rf ~; fi",
+        "timeout 5 rm -rf /",
+    ):
+        assert p.call(bash(command)) == "deny", command
+    assert p.call(bash("echo 'rm -rf /'")) == "pass"
     assert p.call(bash("rm -rf ~/project/node_modules")) == "ask"
     assert p.call(bash("rm -rf /home/me/project/build")) == "ask"
     assert p.call(bash("rm /home/me/my-report.txt")) == "pass"
