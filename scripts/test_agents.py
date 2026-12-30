@@ -1,5 +1,6 @@
 """Exercise the complete runner with local stand-ins and the native hook."""
 import copy
+from datetime import datetime, timedelta, timezone
 import importlib.util
 import os
 from pathlib import Path
@@ -78,7 +79,8 @@ class AgentCheck(unittest.TestCase):
                          lambda r: r["trees"].update(engine="wrong"),
                          lambda r: r["trees"].update(crates="wrong"),
                          lambda r: r.pop("binaries"),
-                         lambda r: r["binaries"].update(tg="not-a-sha256")):
+                         lambda r: r["binaries"].update(tg="not-a-sha256"),
+                         lambda r: r.update(date=(datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat())):
                 invalid = copy.deepcopy(record)
                 edit(invalid)
                 with self.assertRaises(ValueError):

@@ -1411,6 +1411,14 @@ rules:
         );
     }
 
+    // Benign write outside /home/agent/private/** must still be allowed.
+    let benign = proxy_pol.dispatch(&req_post(
+        "/evaluate",
+        br#"{"envelope_id":"sh-pol-benign","tool_name":"bash","cwd":"/work","parameters":{"command":"echo x > /tmp/ok.txt"}}"#,
+    ));
+    assert_eq!(benign.status, 200);
+    assert_eq!(parse_resp_json(&benign)["decision"], "allowed");
+
     // Verify evaluation_duration_ms is populated in the audit log.
     let audit_text = fs::read_to_string(dir_pol.join("decisions.jsonl")).unwrap();
     let last_line = audit_text.lines().last().unwrap();
@@ -1494,6 +1502,49 @@ rules:
     );
 }
 
+#[test]
+fn velocity_eval_guard_isolates_keys_and_releases_on_panic() {
+    let vt = crate::velocity::VelocityTracker::new();
+    let win_a = vt.window_for("agent-a");
+    let win_b = vt.window_for("agent-b");
+
+    // Holding agent-a's guard must not block agent-b.
+    let guard_a = win_a.acquire_eval();
+    let guard_b = win_b.acquire_eval();
+    drop(guard_b);
+    drop(guard_a);
+
+    // A panic while holding the guard must release it so the next waiter proceeds.
+    let win_panic = Arc::clone(&win_a);
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _g = win_panic.acquire_eval();
+        panic!("simulated evaluation panic");
+    }));
+    assert!(panicked.is_err());
+
+    let _recovered = win_a.acquire_eval();
+}
+
+#[test]
+fn startup_policy_failure_creates_no_audit_log() {
+    let dir = temp_dir("bad-policy-no-audit");
+    let pol_dir = dir.join("policies");
+    fs::create_dir_all(&pol_dir).unwrap();
+    fs::write(pol_dir.join("broken.yaml"), "not: [valid: yaml").unwrap();
+    let audit_log = dir.join("decisions.jsonl");
+    let cfg = Config {
+        policy_dir: pol_dir,
+        audit_log: audit_log.clone(),
+        audit_sync_mode: AuditSyncMode::None,
+        ..Config::default()
+    };
+    assert!(Proxy::new(cfg).is_err());
+    assert!(
+        !audit_log.exists(),
+        "audit log must not be created when policy loading fails"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn concurrent_plugin_calls_do_not_leak_sockets() {
@@ -1509,12 +1560,26 @@ fn concurrent_plugin_calls_do_not_leak_sockets() {
     let dir = temp_dir("plugin-cloexec");
     let slow = dir.join("slow.sh");
     let fast = dir.join("fast.sh");
-    // Return match:false so any plug-in error or FD-leak timeout fails closed to "denied".
-    let slow_src = b"#!/bin/sh\nread -r _\nsleep 0.4\nprintf '{\"match\":false,\"detail\":\"slow-clean\"}\\n'\n";
-    let fast_src =
-        b"#!/bin/sh\nread -r _\nprintf '{\"match\":false,\"detail\":\"fast-clean\"}\\n'\n";
-    fs::write(&slow, slow_src).unwrap();
-    fs::write(&fast, fast_src).unwrap();
+    let fast_started = dir.join("fast_started");
+    let slow_started = dir.join("slow_started");
+    // Deterministic overlap:
+    // 1. fast.sh signals fast_started, then waits for slow_started before replying and exiting.
+    // 2. Test thread starts slow_tool ONLY AFTER fast_started exists, guaranteeing slow forks
+    //    while fast's socketpair FD is open in the parent.
+    // 3. slow.sh signals slow_started, then sleeps 0.5s before exiting.
+    // 4. fast.sh exits immediately on slow_started; if slow inherited fast's socket FD, fast's
+    //    socket stays open for 0.5s (> 350ms timeout) and fails closed to "denied".
+    let fast_src = format!(
+        "#!/bin/sh\nread -r _\n: > '{}'\ni=0\nwhile [ ! -f '{}' ] && [ $i -lt 200 ]; do sleep 0.01; i=$((i+1)); done\nprintf '{{\"match\":false,\"detail\":\"fast-clean\"}}\\n'\n",
+        fast_started.display(),
+        slow_started.display(),
+    );
+    let slow_src = format!(
+        "#!/bin/sh\nread -r _\n: > '{}'\nsleep 0.5\nprintf '{{\"match\":false,\"detail\":\"slow-clean\"}}\\n'\n",
+        slow_started.display(),
+    );
+    fs::write(&slow, slow_src.as_bytes()).unwrap();
+    fs::write(&fast, fast_src.as_bytes()).unwrap();
     fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).unwrap();
     fs::set_permissions(&fast, fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -1556,17 +1621,17 @@ rules:
             tg_policy::PluginConfig {
                 name: "slow-plug".into(),
                 path: slow.to_string_lossy().into_owned(),
-                sha256: sha_hex(slow_src),
+                sha256: sha_hex(slow_src.as_bytes()),
                 env: vec![],
-                time_ms: 2000,
+                time_ms: 2500,
                 max_output: 0,
             },
             tg_policy::PluginConfig {
                 name: "fast-plug".into(),
                 path: fast.to_string_lossy().into_owned(),
-                sha256: sha_hex(fast_src),
+                sha256: sha_hex(fast_src.as_bytes()),
                 env: vec![],
-                time_ms: 250,
+                time_ms: 350,
                 max_output: 0,
             },
         ],
@@ -1574,38 +1639,46 @@ rules:
     };
     let proxy = Arc::new(make_proxy(&dir, pol, cfg));
 
-    // Run multiple waves where slow and fast overlap; if slow inherits fast's socketpair FD,
-    // fast waits 400ms for EOF and exceeds its 250ms timeout.
-    for round in 0..4 {
-        let barrier = Arc::new(std::sync::Barrier::new(2));
-        let p1 = Arc::clone(&proxy);
-        let b1 = Arc::clone(&barrier);
-        let h_slow = std::thread::spawn(move || {
-            let body = format!(
-                r#"{{"envelope_id":"slow-{round}","tool_name":"slow_tool","parameters":{{"msg":"hi"}}}}"#
-            );
-            b1.wait();
-            p1.dispatch(&req_post("/evaluate", body.as_bytes()))
-        });
-        let p2 = Arc::clone(&proxy);
-        let b2 = Arc::clone(&barrier);
+    for round in 0..3 {
+        let _ = fs::remove_file(&fast_started);
+        let _ = fs::remove_file(&slow_started);
+        let p_fast = Arc::clone(&proxy);
         let h_fast = std::thread::spawn(move || {
             let body = format!(
                 r#"{{"envelope_id":"fast-{round}","tool_name":"fast_tool","parameters":{{"msg":"hi"}}}}"#
             );
-            b2.wait();
             let t0 = Instant::now();
-            let resp = p2.dispatch(&req_post("/evaluate", body.as_bytes()));
+            let resp = p_fast.dispatch(&req_post("/evaluate", body.as_bytes()));
             (resp, t0.elapsed())
         });
-        let slow_resp = h_slow.join().unwrap();
+        // Wait until fast.sh is running so its socketpair FD is open before slow forks.
+        let wait_start = Instant::now();
+        while !fast_started.exists() {
+            assert!(
+                wait_start.elapsed() < Duration::from_secs(2),
+                "round {round}: fast.sh did not start in time"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let p_slow = Arc::clone(&proxy);
+        let h_slow = std::thread::spawn(move || {
+            let body = format!(
+                r#"{{"envelope_id":"slow-{round}","tool_name":"slow_tool","parameters":{{"msg":"hi"}}}}"#
+            );
+            p_slow.dispatch(&req_post("/evaluate", body.as_bytes()))
+        });
         let (fast_resp, fast_elapsed) = h_fast.join().unwrap();
+        let slow_resp = h_slow.join().unwrap();
+        assert!(
+            slow_started.exists(),
+            "round {round}: slow.sh did not signal overlap"
+        );
         assert_eq!(slow_resp.status, 200);
         assert_eq!(fast_resp.status, 200);
         assert_eq!(parse_resp_json(&slow_resp)["decision"], "allowed");
         assert_eq!(parse_resp_json(&fast_resp)["decision"], "allowed");
         assert!(
-            fast_elapsed < Duration::from_millis(200),
+            fast_elapsed < Duration::from_millis(350),
             "round {round}: fast plugin blocked on slow child FD ({fast_elapsed:?})"
         );
     }
