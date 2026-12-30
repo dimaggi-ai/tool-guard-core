@@ -23,7 +23,7 @@ lists:
     .claude/.credentials.json, .gemini/oauth_creds.json, .cache/huggingface/token,
     .huggingface/token, .password-store, .local/share/keyrings, .config/solana,
     .ethereum/keystore, .bitcoin/wallets, .bitcoin/wallet.dat, .electrum/wallets,
-    .config/google-chrome, .config/chromium, .mozilla]
+    .config/google-chrome, .config/chromium, .mozilla, /etc/shadow, /etc/gshadow]
   cred_home_only: [.npmrc, .yarnrc.yml, .cargo/credentials, .cargo/credentials.toml,
     .m2/settings.xml, .m2/settings-security.xml, .gradle/gradle.properties, .config/composer,
     .nuget/NuGet/NuGet.Config, .local/share/com.vercel.cli, .netlify/config.json,
@@ -31,13 +31,14 @@ lists:
     .wrangler/config/default.toml, .config/.wrangler/config/default.toml,
     .config/configstore/firebase-tools.json, .supabase, .dbt/profiles.yml]
   agent_cfg: [.claude/settings.json, .codex/hooks.json, .gemini/config/hooks.json]
-  dotenv_files: [.env, .env.local, .env.development, .env.production, .env.staging]
+  dotenv_files: [.env, .env.local, .env.development, .env.production, .env.staging,
+    .env.prod, .env.dev, .env.test, .env.secrets, .env.keys]
 
 patterns:
   home_prefix: '(?:~|\$HOME|\$\{HOME\}|/(?:home|Users)/[^/\s''"`;|&)>},]+|/root)'
-  cred_text: '(?:^|[\s/\\''"=:@<({,])(?:${cred_any}|${home_prefix}/${cred_home_only})(?:$|[\s/''"`;|&)>},])'
-  agent_cfg_text: '(?:^|[\s/\\''"=:@<({,])${agent_cfg}(?:$|[\s''"`;|&)>},])'
-  dotenv_text: '(?:^|[\s/\\''"=:@<({,])${dotenv_files}(?:$|[\s''"`;|&)>},])'
+  cred_text: '(?i)(?:^|[\s/\\''"=:@<({,])(?:${cred_any}|${home_prefix}/${cred_home_only})(?:$|[\s/''"`;|&)>},*])'
+  agent_cfg_text: '(?i)(?:^|[\s/\\''"=:@<({,])${agent_cfg}(?:$|[\s''"`;|&)>},*])'
+  dotenv_text: '(?i)(?:^|[\s/\\''"=:@<({,])${dotenv_files}(?:$|[\s''"`;|&)>},*])'
 
 rules:
   - rule_id: deny-credential-store-reads
@@ -67,7 +68,8 @@ rules:
             ~/.bitcoin/wallets, ~/.bitcoin/wallet.dat, ~/.electrum/wallets,
             ~/.config/google-chrome, ~/.config/chromium, ~/.mozilla,
             /**/.ssh, /**/.aws, /**/.gnupg, /**/.config/gh, /**/.config/gcloud, /**/.azure,
-            /**/.kube/config, /**/.docker/config.json, /**/.netrc, /**/.git-credentials
+            /**/.kube/config, /**/.docker/config.json, /**/.netrc, /**/.git-credentials,
+            /etc/shadow, /etc/gshadow
           ]
         - {field: parameters.file_path, operator: regex, value: '${cred_text}'}
         - {field: parameters.path, operator: regex, value: '${cred_text}'}
@@ -90,6 +92,9 @@ rules:
         - field: call.file_targets
           operator: inside
           value: [~/.claude/settings.json, ~/.codex/hooks.json, ~/.gemini/config/hooks.json, /**/.claude/settings.json, /**/hooks.json]
+        - {field: parameters.file_path, operator: regex, value: '${agent_cfg_text}'}
+        - {field: parameters.path, operator: regex, value: '${agent_cfg_text}'}
+        - {field: parameters.glob, operator: regex, value: '${agent_cfg_text}'}
         - {field: parameters.command, operator: regex, value: '${agent_cfg_text}'}
         - {field: parameters.cmd, operator: regex, value: '${agent_cfg_text}'}
     effect: escalate
@@ -104,7 +109,10 @@ rules:
       or:
         - field: call.file_targets
           operator: inside
-          value: [/**/.env, /**/.env.local, /**/.env.development, /**/.env.production, /**/.env.staging]
+          value: [/**/.env, /**/.env.local, /**/.env.development, /**/.env.production, /**/.env.staging, /**/.env.prod, /**/.env.dev, /**/.env.test, /**/.env.secrets, /**/.env.keys]
+        - {field: parameters.file_path, operator: regex, value: '${dotenv_text}'}
+        - {field: parameters.path, operator: regex, value: '${dotenv_text}'}
+        - {field: parameters.glob, operator: regex, value: '${dotenv_text}'}
         - {field: parameters.command, operator: regex, value: '${dotenv_text}'}
         - {field: parameters.cmd, operator: regex, value: '${dotenv_text}'}
     effect: escalate

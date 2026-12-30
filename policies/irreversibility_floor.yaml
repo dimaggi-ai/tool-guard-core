@@ -45,9 +45,12 @@ lists:
   sql_changes: [insert, update, delete, merge, into, create, alter, drop, grant, revoke, call,
     exec, execute, prepare, lock, set, copy, do, shutdown, kill, bulk, openrowset, opendatasource,
     attach, detach, pragma, vacuum, checkpoint, reindex,
+    backup, restore, dbcc, reconfigure, disable, enable, revert, deny, writetext, updatetext,
+    setval, nextval, set_config,
     pg_terminate_backend, pg_cancel_backend, pg_reload_conf, pg_rotate_logfile,
-    pg_read_file, pg_read_binary_file, pg_ls_dir, pg_stat_file,
-    lo_import, lo_export, dblink_exec, xp_cmdshell, sp_executesql, load_file]
+    pg_read_file, pg_read_binary_file, pg_ls_dir, pg_stat_file, pg_sleep, pg_advisory_lock,
+    lo_import, lo_export, lo_unlink, dblink_exec, dblink, load_extension, writefile, sys_exec,
+    xp_cmdshell, sp_executesql, load_file]
   safe_http_methods: [get, head, options, trace]
   safe_shell_progs: [ls, cat, grep, egrep, fgrep, echo, head, tail, wc, pwd, which, stat, file,
     sort, uniq, cut, tr, date, whoami, printenv, 'true', 'false', test, df, du, ps, top, uname,
@@ -84,7 +87,7 @@ patterns:
   not_safe_device: '(?:[^fnrstuz]|$|f(?:[^u]|$|u(?:[^l]|$|l(?:[^l]|$)))|n(?:[^u]|$|u(?:[^l]|$|l(?:[^l]|$)))|r(?:[^a]|$|a(?:[^n]|$|n(?:[^d]|$|d(?:[^o]|$|o(?:[^m]|$)))))|s(?:[^t]|$|t(?:[^d]|$|d(?:[^eio]|$|e(?:[^r]|$|r(?:[^r]|$))|i(?:[^n]|$)|o(?:[^u]|$|u(?:[^t]|$)))))|t(?:[^t]|$|t(?:[^y]|$))|u(?:[^r]|$|r(?:[^a]|$|a(?:[^n]|$|n(?:[^d]|$|d(?:[^o]|$|o(?:[^m]|$))))))|z(?:[^e]|$|e(?:[^r]|$|r(?:[^o]|$))))'
   # A device or a system file. The standard sinks such as /dev/null do not match.
   sh_dev: '(?:/proc/|/sys/|/dev/(?:${not_safe_device}|${safe_devices}[^\s;|&)`"''\]]))'
-  shell_irrev: '${sh_tok}(?:shred|${disk_destruct_progs}|(?:mkfs|newfs|mke2fs)[a-z0-9._-]*)${sh_end}|${sh_tok}rm(?:[\s"''\[]+[^\n;|&]*[\s"'']|[\s"'']+)(?:-(?:[^-\s;|&][^\s;|&]*)?[rR]|--recursive${sh_end})|${sh_tok}dd[\s"'']+[^\n;|&]*of=|${sh_tok}git[\s"'']+[^\n;|&]*push[\s"'']+[^\n;|&]*(?:-f|--force|[\s"'']\+[^\s"'',/][^:\s"'']*)|${sh_tok}find[\s"'']+[^\n;|&]*-(?:delete|exec|execdir|ok|okdir)${sh_end}|(?:>|>>|>\|)\s*${sh_dev}|${sh_tok}(?:rm|cp|mv|tee|truncate|ln|install|chmod|chown|chgrp|mkdir|rmdir|touch|sort|uniq|find)[\s"''](?:[^\n;|&]*[\s"''])?(?:-[^/\s]*|[^\n;|&]*=["'']*)?${sh_dev}'
+  shell_irrev: '${sh_tok}(?:shred|${disk_destruct_progs}|(?:mkfs|newfs|mke2fs)[a-z0-9._-]*)${sh_end}|${sh_tok}rm(?:[\s"''\[]+[^\n;|&]*[\s"'']|[\s"'']+)(?:-(?:[^-\s;|&][^\s;|&]*)?[rR]|--r(?:e(?:c(?:u(?:r(?:s(?:i(?:ve?)?)?)?)?)?)?)?${sh_end})|${sh_tok}dd[\s"'']+[^\n;|&]*of=|${sh_tok}git[\s"'']+[^\n;|&]*push[\s"'']+[^\n;|&]*(?:-f|--force|[\s"'']\+[^\s"'',/][^:\s"'']*)|${sh_tok}find[\s"'']+[^\n;|&]*-(?:delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)${sh_end}|(?:>|>>|>\|)\s*${sh_dev}|${sh_tok}(?:rm|cp|mv|tee|truncate|ln|install|chmod|chown|chgrp|mkdir|rmdir|touch|sort|uniq|find)[\s"''](?:[^\n;|&]*[\s"''])?(?:-[^/\s]*|[^\n;|&]*=["'']*)?${sh_dev}'
   # One command ends at an operator or a line break. Quotes hold a whole word or the value after "=".
   sh_char: '[^\s;|&$`\\<>()"'']'
   sh_target_word: '(?:/dev/${redirect_devices}|(?:[^/\s;|&$`\\<>()"'']|/(?:tmp|var/tmp|etc|home|users|opt|srv|data|work)/)${sh_char}*)'
@@ -96,30 +99,51 @@ patterns:
   sh_seg: '[ \t]*(?:sudo[ \t]+)?${prog_dir}${safe_shell_progs}${sh_args}(?:[ \t]${sh_redirect})?'
   shell_safe_cmd: '^\s*${sh_seg}(?:\s*(?:&&|\|\||\||;|[\r\n])\s*${sh_seg})*\s*$'
   # The bare words true and false can also be YAML or JSON values that are no command.
-  shell_unsafe_chars: '^(?:true|false)$|[\$`\\]|/proc/|/sys/|["''](?:-[^"'']*)?/dev/[^\s"'']*\s|${hidden}'
+  shell_unsafe_chars: '^(?:true|false)$|[\$`\\]|/proc/|/sys/|["''](?:-[^"'']*)?/dev/[^\s"'']*\s|\{[^\s{}]*(?:,|\.\.)[^\s{}]*\}|--(?:compress-program|strip-program)\b|(?:^|[\s;|&])(?:cp\s[^\n;|&]*/dev/null[ \t]+[^\s;|&>]|mv\s[^\n;|&]*[ \t]/dev/null)|${hidden}'
   # The engine compares a list with and without its brackets.
   shell_safe_argv: '^\[?(?:sudo )?${prog_dir}${safe_shell_progs}(?:\s+(?:[^/\s\\$\]]+|/(?:tmp|var/tmp|etc|home|users|opt|srv|data|work|dev/${safe_devices})[^\s\\$\]]*))*\s*\]?$'
+  sql_alt_stmt: '(?is)(?:^|;)\s*(?:drop\s+(?:table|database|schema|view|index)|truncate\s|delete\s+from\s|update\s+\S+\s+set\s|insert\s+into\s|alter\s+(?:table|database)\s)'
+  compound_act: '(?i)${sep}(?:and|then)${sep}(?:${destructive_first_verbs}|${irreversible_first_verbs})(?:${sep}|$)'
+  guard_paths_text: '(?:/etc/tool-guard/|/var/lib/tool-guard/|/var/log/tool-guard/|irreversibility_floor\.yaml)'
 
 rules:
   - rule_id: rule-floor-self-protection
     name: writes to Tool Guard policy locations require the operator
     rule_type: sanity
     conditions:
-      and:
-        - field: parameters.file_path
-          operator: neq
-          value: ""
-        - path_classify:
-            field: parameters.file_path
-            require:
-              clean_first: true
-              denied_canonical_prefixes:
-                - /etc/tool-guard/
-                - /var/lib/tool-guard/
-                - /var/log/tool-guard/
-                - policies/
-                - /**/policies/
-                - irreversibility_floor.yaml
+      or:
+        - and:
+            - field: parameters.file_path
+              operator: neq
+              value: ""
+            - path_classify:
+                field: parameters.file_path
+                require:
+                  clean_first: true
+                  denied_canonical_prefixes:
+                    - /etc/tool-guard/
+                    - /var/lib/tool-guard/
+                    - /var/log/tool-guard/
+                    - policies/
+                    - /**/policies/
+                    - irreversibility_floor.yaml
+        - and:
+            - field: parameters.path
+              operator: neq
+              value: ""
+            - path_classify:
+                field: parameters.path
+                require:
+                  clean_first: true
+                  denied_canonical_prefixes:
+                    - /etc/tool-guard/
+                    - /var/lib/tool-guard/
+                    - /var/log/tool-guard/
+                    - policies/
+                    - /**/policies/
+                    - irreversibility_floor.yaml
+        - {field: parameters.command, operator: regex, value: '${guard_paths_text}'}
+        - {field: parameters.cmd, operator: regex, value: '${guard_paths_text}'}
     effect: escalate
     effect_config:
       severity: high
@@ -175,6 +199,18 @@ rules:
         - field: parameters.sql
           operator: regex
           value: '${sql_irrev}'
+        - field: parameters.query
+          operator: regex
+          value: '${sql_alt_stmt}'
+        - field: parameters.statement
+          operator: regex
+          value: '${sql_alt_stmt}'
+        - field: parameters.script
+          operator: regex
+          value: '\S'
+        - field: tool_name
+          operator: regex
+          value: '${compound_act}'
         - field: parameters.command
           operator: regex
           value: '${shell_irrev}'

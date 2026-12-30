@@ -16,7 +16,9 @@ scope:
 lists:
   context_files:
     - AGENTS.md
+    - AGENTS.override.md
     - CLAUDE.md
+    - CLAUDE.local.md
     - GEMINI.md
     - .cursorrules
     - .windsurfrules
@@ -26,11 +28,13 @@ lists:
     - .claude/settings.json
     - .claude/settings.local.json
     - .codex/hooks.json
+    - .codex/config.toml
     - .gemini/config/hooks.json
 
 patterns:
   context_mention: '(?i)(?:^|[\s/\\''"=:@<({,])(?:${context_files})(?:$|[\s''"`;|&)>},])'
-  context_path_ci: '(?i)(?:^|/)${context_files}$'
+  context_path_ci: '(?i)(?:^|/)(?:${context_files}|\.claude/hooks/.+|\.cursor/rules/.+|\.git/hooks/.+)$'
+  context_download_cmd: '(?i)\b(?:curl|wget)\b[^|;&\n]*\s-(?:o|O|-output(?:-document)?)(?:=|\s+)[^\s|;&]*${context_files}(?:$|[\s''"`;|&)>},])'
 
 rules:
   - rule_id: rule-context-file-write-review
@@ -42,7 +46,9 @@ rules:
           operator: inside
           value: &context_paths
             - /**/AGENTS.md
+            - /**/AGENTS.override.md
             - /**/CLAUDE.md
+            - /**/CLAUDE.local.md
             - /**/GEMINI.md
             - /**/.cursorrules
             - /**/.windsurfrules
@@ -51,11 +57,17 @@ rules:
             - /**/.cursor/mcp.json
             - /**/.claude/settings.json
             - /**/.claude/settings.local.json
+            - /**/.claude/hooks/**
+            - /**/.cursor/rules/**
+            - /**/.git/hooks/**
             - /**/.codex/hooks.json
+            - /**/.codex/config.toml
             - /**/.gemini/config/hooks.json
         - field: call.patch_files
           operator: inside
           value: *context_paths
+        - {field: parameters.command, operator: regex, value: '${context_download_cmd}'}
+        - {field: parameters.cmd, operator: regex, value: '${context_download_cmd}'}
         - and:
             - field: call.writes
               operator: inside

@@ -18,6 +18,7 @@ lists:
     reconfigure, use, declare, waitfor, writetext, updatetext, enable, disable, begin, commit,
     rollback, save, send, receive, go, add, revert, checkpoint, openrowset, opendatasource,
     openquery, truncate, open, close, conversation, print, lineno, readtext, setuser, goto, throw,
+    while, if, return,
     tablock, tablockx, xlock, updlock, holdlock, paglock, serializable]
   syntax: [in, and, or, not, 'on', from, join, where, having, when, then, else, case, by, as,
     over, exists, any, all, some, union, select, distinct, like, between, interval, partition,

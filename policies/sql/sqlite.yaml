@@ -22,7 +22,7 @@ lists:
     lower, upper, length, trim, ltrim, rtrim, replace, substring, substr, left, right, concat,
     coalesce, nullif, cast, row_number, rank, dense_rank, lag, lead, first_value, last_value,
     ntile, date, decimal, numeric, char, varchar, total, group_concat, ifnull, iif, instr, printf,
-    format, hex, quote, typeof, unicode, zeroblob, random, julianday, strftime, datetime, time,
+    format, hex, quote, typeof, unicode, random, julianday, strftime, datetime, time,
     unixepoch, changes, last_insert_rowid, sqlite_version, json, json_extract, json_each,
     json_tree, json_array_length, json_type, json_object, json_group_array, glob,
     pragma_table_info, pragma_index_list, table_info, table_xinfo, index_list, index_info,
