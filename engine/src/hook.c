@@ -44,9 +44,22 @@ static int plugin(void *user, const tg_policy *p, uint32_t id, tg_call *c, const
         if (c->count[f] > 1) byte(&b, '[');
         for (unsigned j = c->first[f]; j != TG_NONE; j = c->values[j].next) {
             if (j != c->first[f]) byte(&b, ',');
-            byte(&b, '"');
-            escape(&b, string_of(c->values + j));
-            byte(&b, '"');
+            tg_value *val = c->values + j;
+            if (val->type == TG_T_TEXT) {
+                byte(&b, '"');
+                escape(&b, string_of(val));
+                byte(&b, '"');
+            } else if (val->type == TG_T_NULL) {
+                add(&b, "null");
+            } else if (val->type == TG_T_BOOL) {
+                put(&b, string_of(val));
+            } else if (val->raw && val->raw_len) {
+                put(&b, (str){val->raw, val->raw_len});
+            } else if (val->type == TG_T_NUMBER) {
+                put(&b, string_of(val));
+            } else {
+                add(&b, "null");
+            }
         }
         if (c->count[f] > 1) byte(&b, ']');
     }

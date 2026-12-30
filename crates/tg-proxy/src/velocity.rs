@@ -205,7 +205,11 @@ pub fn append_velocity_block(raw_object: &[u8], totals: VelocityTotals) -> Vec<u
 
 fn format_json_num(v: f64) -> String {
     if !v.is_finite() {
-        "0".to_string()
+        if v.is_sign_negative() {
+            "-1.7976931348623157e308".to_string()
+        } else {
+            "1.7976931348623157e308".to_string()
+        }
     } else if v.fract() == 0.0 && v.abs() < 1e15 {
         format!("{}", v as i64)
     } else {

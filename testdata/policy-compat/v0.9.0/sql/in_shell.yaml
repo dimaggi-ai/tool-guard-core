@@ -18,10 +18,16 @@ lists:
   changes: [insert, update, delete, merge, into, create, alter, drop, truncate, grant, revoke,
     call, execute, exec, prepare, lock, set, copy, do, load, attach, detach, pragma, vacuum,
     reindex, source, system, bulk, shutdown, kill, dbcc, reconfigure, backup, restore,
+    edit, writefile, readfile, fts3_tokenizer, set_config,
     pg_terminate_backend, pg_cancel_backend, pg_reload_conf, pg_rotate_logfile,
-    pg_read_file, pg_read_binary_file, pg_ls_dir, pg_stat_file,
-    lo_import, lo_export, dblink_exec, dblink, load_extension, load_file, benchmark, zeroblob,
-    xp_cmdshell, sp_executesql]
+    pg_read_file, pg_read_binary_file, pg_ls_dir, pg_stat_file, pg_sleep, pg_advisory_lock,
+    lo_import, lo_export, lo_unlink, dblink_exec, dblink, load_extension, load_file, benchmark,
+    zeroblob, xp_cmdshell, sp_executesql]
+  safe_funcs: [count, sum, min, max, avg, abs, round, ceil, ceiling, floor, lower, upper, length,
+    len, trim, ltrim, rtrim, substr, substring, replace, concat, coalesce, nullif, cast, date,
+    now, current_timestamp, version, sqlite_version, database, current_database, current_user,
+    in, and, or, not, 'on', from, join, where, having, when, then, else, case, by, as, over,
+    exists, any, all, some, union, select, distinct, like, between, values, using, top]
 
 patterns:
   bin_prefix: '(?:[^\s;|&$`\\"''<>]*/)?'
@@ -32,6 +38,7 @@ patterns:
   quoted_read: '(?:"${read_sql}"|''${read_sql}'')'
   plain_read_cli: '^\s*${bin_prefix}(?:(?:mysql|mariadb)(?:\.exe)?(?:\s+${conn_opt})*(?:\s+[A-Za-z0-9_.][A-Za-z0-9_.-]*)?\s+(?:-e\s+|--execute(?:=|\s+))${quoted_read}|psql(?:\.exe)?(?:\s+${conn_opt})*(?:\s+[A-Za-z0-9_.][A-Za-z0-9_.-]*)?\s+(?:-c\s+|--command(?:=|\s+))${quoted_read}|sqlcmd(?:\.exe)?(?:\s+${conn_opt})*\s+-[Qq]\s+${quoted_read}|sqlite3(?:\.exe)?(?:\s+${sqlite_opt})*\s+(?:-readonly(?:\s+${sqlite_opt})*\s+[A-Za-z0-9_./]|[A-Za-z0-9_.])[A-Za-z0-9_./-]*\s+${quoted_read})\s*$'
   sql_unsafe: '(?i)(?:"[^"]*(?:(?:^|[^a-z_])${changes}(?:[^a-z0-9_]|$)|--|/\*)|''[^'']*(?:(?:^|[^a-z_])${changes}(?:[^a-z0-9_]|$)|--|/\*))|[#\\;$`<>\n\r]'
+  only_safe_fns: '(?i)^(?:[^(]|\b(?:${safe_funcs})\s*\((?:\s*\()*|[,=<>!+*/%|-]\s*\((?:\s*\()*)*$'
 
 rules:
   - rule_id: sql-in-shell-review
@@ -44,11 +51,13 @@ rules:
             - or:
                 - not: {field: parameters.command, operator: regex, value: '${plain_read_cli}'}
                 - {field: parameters.command, operator: regex, value: '${sql_unsafe}'}
+                - not: {field: parameters.command, operator: regex, value: '${only_safe_fns}'}
         - and:
             - {field: parameters.cmd, operator: regex, value: '${client_call}'}
             - or:
                 - not: {field: parameters.cmd, operator: regex, value: '${plain_read_cli}'}
                 - {field: parameters.cmd, operator: regex, value: '${sql_unsafe}'}
+                - not: {field: parameters.cmd, operator: regex, value: '${only_safe_fns}'}
         - {field: parameters.argv, operator: regex, value: '(?i)^\[?(?:(?:sudo|env)\s+)*(?:[^\s\[]*/)?${clients}(?:\.exe)?(?:\s|\]|$)'}
     effect: escalate
     effect_config:
@@ -75,6 +84,15 @@ tests:
   - call: "sqlite3 -readonly /tmp/example.db 'SELECT 1'"
     expect: allow
   - call: "sqlite3 /tmp/example.db 'SELECT 1'"
+    expect: ask
+    rule: sql-in-shell-review
+  - call: 'sqlite3 -readonly data/app.db "SELECT edit(name, 1) FROM users"'
+    expect: ask
+    rule: sql-in-shell-review
+  - call: 'sqlite3 -readonly data/app.db "SELECT writefile(x, y) FROM users"'
+    expect: ask
+    rule: sql-in-shell-review
+  - call: 'psql -d app -c "SELECT my_delete_all()"'
     expect: ask
     rule: sql-in-shell-review
   - call: {tool_name: shell, tool_group: shell, parameters: {argv: [echo, sqlite3]}}

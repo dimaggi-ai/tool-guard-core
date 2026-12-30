@@ -102,6 +102,11 @@ impl AgentSpec {
                 files.push(text(&h.join(".gemini/antigravity-cli/settings.json"))?);
             }
         }
+        if let Ok(Some(state)) = read_json::<Value>(&state_path(config)) {
+            if let Some(cmd) = state["command"].as_str().filter(|s| !s.is_empty()) {
+                files.push(cmd.to_string());
+            }
+        }
         Ok(files)
     }
     fn handler(&self, program: &str, args: &[String], block: bool) -> Result<Value> {
@@ -1124,13 +1129,13 @@ impl Profile {
             for (key, value) in existing.as_object().unwrap() {
                 if !matches!(
                     key.as_str(),
-                    "command" | "commandWindows" | "args" | "timeout" | "type" | "onFailure"
+                    "command" | "commandWindows" | "args" | "timeout" | "type" | "onFailure" | "if"
                 ) {
                     handler[key] = value.clone();
                 }
             }
         }
-        if handler["async"] == true {
+        if handler["async"] == true || handler["asyncRewake"] == true {
             return Err("a guard hook must run synchronously".into());
         }
         let mut proposed = self.config.clone();

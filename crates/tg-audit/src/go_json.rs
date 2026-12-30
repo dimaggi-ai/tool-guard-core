@@ -204,25 +204,31 @@ pub(crate) struct ExportView {
 /// case-folded struct field matching, null as no-op, -0 preserved, lone surrogates
 /// and invalid UTF-8 inside strings replaced with U+FFFD, unknown fields validated and skipped.
 pub fn parse_trace_go_json(raw: &[u8]) -> Result<Trace, Error> {
-    Parser::new(raw).decode(Parser::parse_trace_object)
+    Parser::new(raw, false).decode(Parser::parse_trace_object)
+}
+
+pub fn parse_trace_go_json_strict(raw: &[u8]) -> Result<Trace, Error> {
+    Parser::new(raw, true).decode(Parser::parse_trace_object)
 }
 
 pub(crate) fn parse_export_view_go_json(raw: &[u8]) -> Result<ExportView, Error> {
-    Parser::new(raw).decode(Parser::parse_export_view_object)
+    Parser::new(raw, true).decode(Parser::parse_export_view_object)
 }
 
 struct Parser<'a> {
     buf: &'a [u8],
     pos: usize,
     depth: usize,
+    strict_unique_keys: bool,
 }
 
 impl<'a> Parser<'a> {
-    fn new(buf: &'a [u8]) -> Self {
+    fn new(buf: &'a [u8], strict_unique_keys: bool) -> Self {
         Self {
             buf,
             pos: 0,
             depth: 0,
+            strict_unique_keys,
         }
     }
 
@@ -601,12 +607,19 @@ impl<'a> Parser<'a> {
             self.leave();
             return Ok(());
         }
+        let mut seen: Vec<String> = Vec::new();
         loop {
             // Go folds two non-ASCII letters onto ASCII struct keys.
             let mut key = self.parse_string()?;
             key.make_ascii_lowercase();
             if !key.is_ascii() {
                 key = key.replace('\u{212a}', "k").replace('\u{017f}', "s");
+            }
+            if self.strict_unique_keys {
+                if seen.iter().any(|k| k == &key) {
+                    return Err(Error::Json(format!("duplicate folded key {key:?}")));
+                }
+                seen.push(key.clone());
             }
             self.expect_byte(b':')?;
             on_field(self, &key)?;

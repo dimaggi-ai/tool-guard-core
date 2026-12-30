@@ -1500,6 +1500,40 @@ rules:
         "expected {} denied, got {decisions:?}",
         threads - 1
     );
+
+    // Two huge amounts overflowing f64 must saturate (never wrap to 0) and trigger the cap.
+    let dir_ovf = temp_dir("vel-overflow");
+    let proxy_ovf = make_proxy(
+        &dir_ovf,
+        pol,
+        Config {
+            audit_sync_mode: AuditSyncMode::None,
+            velocity_track: true,
+            ..Config::default()
+        },
+    );
+    let r1 = proxy_ovf.dispatch(&req_post(
+        "/evaluate",
+        br#"{"envelope_id":"ovf-1","agent_id":"ovf-agent","tool_name":"other_tool","parameters":{"amount":1e308}}"#,
+    ));
+    assert_eq!(r1.status, 200);
+    assert_eq!(parse_resp_json(&r1)["decision"], "allowed");
+    let r2 = proxy_ovf.dispatch(&req_post(
+        "/evaluate",
+        br#"{"envelope_id":"ovf-2","agent_id":"ovf-agent","tool_name":"other_tool","parameters":{"amount":1e308}}"#,
+    ));
+    assert_eq!(r2.status, 200);
+    assert_eq!(parse_resp_json(&r2)["decision"], "allowed");
+    let r3 = proxy_ovf.dispatch(&req_post(
+        "/evaluate",
+        br#"{"envelope_id":"ovf-3","agent_id":"ovf-agent","tool_name":"pay","parameters":{"amount":10}}"#,
+    ));
+    assert_eq!(r3.status, 200);
+    assert_eq!(
+        parse_resp_json(&r3)["decision"],
+        "denied",
+        "overflowed velocity sum must stay above cap, not reset to 0"
+    );
 }
 
 #[test]

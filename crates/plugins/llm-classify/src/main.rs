@@ -38,7 +38,7 @@ struct PluginRequest {
 }
 
 #[derive(Default, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 struct PluginSettings {
     backend: String,
     model: String,

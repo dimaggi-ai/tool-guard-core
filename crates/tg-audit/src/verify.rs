@@ -9,7 +9,7 @@ use crate::canonical::{
     MAX_TRACE_RECORD_BYTES, MAX_TRACE_RECORD_SCAN_BYTES,
 };
 use crate::error::Error;
-use crate::go_json::parse_trace_go_json;
+use crate::go_json::parse_trace_go_json_strict;
 
 /// Result of streaming chain verification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,7 +128,7 @@ pub fn verify(mut log: impl BufRead) -> Report {
             continue;
         }
 
-        let trace = match parse_trace_go_json(&raw) {
+        let trace = match parse_trace_go_json_strict(&raw) {
             Ok(t) => t,
             Err(e) => return fail_at(rep, line, format!("parse JSON: {e}")),
         };

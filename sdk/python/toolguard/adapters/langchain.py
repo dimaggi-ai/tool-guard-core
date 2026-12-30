@@ -106,13 +106,37 @@ class ToolGuardCallbackHandler(_Base):  # type: ignore[misc]
         tool_name = serialized.get("name", "unknown")
         tool_group = self._tool_groups.get(tool_name, "general")
 
-        # Parse input: LangChain passes either a JSON string or a raw str.
-        try:
-            parameters = json.loads(input_str)
-            if not isinstance(parameters, dict):
+        # Parse input: prefer structured kwargs["inputs"] when LangChain supplies it;
+        # otherwise parse JSON or Python dict repr from input_str, failing closed on
+        # malformed structured payloads instead of hiding them under {"input": ...}.
+        raw_inputs = kwargs.get("inputs")
+        if isinstance(raw_inputs, dict):
+            parameters: Dict[str, Any] = raw_inputs
+        elif raw_inputs is not None:
+            raise ValueError(
+                f"ToolGuardCallbackHandler: unsupported non-dict inputs type {type(raw_inputs).__name__}"
+            )
+        else:
+            parsed: Any = None
+            try:
+                parsed = json.loads(input_str)
+            except (json.JSONDecodeError, TypeError):
+                stripped = input_str.strip() if isinstance(input_str, str) else ""
+                if stripped.startswith("{") and stripped.endswith("}"):
+                    import ast
+
+                    try:
+                        parsed = ast.literal_eval(stripped)
+                    except (SyntaxError, ValueError) as exc:
+                        raise ValueError(
+                            "ToolGuardCallbackHandler: could not parse structured tool input"
+                        ) from exc
+                else:
+                    parsed = {"input": str(input_str)}
+            if not isinstance(parsed, dict):
                 parameters = {"input": input_str}
-        except (json.JSONDecodeError, TypeError):
-            parameters = {"input": str(input_str)}
+            else:
+                parameters = parsed
 
         # evaluate() raises ToolDenied / ToolEscalated automatically.
         self._client.evaluate(

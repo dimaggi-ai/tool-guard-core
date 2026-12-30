@@ -230,10 +230,12 @@ size_t os_resolve(void *user, const char *path, size_t len, char *out, size_t ca
     return len;
 }
 
-static void child(int fd, const char *path, const char *const *names) {
+static void child(int fd, pid_t parent, const char *path, const char *const *names) {
     signal(SIGXFSZ, SIG_DFL);
 #ifdef __linux__
-    if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() == 1) _exit(127);
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent) _exit(127);
+#else
+    (void)parent;
 #endif
     setpgid(0, 0);
     int null = open("/dev/null", O_WRONLY | O_CLOEXEC);
@@ -255,6 +257,7 @@ static void child(int fd, const char *path, const char *const *names) {
 bool os_exec(const char *path, const char *const *names, uint32_t ms, str req, buf *reply) {
     uint64_t deadline = os_time(false) + (uint64_t)ms * 1000000;
     int pair[2];
+    pid_t parent = getpid();
 #ifdef SOCK_CLOEXEC
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair)) return false;
     pid_t pid = fork();
@@ -276,7 +279,7 @@ bool os_exec(const char *path, const char *const *names, uint32_t ms, str req, b
 #endif
     if (!pid) {
         close(pair[0]);
-        child(pair[1], path, names);
+        child(pair[1], parent, path, names);
     }
     int fd = pair[0];
     close(pair[1]);

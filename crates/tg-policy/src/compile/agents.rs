@@ -449,7 +449,13 @@ fn bind_file_target_keys(
         }
     }
     if is_ag {
-        for k in ["Path", "TargetFile"] {
+        for k in [
+            "Path",
+            "TargetFile",
+            "AbsolutePath",
+            "SearchPath",
+            "DirectoryPath",
+        ] {
             tree.bind_under(root, &[(k, 0)], fid);
             if bind_ag_each {
                 tree.bind_under(root, &[(k, 0), ("", TG_N_EACH)], fid);
@@ -463,7 +469,13 @@ fn bind_param(tree: &mut NodeTree, root: &[(&str, u32)], param: &str, fid: u32, 
     if is_ag {
         let aliases: &[&str] = match param {
             "command" => &["CommandLine"],
-            "file_path" => &["Path", "TargetFile"],
+            "file_path" => &[
+                "Path",
+                "TargetFile",
+                "AbsolutePath",
+                "SearchPath",
+                "DirectoryPath",
+            ],
             "content" => &["Content"],
             _ => &[],
         };
