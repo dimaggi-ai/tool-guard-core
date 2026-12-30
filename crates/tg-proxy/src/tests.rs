@@ -1562,21 +1562,23 @@ fn concurrent_plugin_calls_do_not_leak_sockets() {
     let fast = dir.join("fast.sh");
     let fast_started = dir.join("fast_started");
     let slow_started = dir.join("slow_started");
-    // Deterministic overlap:
+    let sh_quote = |p: &std::path::Path| -> String {
+        format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"))
+    };
+    let fast_q = sh_quote(&fast_started);
+    let slow_q = sh_quote(&slow_started);
+    // Deterministic overlap + FD-leak check:
     // 1. fast.sh signals fast_started, then waits for slow_started before replying and exiting.
     // 2. Test thread starts slow_tool ONLY AFTER fast_started exists, guaranteeing slow forks
-    //    while fast's socketpair FD is open in the parent.
-    // 3. slow.sh signals slow_started, then sleeps 0.5s before exiting.
-    // 4. fast.sh exits immediately on slow_started; if slow inherited fast's socket FD, fast's
-    //    socket stays open for 0.5s (> 350ms timeout) and fails closed to "denied".
+    //    while fast's parent socketpair FD is open in the parent.
+    // 3. slow.sh signals slow_started, checks /proc/$$/fd (on Linux) for any inherited socket
+    //    FD >= 3 (which would fail closed to "denied"), sleeps 0.5s, and replies match:false.
+    // 4. fast.sh exits immediately on slow_started and must complete in < 350ms as "allowed".
     let fast_src = format!(
-        "#!/bin/sh\nread -r _\n: > '{}'\ni=0\nwhile [ ! -f '{}' ] && [ $i -lt 200 ]; do sleep 0.01; i=$((i+1)); done\nprintf '{{\"match\":false,\"detail\":\"fast-clean\"}}\\n'\n",
-        fast_started.display(),
-        slow_started.display(),
+        "#!/bin/sh\nread -r _\n: > {fast_q}\ni=0\nwhile [ ! -f {slow_q} ] && [ $i -lt 200 ]; do sleep 0.01; i=$((i+1)); done\nprintf '{{\"match\":false,\"detail\":\"fast-clean\"}}\\n'\n",
     );
     let slow_src = format!(
-        "#!/bin/sh\nread -r _\n: > '{}'\nsleep 0.5\nprintf '{{\"match\":false,\"detail\":\"slow-clean\"}}\\n'\n",
-        slow_started.display(),
+        "#!/bin/sh\nread -r _\n: > {slow_q}\nif [ -d /proc/$$/fd ]; then\n  for f in /proc/$$/fd/*; do\n    n=${{f##*/}}\n    [ \"$n\" -ge 3 ] 2>/dev/null || continue\n    case \"$(readlink \"$f\" 2>/dev/null)\" in\n      socket:*) printf '{{\"match\":true,\"detail\":\"leaked-socket-fd\"}}\\n'; exit 0 ;;\n    esac\n  done\nfi\nsleep 0.5\nprintf '{{\"match\":false,\"detail\":\"slow-clean\"}}\\n'\n",
     );
     fs::write(&slow, slow_src.as_bytes()).unwrap();
     fs::write(&fast, fast_src.as_bytes()).unwrap();
