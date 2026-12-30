@@ -105,6 +105,7 @@ patterns:
   sql_alt_stmt: '(?is)(?:^|;)\s*(?:drop\s+(?:table|database|schema|view|index)|truncate\s|delete\s+from\s|update\s+\S+\s+set\s|insert\s+into\s|alter\s+(?:table|database)\s)'
   compound_act: '(?i)${sep}(?:and|then)${sep}(?:${destructive_first_verbs}|${irreversible_first_verbs})(?:${sep}|$)'
   guard_paths_text: '(?:/etc/tool-guard/|/var/lib/tool-guard/|/var/log/tool-guard/|irreversibility_floor\.yaml)'
+  guard_write_cmd: '(?:^|[\s;|&(\["''/])(?:rm|cp|mv|tee|ln|truncate|install|chmod|chown|chgrp|sed|dd|touch|mkdir|rmdir)(?:[\s"'']|$)|>'
 
 rules:
   - rule_id: rule-floor-self-protection
@@ -128,6 +129,11 @@ rules:
                     - /**/policies/
                     - irreversibility_floor.yaml
         - and:
+            - not:
+                and:
+                  - {field: tool_name, operator: regex, value: '${rev_first_sep}'}
+                  - {field: tool_name, operator: regex, value: '${first_tok_sep}'}
+            - not: {field: tool_name, operator: regex, value: '${rev_first_camel}'}
             - field: parameters.path
               operator: neq
               value: ""
@@ -142,8 +148,12 @@ rules:
                     - policies/
                     - /**/policies/
                     - irreversibility_floor.yaml
-        - {field: parameters.command, operator: regex, value: '${guard_paths_text}'}
-        - {field: parameters.cmd, operator: regex, value: '${guard_paths_text}'}
+        - and:
+            - {field: parameters.command, operator: regex, value: '${guard_paths_text}'}
+            - {field: parameters.command, operator: regex, value: '${guard_write_cmd}'}
+        - and:
+            - {field: parameters.cmd, operator: regex, value: '${guard_paths_text}'}
+            - {field: parameters.cmd, operator: regex, value: '${guard_write_cmd}'}
     effect: escalate
     effect_config:
       severity: high
@@ -444,6 +454,14 @@ tests:
   - call: {tool_name: run_sql, parameters: {sql: "SHUTDOWN"}}
     expect: ask
     rule: rule-unknown-escalate
+  - call: {tool_name: run_sql, parameters: {sql: "SELECT 1 SHUTDOWN"}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: read_file, tool_group: filesystem, parameters: {path: "policies/example.yaml"}}
+    expect: allow
+    rule: rule-reversible-allow
+  - call: {tool_name: bash, tool_group: shell, parameters: {command: "cat /etc/tool-guard/example.yaml"}}
+    expect: allow
   - call: {tool_name: run_sql, parameters: {sql: "KILL 5"}}
     expect: ask
     rule: rule-unknown-escalate
