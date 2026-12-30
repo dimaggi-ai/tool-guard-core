@@ -43,7 +43,11 @@ lists:
     content_writes]
   sql_destroy: [drop, truncate]
   sql_changes: [insert, update, delete, merge, into, create, alter, drop, grant, revoke, call,
-    execute, prepare, lock, set, copy, do]
+    exec, execute, prepare, lock, set, copy, do, shutdown, kill, bulk, openrowset, opendatasource,
+    attach, detach, pragma, vacuum, checkpoint, reindex,
+    pg_terminate_backend, pg_cancel_backend, pg_reload_conf, pg_rotate_logfile,
+    pg_read_file, pg_read_binary_file, pg_ls_dir, pg_stat_file,
+    lo_import, lo_export, dblink_exec, xp_cmdshell, sp_executesql, load_file]
   safe_http_methods: [get, head, options, trace]
   safe_shell_progs: [ls, cat, grep, egrep, fgrep, echo, head, tail, wc, pwd, which, stat, file,
     sort, uniq, cut, tr, date, whoami, printenv, 'true', 'false', test, df, du, ps, top, uname,
@@ -396,6 +400,21 @@ tests:
   - call: {tool_name: run_sql, parameters: {sql: "WITH u AS (SELECT * FROM users) SELECT * FROM u"}}
     expect: allow
   - call: {tool_name: run_sql, parameters: {sql: "DELETE FROM users"}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: run_sql, parameters: {sql: "SELECT 1 EXEC('DR'+'OP TABLE victim')"}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: run_sql, parameters: {sql: "SHUTDOWN"}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: run_sql, parameters: {sql: "KILL 5"}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: run_sql, parameters: {sql: "SELECT 1 KILL 5"}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: run_sql, parameters: {sql: "SELECT pg_terminate_backend(5)"}}
     expect: ask
     rule: rule-unknown-escalate
   - call: {tool_name: apply_changes, parameters: {command: "rm -rf /var/data"}}
