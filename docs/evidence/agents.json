@@ -29,7 +29,7 @@
     }
   },
   "binaries": {
-    "tg": "7f4ab87a0ef50f90f586b5a21b5189d2397d1d78cce8dc69df1892e7b67b1584",
+    "tg": "1777dc44ab04ff7346a52a453874bc546854d501916c2f5521a76e9160852b01",
     "tg-hook": "a2b13e87ddabd4d9c74892a7e64da077d93535ad0d55dcb436e4a231893f6df2"
   },
   "date": "2026-12-30",
@@ -38,6 +38,6 @@
     "Cargo.toml": "52c9914d25b029f90bfa6c03f06c70c9e45f262d",
     "crates": "e77ae6d819677d812cc8d1f05c69b8c38cd7d5ed",
     "engine": "d0c15dfbcdfb1259e1ce3e055828f682c66e6bf3",
-    "policies": "764aa77ddeae11958ea8e6de3892b4fdecbf82f1"
+    "policies": "56e543ec6a863a8851edb2f43af41a1fb7ee3f22"
   }
 }
