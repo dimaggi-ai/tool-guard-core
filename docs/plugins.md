@@ -73,9 +73,13 @@ as a match when in scope. They do not start the program.
 ## Protocol
 
 The host starts the program directly in the caller's working directory.
-It supplies only the selected fields, plus the check name, settings and
-protocol version. A missing field is absent, a single value is a string
-and several values form an array of strings. Standard input contains one JSON object.
+It writes one JSON object to standard input with the check name, settings,
+protocol version (`tool_guard_plugin` is `1`) and the selected fields.
+
+The host omits missing fields and preserves explicit `null` values.
+A single value keeps its JSON type. For example, the number `1` and the
+string `"1"` are distinct. If a field matches several values, the host
+sends them in an array and preserves each value's type.
 
 ```json
 {"tool_guard_plugin":1,"check":"review","settings":{"programs":["git"]},"fields":{"parameters.command":"git push origin main"}}
