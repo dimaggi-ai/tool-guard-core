@@ -76,10 +76,16 @@ The host starts the program directly in the caller's working directory.
 It writes one JSON object to standard input with the check name, settings,
 protocol version (`tool_guard_plugin` is `1`) and the selected fields.
 
-The host omits missing fields and preserves explicit `null` values.
-A single value keeps its JSON type. For example, the number `1` and the
-string `"1"` are distinct. If a field matches several values, the host
-sends them in an array and preserves each value's type.
+For fields under `parameters` and `context.agent_supplied`, the host
+omits missing fields and preserves explicit `null` values. A single match
+keeps its JSON type, so the number `1` and the string `"1"` are distinct.
+If a field matches several values, the host sends them in an array.
+Each value keeps its type.
+
+The host can supply defaults or convert values for built-in fields.
+For example, a missing `department` becomes `""`. If a call contains
+`"parameters":{"amount":"5"}`, selecting `parameters.amount` gives the
+string `"5"`, while selecting `amount` gives the number `5`.
 
 ```json
 {"tool_guard_plugin":1,"check":"review","settings":{"programs":["git"]},"fields":{"parameters.command":"git push origin main"}}

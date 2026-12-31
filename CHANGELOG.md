@@ -12,9 +12,10 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 - Version 2 policies support named lists, patterns, embedded tests,
   path checks, write targets and trusted plug-ins.
-- [Plug-in protocol 1](docs/plugins.md#protocol) preserves JSON types in
-  `fields`. If your plug-in expects strings, check how it handles numbers,
-  booleans, `null`, arrays and objects.
+- [Plug-in protocol 1](docs/plugins.md#protocol) preserves the JSON types
+  of values under `parameters` and `context.agent_supplied`. If your plug-in
+  expects strings, check how it handles numbers, booleans, `null`, arrays
+  and objects.
 - `tg protect` registers Codex and Antigravity hooks. Review and trust
   the Codex hook after every change to its entry.
 - `mode: watch` records decisions without enforcing them after the hook
