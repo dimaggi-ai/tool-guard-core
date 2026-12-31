@@ -106,14 +106,15 @@ class ToolGuardCallbackHandler(_Base):  # type: ignore[misc]
         tool_name = serialized.get("name", "unknown")
         tool_group = self._tool_groups.get(tool_name, "general")
 
-        # Parse input: prefer structured kwargs["inputs"] when LangChain supplies it.
-        # Plain string inputs (e.g. single-arg @tool) stay wrapped as {"input": ...};
-        # when inputs is absent, brace-prefixed input_str must parse as a dict or fail closed.
+        # LangChain passes inputs=None for strings, even when the text looks like JSON.
+        # Only callers that omit inputs need the legacy dictionary parser.
         raw_inputs = kwargs.get("inputs")
         if isinstance(raw_inputs, dict):
             parameters: Dict[str, Any] = raw_inputs
         elif isinstance(raw_inputs, str):
             parameters = {"input": raw_inputs}
+        elif raw_inputs is None and "inputs" in kwargs:
+            parameters = {"input": input_str}
         elif raw_inputs is not None:
             raise ValueError(
                 f"ToolGuardCallbackHandler: unsupported non-dict inputs type {type(raw_inputs).__name__}"

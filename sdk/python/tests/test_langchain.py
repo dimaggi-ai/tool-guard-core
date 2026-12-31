@@ -1,7 +1,7 @@
 """
 test_langchain.py — Tests for the LangChain callback handler adapter.
 
-Uses a mock ToolGuard client so no real engine or LangChain is required.
+Uses a mock ToolGuard client and exercises both direct callbacks and LangChain dispatch.
 """
 import json
 from unittest.mock import MagicMock, patch
@@ -209,6 +209,45 @@ class TestToolGuardCallbackHandler:
                 ToolGuardCallbackHandler.__init__(instance, real_client)
         finally:
             lc_mod._Base = original
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("use_async", [False, True])
+    async def test_tool_dispatch_preserves_input_type(self, use_async):
+        from langchain_core.tools import tool
+
+        client = _make_client("allowed")
+        config = {"callbacks": [ToolGuardCallbackHandler(client)]}
+        calls = []
+
+        @tool
+        def echo(text: str) -> str:
+            """Return the supplied text."""
+            calls.append(text)
+            return text
+
+        async def invoke(value):
+            if use_async:
+                return await echo.ainvoke(value, config=config)
+            return echo.invoke(value, config=config)
+
+        for value in ("{hello world}", '{"amount": 5}', "{'amount': 5", "ordinary text"):
+            client.evaluate.reset_mock()
+            assert await invoke(value) == value
+            client.evaluate.assert_called_once_with(
+                tool_name="echo", parameters={"input": value}, tool_group="general"
+            )
+
+        client.evaluate.reset_mock()
+        assert await invoke({"text": "structured"}) == "structured"
+        client.evaluate.assert_called_once_with(
+            tool_name="echo", parameters={"text": "structured"}, tool_group="general"
+        )
+
+        calls.clear()
+        client.evaluate.side_effect = ToolDenied("denied", result=_make_result("denied"))
+        with pytest.raises(ToolDenied):
+            await invoke("{blocked}")
+        assert calls == []
 
     def test_prefers_structured_inputs_kwarg_and_parses_python_dict_repr(self):
         """Structured kwargs['inputs'] and Python dict repr are parsed instead of wrapped."""
