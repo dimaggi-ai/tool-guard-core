@@ -306,7 +306,7 @@ jobs:
       - name: Publish with PyPI trusted publishing
         # SHA-pinned because a mutable ref in an id-token:write job can steal
         # the trusted-publishing identity and the distribution artifact.
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1, reviewed 2026-08-26
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1, reviewed 2026-08-26
         with:
           packages-dir: dist/python/
           # A retry after PyPI accepted one distribution but the workflow
