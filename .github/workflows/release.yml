@@ -215,7 +215,7 @@ jobs:
           subject-path: "dist/*.tar.gz,dist/*.zip,dist/checksums.txt"
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@f713795cb21599bc4e5c4b58cbad1da852d7eeb9 # v3
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
 
       - name: Sign container images (keyless, by digest)
         env:
@@ -270,7 +270,7 @@ jobs:
           bash scripts/verify-release-tag-immutable.sh \
             "${GITHUB_SHA}" refs/remotes/origin/release-pypi-tag-check "${TAG}"
       - name: Publish with PyPI trusted publishing
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1, reviewed 2026-08-26
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1 (v1.14.3, GHSA-5xjx-3w67-w9x9), reviewed 2027-01-01
         with:
           packages-dir: dist/python/
           skip-existing: true

@@ -144,7 +144,7 @@ goreleaser_publisher = """- name: Run GoReleaser
           LC_ALL: C
           TG_REPRODUCIBLE_MANIFEST: ${{ github.workspace }}/.git/reproducible/build1.sha256"""
 pypi_publisher = """- name: Publish with PyPI trusted publishing
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1, reviewed 2026-08-26
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1 (v1.14.3, GHSA-5xjx-3w67-w9x9), reviewed 2027-01-01
         with:
           packages-dir: dist/python/
           skip-existing: true"""
@@ -268,7 +268,7 @@ checks = {
     "promotion occurs after PyPI verification": 0 <= verify_index < promote_index,
     "final public-state check occurs after promotion": 0 <= promote_index < final_state_index,
     "OIDC download action is SHA-pinned": "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093" in workflow,
-    "PyPI publisher action is SHA-pinned": "pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33" in workflow,
+    "PyPI publisher action is SHA-pinned": "pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086" in workflow,
     "every third-party release action is SHA-pinned": all(
         ref.startswith("./") or re.fullmatch(r"[^@]+@[0-9a-f]{40}", ref)
         for ref in action_refs

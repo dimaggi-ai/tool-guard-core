@@ -292,7 +292,7 @@ class VerifyReleaseTransactionTests(unittest.TestCase):
         marker = "      - name: Verify release tag before PyPI publication\n"
         bypass = (
             "      - name: Bypassing PyPI publisher\n"
-            "        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33\n"
+            "        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086\n"
         )
         workflow = workflow.replace(marker, bypass + marker, 1)
         self.workflow_path.write_text(workflow, encoding="utf-8")
