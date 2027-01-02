@@ -1,4 +1,5 @@
 #include "internal.h"
+#include <math.h>
 #include <stddef.h>
 
 typedef struct {
@@ -6,7 +7,7 @@ typedef struct {
     const tg_host *h;
     const char *error;
     uint32_t work, stop;
-    bool again;
+    bool again, unordered;
     uint8_t *hits;
     str *flat_text;
     uint32_t *seen;
@@ -52,9 +53,12 @@ static bool numeric(tg_value *x, str s, double *d) {
     }
     return x->type == TG_T_TEXT && tg_parse_number(s.s, s.n, d);
 }
-static bool compare(tg_value *v, str s, tg_value *w, str t, unsigned op) {
+// NaN and the infinities have no place in an order: condition() decides such a comparison. Equality still takes them.
+static bool compare(eval *e, tg_value *v, str s, tg_value *w, str t, unsigned op) {
     double a, b;
-    if (!numeric(v, s, &a) || !numeric(w, t, &b)) return op == TG_EQ ? eq(s, t) : op != TG_NE || !eq(s, t);
+    bool numbers = numeric(v, s, &a) && numeric(w, t, &b);
+    if (op > TG_NE && !(numbers && isfinite(a) && isfinite(b))) return e->unordered = true;
+    if (!numbers) return eq(s, t) == (op == TG_EQ);
     switch (op) {
     case TG_EQ: return a == b;
     case TG_NE: return a != b;
@@ -98,7 +102,7 @@ static bool test(eval *e, const tg_leaf *l, tg_value *v) {
     }
     case TG_L_CMP_FIELD: {
         tg_value *other = first(c, l->a);
-        return other && compare(v, s, other, value(e, other), l->b);
+        return other && compare(e, v, s, other, value(e, other), l->b);
     }
     default:
         for (unsigned i = 0; i < (l->kind == TG_L_IN ? l->b : 1); i++) {
@@ -106,7 +110,7 @@ static bool test(eval *e, const tg_leaf *l, tg_value *v) {
             tg_value w = literal(txt(p, k->text));
             w.type = k->is_num ? TG_T_NUMBER : k->type;
             w.num = number(k);
-            if (compare(v, s, &w, string_of(&w), l->kind == TG_L_IN ? TG_EQ : l->b)) return true;
+            if (compare(e, v, s, &w, string_of(&w), l->kind == TG_L_IN ? TG_EQ : l->b)) return true;
         }
         return false;
     }
@@ -150,9 +154,22 @@ static bool leaf(eval *e, const tg_leaf *l, str *detail) {
     bool invert = l->flags & TG_LF_NOT_EACH;
     if (l->kind == TG_L_COUNT) return (c->count[l->field] > l->a) != invert;
     if (l->kind == TG_L_CMP_FIELD && !c->count[l->a]) return false;
-    for (unsigned i = c->first[l->field]; i != TG_NONE && !e->error; i = c->values[i].next)
-        if (test(e, l, c->values + i) != invert) return true;
-    return false;
+    // An order sees every value: one that cannot be compared counts more than one that fits.
+    bool order = (l->kind == TG_L_CMP || l->kind == TG_L_CMP_FIELD) && l->b > TG_NE, hit = false;
+    for (unsigned i = c->first[l->field]; i != TG_NONE && !e->error && !e->unordered && (!hit || order); i = c->values[i].next)
+        hit |= test(e, l, c->values + i) != invert;
+    return hit;
+}
+// Is the value of step k inverted on its way to the end? A jump leads behind its AND or OR, where the next NOT applies.
+static bool negated(const tg_policy *p, uint32_t k, uint32_t end) {
+    bool v = false;
+    while (++k < end) {
+        const tg_step *x = AT(p, CODE, tg_step) + k;
+        if (x->op <= TG_OP_LEAF) break;
+        if (x->op == TG_OP_NOT) v = !v;
+        else k += x->arg;
+    }
+    return v;
 }
 static bool condition(eval *e, tg_range code, str *d) {
     const tg_policy *p = e->c->policy;
@@ -173,6 +190,11 @@ static bool condition(eval *e, tg_range code, str *d) {
             }
             v = leaf(e, AT(p, LEAVES, tg_leaf) + x->arg, d);
             if (e->error) return false;
+            if (e->unordered) {
+                // The answer that lets the rule match, also under NOT.
+                e->unordered = false;
+                v = !negated(p, i, code.first + code.count);
+            }
             if (!v) *d = (str){0};
             break;
         case TG_OP_NOT: v = !v; break;

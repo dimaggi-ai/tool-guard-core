@@ -72,9 +72,10 @@ fuzz: $(addprefix $(BUILD)/fuzz-,open call memory paths path-memory)
 	tail -n 6 $(addprefix $(BUILD)/,open.log call.log memory.log paths.log path-memory.log); exit $$status
 $(BUILD)/sample.tgp: tests/fixture.py ../crates/tg-policy/agents/shell.json | $(BUILD)
 	python3 $< $@
-test: all $(BUILD)/numbers $(BUILD)/unit $(BUILD)/values $(BUILD)/sample.tgp $(BUILD)/limits $(BUILD)/limits.tgp
+test: all $(BUILD)/numbers $(BUILD)/unit $(BUILD)/order $(BUILD)/values $(BUILD)/sample.tgp $(BUILD)/limits $(BUILD)/limits.tgp
 	$(BUILD)/numbers </dev/null
 	$(BUILD)/unit $(BUILD)/sample.tgp
+	$(BUILD)/order $(BUILD)/sample.tgp
 	$(BUILD)/limits $(BUILD)/limits.tgp
 ifneq ($(OS),win)
 	python3 tests/check.py $(BUILD)
