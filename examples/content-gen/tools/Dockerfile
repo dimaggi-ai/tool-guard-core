@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.6
-FROM python:3.10-slim-bookworm
+FROM python:3.15-slim-bookworm
 WORKDIR /app
 COPY examples/content-gen/tools/main.py /app/main.py
 LABEL org.opencontainers.image.title="content-gen-tools (mock)"
