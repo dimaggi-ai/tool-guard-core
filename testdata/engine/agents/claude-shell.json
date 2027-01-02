@@ -1,0 +1,21 @@
+{
+  "session_id": "cap-session_id",
+  "transcript_path": "/cap",
+  "cwd": "/cap",
+  "prompt_id": "cap-prompt_id",
+  "permission_mode": "default",
+  "effort": {
+    "level": "cap-level"
+  },
+  "model": "claude-haiku-5-5",
+  "context_window": {
+    "context_window_size": 1000000
+  },
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "echo hello",
+    "description": "Print hello"
+  },
+  "tool_use_id": "cap-tool_use_id"
+}

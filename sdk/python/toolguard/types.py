@@ -1,17 +1,4 @@
-"""
-toolguard.types — Python dataclasses that mirror pkg/domain JSON contracts.
-
-Field names are EXACT copies of the Go ``json:"..."`` struct tags so that
-SDK-produced envelopes round-trip through ``tg`` and ``tg-proxy`` without
-any translation.
-
-Go source references:
-  pkg/domain/envelope.go  — ActionEnvelope, EnvelopeContext, *Context helpers
-  pkg/domain/trace.go     — EvaluationResult, DecisionTrace, RuleResult, Citation
-  pkg/domain/policy.go    — PolicyMode, Effect, Citation (shared)
-  pkg/audit/receipt.go    — DecisionReceipt
-  cmd/tg-proxy/escalation.go — Escalation
-"""
+"""Python data classes for Tool Guard JSON requests and responses."""
 from __future__ import annotations
 
 import json
@@ -22,11 +9,11 @@ from typing import Any, Dict, List, Optional
 
 
 # ---------------------------------------------------------------------------
-# String-constant namespaces (mirror Go consts verbatim)
+# String-constant namespaces
 # ---------------------------------------------------------------------------
 
 class Decision:
-    """pkg/domain.Decision — wire values for policy decisions."""
+    """Wire values for policy decisions."""
     ALLOWED = "allowed"
     DENIED = "denied"
     ESCALATED = "escalated"
@@ -34,7 +21,7 @@ class Decision:
 
 
 class ActionTaken:
-    """pkg/domain.ActionTaken — what actually happened (differs in shadow mode)."""
+    """What actually happened (differs in shadow mode)."""
     ALLOWED = "allowed"
     DENIED = "denied"
     ESCALATED = "escalated"
@@ -43,7 +30,7 @@ class ActionTaken:
 
 
 class PolicyMode:
-    """pkg/domain.PolicyMode."""
+    """Policy modes."""
     SHADOW = "shadow"
     ENFORCEMENT = "enforcement"
 
@@ -64,7 +51,7 @@ class IntegrationType:
 
 
 class EscalationState:
-    """cmd/tg-proxy.EscalationState wire values."""
+    """Wire values for the state of an escalation."""
     PENDING = "pending"
     APPROVED = "approved"
     DENIED = "denied"
@@ -73,7 +60,7 @@ class EscalationState:
 
 
 # ---------------------------------------------------------------------------
-# EnvelopeContext nested types  (pkg/domain/envelope.go)
+# EnvelopeContext nested types
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -171,7 +158,7 @@ class VerifiedContext:
     """
     context.verified — system-enriched fields from the database.
 
-    All fields are optional (omitempty in Go); only non-zero values are
+    All fields are optional; only non-zero values are
     serialised to keep the envelope wire size small.
     """
     customer_tier: str = ""
@@ -365,15 +352,12 @@ class EnvelopeContext:
 
 
 # ---------------------------------------------------------------------------
-# ActionEnvelope (pkg/domain/envelope.go)
+# ActionEnvelope
 # ---------------------------------------------------------------------------
 
 @dataclass
 class ActionEnvelope:
     """
-    Mirrors pkg/domain.ActionEnvelope (spec: 01_Action_Envelope_v0).
-
-    JSON field names are verbatim copies of the Go ``json:"..."`` struct tags.
     The envelope is the wire format sent to ``tg evaluate`` (via a temp file)
     or to ``tg-proxy POST /evaluate``.
     """
@@ -386,7 +370,7 @@ class ActionEnvelope:
     session_id: str = ""
     org_id: str = ""
 
-    # Agent metadata (omitempty in Go)
+    # Agent metadata
     agent_version: str = ""
     framework: str = Framework.SDK        # "mcp" | "langgraph" | "sdk" | "unknown"
     turn_number: int = 0
@@ -402,13 +386,13 @@ class ActionEnvelope:
     # Context
     context: EnvelopeContext = field(default_factory=EnvelopeContext)
 
-    # Source metadata (omitempty in Go)
+    # Source metadata
     integration_type: str = IntegrationType.SDK  # "mcp_proxy"|"langgraph_middleware"|"sdk"
     proxy_version: str = ""
     tls_verified: bool = False
 
     def to_dict(self) -> dict:
-        """Serialize to a dict matching the Go JSON wire format exactly."""
+        """Serialize to a dict matching the JSON wire format."""
         d: dict = {
             "envelope_id": self.envelope_id,
             "timestamp": self.timestamp,
@@ -467,7 +451,7 @@ class ActionEnvelope:
 
 
 # ---------------------------------------------------------------------------
-# DecisionReceipt  (pkg/audit/receipt.go)
+# DecisionReceipt
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -532,13 +516,13 @@ class DecisionReceipt:
 
 
 # ---------------------------------------------------------------------------
-# EvaluationResult and supporting types  (pkg/domain/trace.go:165)
+# EvaluationResult and supporting types
 # ---------------------------------------------------------------------------
 
 @dataclass
 class Citation:
     """
-    Mirrors pkg/domain.Citation — links a rule to a source document.
+    Links a rule to a source document.
 
     json field names: document_id, document_title, section, page, line, excerpt
     """
@@ -576,7 +560,7 @@ class Citation:
 @dataclass
 class RuleResult:
     """
-    Mirrors pkg/domain.RuleResult — outcome of evaluating one rule.
+    Outcome of evaluating one rule.
 
     json field names: rule_id, rule_name, policy_id, policy_version,
                       matched, effect, severity, citation, details
@@ -626,8 +610,6 @@ class RuleResult:
 @dataclass
 class EvaluationResult:
     """
-    Mirrors pkg/domain.EvaluationResult (trace.go:165).
-
     This is what ``tg evaluate`` prints to stdout (JSON) and what
     ``tg-proxy POST /evaluate`` returns in the response body.
 
@@ -680,14 +662,8 @@ class EvaluationResult:
 
     @classmethod
     def from_dict(cls, d: dict) -> "EvaluationResult":
-        # "decision" and "action_taken" are always present on a real
-        # response — the engine never omits them. Silently defaulting a
-        # missing field to ALLOWED (the old behavior) meant a malformed or
-        # unexpected response body — wrong shape, truncated body, a future
-        # API change this SDK version doesn't know about — parsed as a
-        # real "allowed" decision instead of surfacing the problem. Raise
-        # instead: the caller (evaluate_raw/evaluate) has no principled
-        # decision to fall back to here either.
+        if not isinstance(d, dict):
+            raise ValueError("Expected an evaluation result object")
         missing = [k for k in ("decision", "action_taken") if k not in d]
         if missing:
             raise ValueError(
@@ -705,9 +681,9 @@ class EvaluationResult:
             policies_matched=d.get("policies_matched", 0),
             rules_evaluated=d.get("rules_evaluated", 0),
             rules_triggered=d.get("rules_triggered", 0),
-            rule_results=[RuleResult.from_dict(r) for r in d.get("rule_results", [])],
+            rule_results=[RuleResult.from_dict(r) for r in (d.get("rule_results") or [])],
             applied_rule_results=[
-                RuleResult.from_dict(r) for r in d.get("applied_rule_results", [])
+                RuleResult.from_dict(r) for r in (d.get("applied_rule_results") or [])
             ],
             primary_citation=Citation.from_dict(pc) if pc else None,
             applied_primary_citation=(
@@ -720,7 +696,7 @@ class EvaluationResult:
 
 
 # ---------------------------------------------------------------------------
-# Escalation  (cmd/tg-proxy/escalation.go)
+# Escalation
 # ---------------------------------------------------------------------------
 
 @dataclass

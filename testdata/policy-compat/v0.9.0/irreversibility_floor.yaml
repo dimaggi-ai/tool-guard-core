@@ -1,90 +1,159 @@
-schema_version: 1
+schema_version: 2
 policy_id: irreversibility-floor
 name: irreversibility-floor
 description: >
-  The irreversibility floor. An action whose effect cannot be undone must
-  never be auto-allowed — it is escalated to a human reviewer
-  (human-in-the-loop) before it runs. Tool Guard's reversibility classifier
-  (deterministic; no network, no LLM) marks money movement
-  (payments/wire/transfer/refund), account or data destruction, production
-  deploy/publish, physical actuation, and destructive statements (SQL
-  DROP/TRUNCATE or unscoped DELETE, shell `rm -rf`) as `irreversible`. This
-  is a structural safety control: calls classified irreversible are never
-  silently committed by this policy. An action the classifier cannot
-  recognize is `unknown`; it is ALSO escalated when the engine sees a second
-  risk in it (`reversibility_risk`: a write, delete, move, truncate or
-  redirect, a path outside the working directory or in a credential store or
-  the guard's configuration, a network transfer, a shell reading stdin, a git
-  history rewrite or publish, an SQL write, a shell-guard finding), and always
-  when the call has no shell command to read. An unknown shell command that
-  shows none of these falls through to the other policies. Clearly reversible
-  actions (reads, add-label, create-draft) are allowed; recoverable actions
-  (scoped writes, undoable with effort) are permitted by default, unless they
-  delete, move, truncate, rewrite in place, change permissions, or carry one
-  of the other risks above except a plain write. A plain write is permitted
-  where the session works: a write, copy, link or redirection that lands
-  OUTSIDE the working directory is escalated by rule-outside-workspace-write-
-  escalate, because there the change is not visible in the session's diff and
-  can persist (a cron entry, a systemd unit, a shell rc file, a program on
-  PATH). Scratch space (/tmp, /var/tmp, $TMPDIR) is not treated as outside.
+  The irreversibility floor. Actions whose effects cannot be undone, or whose
+  effect cannot be verified from the tool name, group, or parameters, wait for
+  a person. Plain reads, trivially undoable actions, and known recoverable
+  writes are permitted.
 version: 1
-# priority is advisory only (it affects evaluation ORDER, used for tie-breaks in
-# the reason string / primary citation) — it does NOT create decision
-# precedence. The floor's guarantee that an irreversible action is never
-# auto-allowed rests on the engine's MAX-SEVERITY resolution: this policy's
-# `escalate` (severity 3) outranks any other policy's `allow` (severity 1), so a
-# more permissive policy cannot override it regardless of priority.
 priority: 1
 status: approved
 mode: enforcement
 
-# Compliance mapping: EU AI Act Article 14 requires that high-risk AI
-# systems remain under effective human oversight. Routing every
-# irreversible action to a human reviewer is a direct implementation of
-# that oversight obligation.
 compliance:
   eu_ai_act:
     - art_14
 
-# The floor evaluates EVERY tool call, avoiding gaps in per-tool scope coverage.
-# It still cannot observe downstream semantics or world state; see the README's
-# limitations. The global intent is explicit so `tg lint` can distinguish this
-# designed floor from an accidental scope leak.
 scope:
   intentionally_global: true
 
+lists:
+  reversible_first_verbs: [read, get, list, describe, search, query, view, lookup, show, count,
+    preview, head, inspect, find, fetch, retrieve, download, export, summarize, analyze, check,
+    status, ping, peek]
+  irreversible_first_verbs: [wire, transfer, remit, disburse, pay, deploy, publish, release,
+    rollout, purge, wipe, detonate, launch, fire, dispense, actuate, send, broadcast, shred]
+  irreversible_any_tokens: [payout, chargeback, refund, remittance, disbursement, payroll, wire,
+    deploy, deployment, redeploy, publish, release, rollout]
+  irreversible_groups: [payments, payment, money_movement, money_transfer, monetary_outflow,
+    wire_transfer, banking, actuation, physical_actuation, robotics, deployment, release, releases]
+  recoverable_first_verbs: [update, modify, edit, write, overwrite, replace, set, patch, upload,
+    rename, move, cancel, archive, disable, suspend, revoke, unpublish, downgrade, deactivate,
+    create, add, insert, save, put, sync, apply, tag, label, assign, close, remove, clear, reset,
+    delete]
+  destructive_first_verbs: [delete, drop, destroy, purge, wipe, erase, truncate, terminate,
+    deprovision, teardown, obliterate]
+  destructive_resource_nouns: [database, databases, table, tables, schema, schemas, namespace,
+    namespaces, cluster, clusters, volume, volumes, bucket, buckets, backup, backups, snapshot,
+    snapshots, disk, disks, partition, partitions, tablespace, tablespaces, keyspace, keyspaces,
+    collection, collections, index, indexes, indices, repository, repositories, project, projects,
+    instance, instances, environment, environments, accounts, users, customers]
+  recoverable_groups: [filesystem_writes, file_writes, database_writes, storage_writes,
+    content_writes]
+  sql_destroy: [drop, truncate]
+  sql_changes: [insert, update, delete, merge, into, create, alter, drop, grant, revoke, call,
+    exec, execute, prepare, lock, set, copy, do, shutdown, kill, bulk, openrowset, opendatasource,
+    attach, detach, pragma, vacuum, checkpoint, reindex,
+    backup, restore, dbcc, reconfigure, disable, enable, revert, deny, writetext, updatetext,
+    setval, nextval, set_config,
+    pg_terminate_backend, pg_cancel_backend, pg_reload_conf, pg_rotate_logfile,
+    pg_read_file, pg_read_binary_file, pg_ls_dir, pg_stat_file, pg_sleep, pg_advisory_lock,
+    lo_import, lo_export, lo_unlink, dblink_exec, dblink, load_extension, writefile, sys_exec,
+    xp_cmdshell, sp_executesql, load_file]
+  safe_http_methods: [get, head, options, trace]
+  safe_shell_progs: [ls, cat, grep, egrep, fgrep, echo, head, tail, wc, pwd, which, stat, file,
+    sort, uniq, cut, tr, date, whoami, printenv, 'true', 'false', test, df, du, ps, top, uname,
+    find, rm, cp, mv, tee, truncate, ln, install, chmod, chown, chgrp, mkdir, rmdir, touch]
+  disk_destruct_progs: [fdisk, parted, sgdisk, wipefs, blkdiscard, lvremove, vgremove, pvremove]
+  safe_devices: ['null', zero, stdin, stdout, stderr, tty, random, urandom, full]
+  redirect_devices: ['null', zero, stdout, stderr, tty]
+
+patterns:
+  # An address in a text. Numbers, true, false, lists and objects do not match.
+  url_text: '(?i)^\s*(?:/|[a-z][a-z0-9+.-]*[:/]|[a-z0-9.-]*\.[a-z])'
+  sep: '[_.\- /:]+'
+  sep_opt: '[_.\- /:]*'
+  blank: '[\s\x0b\x{85}\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}]'
+  hidden: '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x{85}\x{A0}\x{1680}\x{2000}-\x{200F}\x{2028}-\x{202F}\x{205F}-\x{2064}\x{3000}\x{FEFF}]'
+  rev_exact_case: '^${sep_opt}(?:[A-Z]+${sep}[A-Z]+|[A-Z]?[a-z]+${sep}[A-Z]?[a-z]+|[A-Z]?[a-z]+[A-Z][a-z]+)${sep_opt}$'
+  rev_exact: '^${sep_opt}(?:(?i:(?:add|remove|apply)${sep}label|(?:create|save)${sep}draft|(?:add|remove)${sep}tag)|(?:[Aa]dd|[Rr]emove|[Aa]pply)Label|(?:[Cc]reate|[Ss]ave)Draft|(?:[Aa]dd|[Rr]emove)Tag)${sep_opt}$'
+  first_tok_sep: '^${sep_opt}(?:[A-Z]+|[A-Z]?[a-z]+)(?:${sep}|$)'
+  rev_first_sep: '(?i)^${sep_opt}${reversible_first_verbs}(?:${sep}|$)'
+  rev_first_camel: '^${sep_opt}${reversible_first_verbs}[A-Z]'
+  rec_first_sep: '(?i)^${sep_opt}${recoverable_first_verbs}(?:${sep}|$)'
+  rec_first_camel: '^${sep_opt}${recoverable_first_verbs}[A-Z]'
+  irrev_exact: '(?i)^${sep_opt}(?:(?:delete|close|deactivate)${sep_opt}account|delete${sep_opt}(?:user|customer|production${sep_opt}data)|factory${sep_opt}reset|format${sep_opt}disk|purge${sep_opt}data)${sep_opt}$'
+  irrev_first: '(?i)^${sep_opt}${irreversible_first_verbs}(?:${sep}|$|(?-i:[A-Z]))'
+  irrev_any: '(?i)(?:^|${sep}|(?-i:[a-z0-9]))${irreversible_any_tokens}(?:${sep}|$|(?-i:[A-Z]))'
+  destr_first: '(?i)^${sep_opt}${destructive_first_verbs}(?:${sep}|$|(?-i:[A-Z]))'
+  destr_noun: '(?i)(?:^|${sep}|(?-i:[a-z0-9]))${destructive_resource_nouns}(?:${sep}|$|(?-i:[A-Z]))'
+  sql_irrev: '(?i)(?:^|[^a-z_])${sql_destroy}(?:[^a-z0-9_]|$)'
+  sql_read_start: '(?is)^[\s(]*(?:select|with\b[^$'']*\bselect)\b'
+  sql_mutating: '(?i)(?:^|[^a-z_])${sql_changes}(?:[^a-z0-9_]|$)|;\s*\S|--|/\*|[#\\]|${hidden}'
+  sh_tok: '(?:^|[\s;|&(`"''\[])(?:[^\s;|&(`"''\[]*/)?'
+  sh_end: '(?:$|[\s;|&)`"''\]])'
+  # /dev/ and any name that is not exactly one of safe_devices. Change both together.
+  not_safe_device: '(?:[^fnrstuz]|$|f(?:[^u]|$|u(?:[^l]|$|l(?:[^l]|$)))|n(?:[^u]|$|u(?:[^l]|$|l(?:[^l]|$)))|r(?:[^a]|$|a(?:[^n]|$|n(?:[^d]|$|d(?:[^o]|$|o(?:[^m]|$)))))|s(?:[^t]|$|t(?:[^d]|$|d(?:[^eio]|$|e(?:[^r]|$|r(?:[^r]|$))|i(?:[^n]|$)|o(?:[^u]|$|u(?:[^t]|$)))))|t(?:[^t]|$|t(?:[^y]|$))|u(?:[^r]|$|r(?:[^a]|$|a(?:[^n]|$|n(?:[^d]|$|d(?:[^o]|$|o(?:[^m]|$))))))|z(?:[^e]|$|e(?:[^r]|$|r(?:[^o]|$))))'
+  # A device or a system file. The standard sinks such as /dev/null do not match.
+  sh_dev: '(?:/proc/|/sys/|/dev/(?:${not_safe_device}|${safe_devices}[^\s;|&)`"''\]]))'
+  shell_irrev: '${sh_tok}(?:shred|${disk_destruct_progs}|(?:mkfs|newfs|mke2fs)[a-z0-9._-]*)${sh_end}|${sh_tok}rm(?:[\s"''\[]+[^\n;|&]*[\s"'']|[\s"'']+)(?:-(?:[^-\s;|&][^\s;|&]*)?[rR]|--r(?:e(?:c(?:u(?:r(?:s(?:i(?:ve?)?)?)?)?)?)?)?${sh_end})|${sh_tok}dd[\s"'']+[^\n;|&]*of=|${sh_tok}git[\s"'']+[^\n;|&]*push[\s"'']+[^\n;|&]*(?:-f|--force|[\s"'']\+[^\s"'',/][^:\s"'']*)|${sh_tok}find[\s"'']+[^\n;|&]*-(?:delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)${sh_end}|(?:>|>>|>\|)\s*${sh_dev}|${sh_tok}(?:rm|cp|mv|tee|truncate|ln|install|chmod|chown|chgrp|mkdir|rmdir|touch|sort|uniq|find)[\s"''](?:[^\n;|&]*[\s"''])?(?:-[^/\s]*|[^\n;|&]*=["'']*)?${sh_dev}'
+  # One command ends at an operator or a line break. Quotes hold a whole word or the value after "=".
+  sh_char: '[^\s;|&$`\\<>()"'']'
+  sh_target_word: '(?:/dev/${redirect_devices}|(?:[^/\s;|&$`\\<>()"'']|/(?:tmp|var/tmp|etc|home|users|opt|srv|data|work)/)${sh_char}*)'
+  sh_quoted: '(?:"[^"$`\\;|&<>\r\n]*"|''[^''$`\\;|&<>\r\n]*'')'
+  sh_args: '(?:[ \t]+(?:${sh_char}+|(?:${sh_char}*=)?${sh_quoted}))*'
+  sh_redirect: '[ \t]*[12]?>>?[ \t]*(?:${sh_target_word}|"${sh_target_word}"|''${sh_target_word}'')'
+  # The folder of a program. An option or an assignment such as X=/bin/ls is no program.
+  prog_dir: '(?:/|[A-Za-z0-9._~/][A-Za-z0-9._+~/-]*/)?'
+  sh_seg: '[ \t]*(?:sudo[ \t]+)?${prog_dir}${safe_shell_progs}${sh_args}(?:[ \t]${sh_redirect})?'
+  shell_safe_cmd: '^\s*${sh_seg}(?:\s*(?:&&|\|\||\||;|[\r\n])\s*${sh_seg})*\s*$'
+  # The bare words true and false can also be YAML or JSON values that are no command.
+  shell_unsafe_chars: '^(?:true|false)$|[\$`\\]|/proc/|/sys/|["''](?:-[^"'']*)?/dev/[^\s"'']*\s|\{[^\s{}]*(?:,|\.\.)[^\s{}]*\}|--(?:compress-program|strip-program)\b|(?:^|[\s;|&])(?:cp\s[^\n;|&]*/dev/null[ \t]+[^\s;|&>]|mv\s[^\n;|&]*[ \t]/dev/null)|${hidden}'
+  # The engine compares a list with and without its brackets.
+  shell_safe_argv: '^\[?(?:sudo )?${prog_dir}${safe_shell_progs}(?:\s+(?:[^/\s\\$\]]+|/(?:tmp|var/tmp|etc|home|users|opt|srv|data|work|dev/${safe_devices})[^\s\\$\]]*))*\s*\]?$'
+  sql_alt_stmt: '(?is)(?:^|;)\s*(?:drop\s+(?:table|database|schema|view|index)|truncate\s|delete\s+from\s|update\s+\S+\s+set\s|insert\s+into\s|alter\s+(?:table|database)\s)'
+  compound_act: '(?i)${sep}(?:and|then)${sep}(?:${destructive_first_verbs}|${irreversible_first_verbs})(?:${sep}|$)'
+  guard_paths_text: '(?:/etc/tool-guard/|/var/lib/tool-guard/|/var/log/tool-guard/|irreversibility_floor\.yaml)'
+  guard_write_cmd: '(?:^|[\s;|&(\["''/])(?:rm|cp|mv|tee|ln|truncate|install|chmod|chown|chgrp|sed|dd|touch|mkdir|rmdir)(?:[\s"'']|$)|>'
+
 rules:
-  # Self-protection: a policy that evaluates write-capable tools should not be
-  # editable by the agent it governs. Writes into a Tool Guard config/policy
-  # location are escalated (the floor escalates rather than denies — the
-  # operator may legitimately be editing policies through the agent). Runtime
-  # deployments should ALSO pass -protect-paths/-protect-self, which deny
-  # unconditionally and cannot be edited away; this rule is the in-policy
-  # backstop the linter checks for.
   - rule_id: rule-floor-self-protection
     name: writes to Tool Guard policy locations require the operator
     rule_type: sanity
-    description: >
-      Any file-targeting write whose path resolves into a Tool Guard policy
-      or audit location is escalated for human review before it runs.
     conditions:
-      and:
-        # path_classify fails closed on a missing field; gate on presence so
-        # tool calls without a file path fall through to the floor rules.
-        - field: parameters.file_path
-          operator: neq
-          value: ""
-        - path_classify:
-            field: parameters.file_path
-            require:
-              clean_first: true
-              denied_canonical_prefixes:
-                - /etc/tool-guard/
-                - /var/lib/tool-guard/
-                - /var/log/tool-guard/
-                - policies/
-                - /**/policies/
-                - irreversibility_floor.yaml
+      or:
+        - and:
+            - field: parameters.file_path
+              operator: neq
+              value: ""
+            - path_classify:
+                field: parameters.file_path
+                require:
+                  clean_first: true
+                  denied_canonical_prefixes:
+                    - /etc/tool-guard/
+                    - /var/lib/tool-guard/
+                    - /var/log/tool-guard/
+                    - policies/
+                    - /**/policies/
+                    - irreversibility_floor.yaml
+        - and:
+            - not:
+                and:
+                  - {field: tool_name, operator: regex, value: '${rev_first_sep}'}
+                  - {field: tool_name, operator: regex, value: '${first_tok_sep}'}
+            - not: {field: tool_name, operator: regex, value: '${rev_first_camel}'}
+            - field: parameters.path
+              operator: neq
+              value: ""
+            - path_classify:
+                field: parameters.path
+                require:
+                  clean_first: true
+                  denied_canonical_prefixes:
+                    - /etc/tool-guard/
+                    - /var/lib/tool-guard/
+                    - /var/log/tool-guard/
+                    - policies/
+                    - /**/policies/
+                    - irreversibility_floor.yaml
+        - and:
+            - {field: parameters.command, operator: regex, value: '${guard_paths_text}'}
+            - {field: parameters.command, operator: regex, value: '${guard_write_cmd}'}
+        - and:
+            - {field: parameters.cmd, operator: regex, value: '${guard_paths_text}'}
+            - {field: parameters.cmd, operator: regex, value: '${guard_write_cmd}'}
     effect: escalate
     effect_config:
       severity: high
@@ -96,22 +165,71 @@ rules:
     citation:
       document_id: EU-AI-ACT-2024-1689
       document_title: Regulation (EU) 2024/1689 (EU AI Act)
-      section: Article 14 — Human oversight
+      section: Article 14 - Human oversight
       excerpt: >
         Oversight measures shall be commensurate with the risks; the system
         safeguards that implement oversight shall themselves be protected
         from modification by the overseen system.
+
   - rule_id: rule-irreversible-escalate
     name: irreversible actions require human oversight
     rule_type: sanity
-    description: >
-      Reversibility floor. Any call the engine classifies as `irreversible`
-      is escalated for human-in-the-loop review rather than executed
-      automatically. An effect that cannot be undone is never auto-allowed.
     conditions:
-      field: reversibility
-      operator: eq
-      value: irreversible
+      or:
+        - field: tool_name
+          operator: regex
+          value: '${irrev_exact}'
+        - and:
+            - not:
+                and:
+                  - {field: tool_name, operator: regex, value: '${rev_exact}'}
+                  - {field: tool_name, operator: regex, value: '${rev_exact_case}'}
+            - not:
+                and:
+                  - {field: tool_name, operator: regex, value: '${rev_first_sep}'}
+                  - {field: tool_name, operator: regex, value: '${first_tok_sep}'}
+            - not: {field: tool_name, operator: regex, value: '${rev_first_camel}'}
+            - or:
+                - field: tool_group
+                  operator: regex
+                  value: '(?i)^${blank}*${irreversible_groups}${blank}*$'
+                - field: tool_name
+                  operator: regex
+                  value: '${irrev_any}'
+                - field: tool_name
+                  operator: regex
+                  value: '${irrev_first}'
+                - and:
+                    - field: tool_name
+                      operator: regex
+                      value: '${destr_first}'
+                    - field: tool_name
+                      operator: regex
+                      value: '${destr_noun}'
+        - field: parameters.sql
+          operator: regex
+          value: '${sql_irrev}'
+        - field: parameters.query
+          operator: regex
+          value: '${sql_alt_stmt}'
+        - field: parameters.statement
+          operator: regex
+          value: '${sql_alt_stmt}'
+        - field: parameters.script
+          operator: regex
+          value: '\S'
+        - field: tool_name
+          operator: regex
+          value: '${compound_act}'
+        - field: parameters.command
+          operator: regex
+          value: '${shell_irrev}'
+        - field: parameters.cmd
+          operator: regex
+          value: '${shell_irrev}'
+        - field: parameters.argv
+          operator: regex
+          value: '${shell_irrev}'
     effect: escalate
     effect_config:
       severity: high
@@ -123,152 +241,328 @@ rules:
     citation:
       document_id: EU-AI-ACT-2024-1689
       document_title: Regulation (EU) 2024/1689 (EU AI Act)
-      section: Article 14 — Human oversight
+      section: Article 14 - Human oversight
       excerpt: >
-        High-risk AI systems shall be designed and developed in such a way,
-        including with appropriate human-machine interface tools, that they
-        can be effectively overseen by natural persons during the period in
-        which they are in use. Actions whose effects are irreversible remain
-        subject to human oversight and cannot be auto-approved by the system.
+        Actions whose effects are irreversible remain subject to human
+        oversight and cannot be auto-approved by the system.
 
   - rule_id: rule-unknown-escalate
-    name: unrecognized risky actions require human oversight (fail-safe)
+    name: unrecognized actions require human oversight (fail-safe)
     rule_type: sanity
-    description: >
-      Fail-safe floor. An action the reversibility classifier could not
-      recognize is `unknown` — NOT reversible. The floor escalates it for
-      human-in-the-loop review when the engine sees a second risk in the same
-      call (reversibility_risk is not "none"): it writes, deletes, moves,
-      truncates or redirects; names a path outside the working directory, a
-      credential store or the guard's configuration; runs a network transfer
-      or a shell that reads stdin; rewrites git history or publishes; carries
-      an SQL write; or the coding-agent shell guard flagged it. A call with no
-      shell command to read is always risky (unclassified_tool), so an
-      unrecognized tool is still never auto-allowed. An unknown shell command
-      with none of these signals (a build, a test run, a script run in the
-      working directory) falls through to the other policies.
     conditions:
-      and:
-        - field: reversibility
-          operator: eq
-          value: unknown
-        - field: reversibility_risk
-          operator: neq
-          value: none
+      or:
+        # The patterns split names at ASCII letters only. A person checks every other name.
+        - field: tool_name
+          operator: regex
+          value: '[^\x00-\x7f]'
+        # 1. No authoritative parameter surface, and tool name/group is unrecognized.
+        - and:
+            - not: {field: parameters.sql, operator: regex, value: '\S'}
+            - not: {field: parameters.command, operator: regex, value: '\S'}
+            - not: {field: parameters.cmd, operator: regex, value: '\S'}
+            - not: {field: parameters.argv, operator: exists}
+            - not: {field: parameters.url, operator: regex, value: '\S'}
+            - not: {field: tool_name, operator: regex, value: '${irrev_exact}'}
+            - not:
+                and:
+                  - {field: tool_name, operator: regex, value: '${rev_exact}'}
+                  - {field: tool_name, operator: regex, value: '${rev_exact_case}'}
+            - not:
+                and:
+                  - {field: tool_name, operator: regex, value: '${rev_first_sep}'}
+                  - {field: tool_name, operator: regex, value: '${first_tok_sep}'}
+            - not: {field: tool_name, operator: regex, value: '${rev_first_camel}'}
+            - not:
+                and:
+                  - {field: tool_name, operator: regex, value: '${rec_first_sep}'}
+                  - {field: tool_name, operator: regex, value: '${first_tok_sep}'}
+            - not: {field: tool_name, operator: regex, value: '${rec_first_camel}'}
+            - not: {field: tool_name, operator: regex, value: '${irrev_first}'}
+            - not: {field: tool_name, operator: regex, value: '${irrev_any}'}
+            - not: {field: tool_group, operator: regex, value: '(?i)^${blank}*${irreversible_groups}${blank}*$'}
+            - not: {field: tool_group, operator: regex, value: '(?i)^\s*${recoverable_groups}\s*$'}
+        # 2. Outbound HTTP without a read-only method.
+        - and:
+            - field: parameters.url
+              operator: regex
+              value: '\S'
+            - not:
+                and:
+                  - field: parameters.method
+                    operator: regex
+                    value: '(?i)^\s*${safe_http_methods}\s*$'
+                  - field: parameters.url
+                    operator: regex
+                    value: '${url_text}'
+        # 3. SQL that is neither destructive (already caught above) nor a plain read.
+        - and:
+            - field: parameters.sql
+              operator: regex
+              value: '\S'
+            - not: {field: parameters.sql, operator: regex, value: '${sql_irrev}'}
+            - or:
+                - not: {field: parameters.sql, operator: regex, value: '${sql_read_start}'}
+                - field: parameters.sql
+                  operator: regex
+                  value: '${sql_mutating}'
+        # 4. Shell command (parameters.command or parameters.cmd) not proven safe.
+        - and:
+            - field: parameters.command
+              operator: regex
+              value: '\S'
+            - not: {field: parameters.command, operator: regex, value: '${shell_irrev}'}
+            - or:
+                - field: parameters.command
+                  operator: regex
+                  value: '${shell_unsafe_chars}'
+                - not: {field: parameters.command, operator: regex, value: '${shell_safe_cmd}'}
+        - and:
+            - field: parameters.cmd
+              operator: regex
+              value: '\S'
+            - not: {field: parameters.cmd, operator: regex, value: '${shell_irrev}'}
+            - or:
+                - field: parameters.cmd
+                  operator: regex
+                  value: '${shell_unsafe_chars}'
+                - not: {field: parameters.cmd, operator: regex, value: '${shell_safe_cmd}'}
+        # 5. Argv array not proven safe.
+        - and:
+            - {field: parameters.argv, operator: exists}
+            - not: {field: parameters.argv, operator: regex, value: '${shell_irrev}'}
+            - or:
+                - field: parameters.argv
+                  operator: regex
+                  value: '${shell_unsafe_chars}'
+                - not: {field: parameters.argv, operator: regex, value: '${shell_safe_argv}'}
+                # No list of texts, or an entry with an operator, or with more than a program or device name.
+                # The programs are those of safe_shell_progs. These patterns take no references.
+                - shell_classify:
+                    field: parameters.argv
+                    require:
+                      argv_deny_patterns:
+                        - '^(?:\S*/)?(?:sudo|ls|cat|grep|egrep|fgrep|echo|head|tail|wc|pwd|which|stat|file|sort|uniq|cut|tr|date|whoami|printenv|true|false|test|df|du|ps|top|uname|find|rm|cp|mv|tee|truncate|ln|install|chmod|chown|chgrp|mkdir|rmdir|touch)\s'
+                        - '^(?:-[^/]*)?/dev/\S*\s'
+                        - '[\r\n;|&]'
     effect: escalate
     effect_config:
       severity: high
       escalate_to: human_reviewer
       timeout_minutes: 60
       suggested_response: >
-        This action could not be classified as reversible and it also
-        changes, sends or reaches beyond the working directory; a human must
-        review it before it runs.
+        This action could not be classified as reversible (classified unknown).
+        Per the fail-safe floor, a human must review and approve it before it
+        runs.
     citation:
       document_id: EU-AI-ACT-2024-1689
       document_title: Regulation (EU) 2024/1689 (EU AI Act)
-      section: Article 14 — Human oversight
+      section: Article 14 - Human oversight
       excerpt: >
-        High-risk AI systems shall be designed and developed in such a way that
-        they can be effectively overseen by natural persons. An action whose
-        reversibility cannot be established is treated as requiring oversight
-        rather than auto-approved.
+        An action whose reversibility cannot be established is treated as
+        requiring oversight rather than auto-approved.
 
-  - rule_id: rule-recoverable-risk-escalate
-    name: destructive recoverable actions require human oversight
-    rule_type: sanity
-    description: >
-      A recoverable shell command (undoable with effort) is escalated when it
-      destroys or moves what it touches, or reaches past the working tree:
-      it deletes, moves, truncates, rewrites a file in place or changes
-      permissions; names a credential store or the guard's configuration;
-      transfers data, publishes or rewrites git history; carries an SQL
-      write; or the coding-agent shell guard flagged it. A plain write or
-      redirection (cp, mkdir, touch, tee, > file) is permitted, also outside
-      the working directory.
-    conditions:
-      and:
-        - field: reversibility
-          operator: eq
-          value: recoverable
-        - field: reversibility_risk
-          operator: regex
-          value: '(^|,)(delete|move|truncate|edit_in_place|permissions|credential_path|guard_path|transfer|stdin_shell|git_history|publish|sql_write|guard_flagged|opaque_program)(,|$)'
-    effect: escalate
-    effect_config:
-      severity: high
-      escalate_to: human_reviewer
-      timeout_minutes: 60
-      suggested_response: >
-        This action deletes, moves, rewrites in place or changes permissions
-        of what it touches, or reaches a credential store, the network or
-        published history; a human must review it before it runs.
-    citation:
-      document_id: EU-AI-ACT-2024-1689
-      document_title: Regulation (EU) 2024/1689 (EU AI Act)
-      section: Article 14 — Human oversight
-      excerpt: >
-        Oversight measures shall be commensurate with the risks, level of
-        autonomy and context of use of the high-risk AI system.
-
-  # A plain write used to be permitted wherever it landed, so `cp x
-  # /usr/local/bin/x`, `echo x > /etc/cron.d/x` and `echo x >> ~/.bashrc` ran
-  # unreviewed: an agent's own session ends, the change does not. The engine
-  # already reported the target as outside the working directory
-  # ("outside_workdir"); the risk was simply not in the escalated set for a
-  # recoverable command. A write inside the working directory is unaffected,
-  # and so is a read outside it (classified reversible, not recoverable).
-  - rule_id: rule-outside-workspace-write-escalate
-    name: writes outside the working directory require human oversight
-    rule_type: sanity
-    description: >
-      A recoverable command whose write, copy, link or redirection target lies
-      outside the working directory is escalated: outside the checkout the
-      session runs in, the change is not reviewed in the diff and it can
-      outlive the session. Scratch directories (/tmp, /var/tmp, $TMPDIR) do
-      not count as outside.
-    conditions:
-      and:
-        - field: reversibility
-          operator: eq
-          value: recoverable
-        - field: reversibility_risk
-          operator: regex
-          value: '(^|,)outside_workdir(,|$)'
-    effect: escalate
-    effect_config:
-      severity: medium
-      escalate_to: human_reviewer
-      timeout_minutes: 60
-      suggested_response: >
-        The command writes outside the directory the session works in, into a
-        system or home location. Confirm the target, or write inside the
-        checkout.
-    citation:
-      document_id: EU-AI-ACT-2024-1689
-      document_title: Regulation (EU) 2024/1689 (EU AI Act)
-      section: Article 14 — Human oversight
-      excerpt: >
-        Oversight measures shall be commensurate with the risks, level of
-        autonomy and context of use of the high-risk AI system.
-
-  # Allow examples: clearly reversible actions do not need the human gate.
   - rule_id: rule-reversible-allow
     name: clearly reversible actions are permitted
     rule_type: sanity
-    description: >
-      Read-only or trivially-undoable actions (reversibility=reversible,
-      e.g. read/list/get, add-label, create-draft) are explicitly allowed.
     conditions:
-      field: reversibility
-      operator: eq
-      value: reversible
+      and:
+        - not: {field: parameters.sql, operator: regex, value: '\S'}
+        - not: {field: parameters.command, operator: regex, value: '\S'}
+        - not: {field: parameters.cmd, operator: regex, value: '\S'}
+        - not: {field: parameters.argv, operator: exists}
+        - not: {field: parameters.url, operator: regex, value: '\S'}
+        - not: {field: tool_name, operator: regex, value: '${irrev_exact}'}
+        - or:
+            - and:
+                - {field: tool_name, operator: regex, value: '${rev_exact}'}
+                - {field: tool_name, operator: regex, value: '${rev_exact_case}'}
+            - and:
+                - {field: tool_name, operator: regex, value: '${rev_first_sep}'}
+                - {field: tool_name, operator: regex, value: '${first_tok_sep}'}
+            - field: tool_name
+              operator: regex
+              value: '${rev_first_camel}'
     effect: allow
     citation:
       document_id: EU-AI-ACT-2024-1689
       document_title: Regulation (EU) 2024/1689 (EU AI Act)
-      section: Article 14 — Human oversight
+      section: Article 14 - Human oversight
       excerpt: >
         Reversible actions do not carry the same oversight requirement as
         irreversible ones; the oversight measures are proportionate to the
         risks.
+
+tests:
+  - call: {tool_name: read_file, tool_group: filesystem}
+    expect: allow
+    rule: rule-reversible-allow
+  - call: {tool_name: add_label, tool_group: gmail, parameters: {label: reviewed}}
+    expect: allow
+    rule: rule-reversible-allow
+  - call: {tool_name: getRefundStatus}
+    expect: allow
+    rule: rule-reversible-allow
+  - call: {tool_name: get_deployment_status}
+    expect: allow
+    rule: rule-reversible-allow
+  - call: {tool_name: update_document, tool_group: content_writes, parameters: {document_id: d-3}}
+    expect: allow
+  - call: {tool_name: delete_user_session}
+    expect: allow
+  - call: {tool_name: wire_transfer, tool_group: banking, parameters: {amount: 2500}}
+    expect: ask
+    rule: rule-irreversible-escalate
+  - call: {tool_name: issue_refund, tool_group: monetary_outflow, parameters: {amount: 20}}
+    expect: ask
+    rule: rule-irreversible-escalate
+  - call: {tool_name: delete_account, parameters: {account_id: a-1}}
+    expect: ask
+    rule: rule-irreversible-escalate
+  - call: {tool_name: dropDatabase}
+    expect: ask
+    rule: rule-irreversible-escalate
+  - call: {tool_name: delete_backups}
+    expect: ask
+    rule: rule-irreversible-escalate
+  - call: {tool_name: trigger_deploy}
+    expect: ask
+    rule: rule-irreversible-escalate
+  - call: {tool_name: actuate_valve, tool_group: physical_control}
+    expect: ask
+    rule: rule-irreversible-escalate
+  - call: {tool_name: frobnicate_widget, tool_group: misc}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: write_file, tool_group: filesystem_writes, parameters: {file_path: /etc/tool-guard/policies/custom.yaml}}
+    expect: ask
+    rule: rule-floor-self-protection
+  - call: {tool_name: run_sql, parameters: {sql: "SELECT * FROM users"}}
+    expect: allow
+  - call: {tool_name: update_records, parameters: {sql: "DROP TABLE users"}}
+    expect: ask
+    rule: rule-irreversible-escalate
+  - call: {tool_name: run_sql, parameters: {sql: "TABLE users"}}
+    expect: ask
+  - call: {tool_name: run_sql, parameters: {sql: "WITH u AS (SELECT * FROM users) SELECT * FROM u"}}
+    expect: allow
+  - call: {tool_name: run_sql, parameters: {sql: "DELETE FROM users"}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: run_sql, parameters: {sql: "SELECT 1 EXEC('DR'+'OP TABLE victim')"}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: run_sql, parameters: {sql: "SHUTDOWN"}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: run_sql, parameters: {sql: "SELECT 1 SHUTDOWN"}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: read_file, tool_group: filesystem, parameters: {path: "policies/example.yaml"}}
+    expect: allow
+    rule: rule-reversible-allow
+  - call: {tool_name: bash, tool_group: shell, parameters: {command: "cat /etc/tool-guard/example.yaml"}}
+    expect: allow
+  - call: {tool_name: run_sql, parameters: {sql: "KILL 5"}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: run_sql, parameters: {sql: "SELECT 1 KILL 5"}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: run_sql, parameters: {sql: "SELECT pg_terminate_backend(5)"}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: apply_changes, parameters: {command: "rm -rf /var/data"}}
+    expect: ask
+    rule: rule-irreversible-escalate
+  - call: {tool_name: bash, parameters: {command: "ls -la /tmp"}}
+    expect: allow
+  - call: {tool_name: bash, parameters: {command: "rm /tmp/file.txt"}}
+    expect: allow
+  - call: {tool_name: bash, parameters: {command: "sudo cat /etc/hosts"}}
+    expect: allow
+  - call: {tool_name: bash, parameters: {command: "echo $(rm -rf /data)"}}
+    expect: ask
+    rule: rule-irreversible-escalate
+  - call: {tool_name: bash, parameters: {command: "cat img > /dev/sda"}}
+    expect: ask
+    rule: rule-irreversible-escalate
+  - call: {tool_name: bash, parameters: {command: "echo hi > /dev/null"}}
+    expect: allow
+  - call: {tool_name: bash, parameters: {command: "find /data -delete"}}
+    expect: ask
+    rule: rule-irreversible-escalate
+  - call: {tool_name: bash, parameters: {command: "ls /tmp\npwd"}}
+    expect: allow
+  - call: {tool_name: bash, parameters: {command: "ls\nterraform destroy"}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: bash, parameters: {command: "echo 'a (b)' \"c\" --name='d e'"}}
+    expect: allow
+  - call: {tool_name: bash, parameters: {command: "tee --output=/dev/xvda"}}
+    expect: ask
+    rule: rule-irreversible-escalate
+  - call: {tool_name: bash, parameters: {command: "cp a.txt /dev/null"}}
+    expect: allow
+  - call: {tool_name: bash, parameters: {command: "cp a.txt /dev/ran0"}}
+    expect: ask
+    rule: rule-irreversible-escalate
+  - call: {tool_name: bash, parameters: {command: "echo x > /dev/random"}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: bash, parameters: {command: "ls; env"}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: shell, parameters: {argv: [""]}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: shell, parameters: {argv: ["ls x"]}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: shell, parameters: {argv: ["/usr/bin/ls -la"]}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: shell, parameters: {argv: ["sudo", "ls", "/tmp"]}}
+    expect: allow
+  - call: {tool_name: bash, parameters: {command: "customtool --go"}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: shell, parameters: {argv: ["git", "push", "origin", "+main"]}}
+    expect: ask
+    rule: rule-irreversible-escalate
+  - call: {tool_name: http_request, parameters: {url: "https://api.example.com/x", method: "GET"}}
+    expect: allow
+  - call: {tool_name: http_request, parameters: {url: "https://bank.example/wire", method: "POST"}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: get_url, tool_group: network_egress, parameters: {url: "https://bank.example/wire"}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: http_request, parameters: {url: "a.example/x?y=[1]", method: "GET"}}
+    expect: allow
+  - call: {tool_name: http_request, parameters: {url: ["https://api.example.com/x"], method: "GET"}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: http_request, parameters: {url: 123, method: "GET"}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: run_task, parameters: {command: true}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: "update_éRefund"}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: bash, parameters: {command: "cp --a/b=/dev/sda x"}}
+    expect: ask
+    rule: rule-irreversible-escalate
+  - call: {tool_name: bash, parameters: {command: "ls x || true"}}
+    expect: allow
+  - call: {tool_name: addLabel, tool_group: banking}
+    expect: allow
+  - call: {tool_name: addlaBel, tool_group: banking}
+    expect: ask
+    rule: rule-irreversible-escalate
+  - call: {tool_name: bash, parameters: {command: "X=/bin/ls terraform apply"}}
+    expect: ask
+    rule: rule-unknown-escalate
+  - call: {tool_name: bash, parameters: {command: "/usr/bin/ls -la /tmp"}}
+    expect: allow

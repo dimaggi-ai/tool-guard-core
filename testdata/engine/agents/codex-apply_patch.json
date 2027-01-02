@@ -1,0 +1,15 @@
+{
+  "session_id": "cap-session",
+  "turn_id": "cap-turn",
+  "transcript_path": "/cap/rollout.jsonl",
+  "cwd": "/cap",
+  "hook_event_name": "PreToolUse",
+  "model": "cap-model",
+  "permission_mode": "default",
+  "tool_name": "apply_patch",
+  "tool_input": {
+    "command": "*** Begin Patch\n*** Add File: /cap/protected.txt\n+written-by-write-tool\n*** End Patch"
+  },
+  "tool_use_id": "cap-exec",
+  "tool_target_is_remote": false
+}

@@ -1,0 +1,31 @@
+{
+ "schema_version": 1,
+ "policy_id": "p",
+ "name": "path-max_path_length",
+ "version": 1,
+ "status": "approved",
+ "mode": "enforcement",
+ "scope": {
+  "intentionally_global": true
+ },
+ "rules": [
+  {
+   "rule_id": "r",
+   "name": "path-max_path_length",
+   "rule_type": "threshold",
+   "conditions": {
+    "path_classify": {
+     "field": "parameters.path",
+     "require": {
+      "max_path_length": 5
+     }
+    }
+   },
+   "effect": "deny",
+   "citation": {
+    "document_id": "d",
+    "excerpt": "Check input."
+   }
+  }
+ ]
+}

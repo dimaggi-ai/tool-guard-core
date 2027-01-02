@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/tg-audit",
+    "crates/tg-policy",
+    "crates/tg-engine",
+    "crates/tg-hook",
+    "crates/tg-cli",
+    "crates/tg-proxy",
+    "crates/plugins/llm-classify",
+]

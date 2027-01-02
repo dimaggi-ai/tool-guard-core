@@ -106,13 +106,44 @@ class ToolGuardCallbackHandler(_Base):  # type: ignore[misc]
         tool_name = serialized.get("name", "unknown")
         tool_group = self._tool_groups.get(tool_name, "general")
 
-        # Parse input: LangChain passes either a JSON string or a raw str.
-        try:
-            parameters = json.loads(input_str)
-            if not isinstance(parameters, dict):
+        # LangChain passes inputs=None for strings, even when the text looks like JSON.
+        # Only callers that omit inputs need the legacy dictionary parser.
+        raw_inputs = kwargs.get("inputs")
+        if isinstance(raw_inputs, dict):
+            parameters: Dict[str, Any] = raw_inputs
+        elif isinstance(raw_inputs, str):
+            parameters = {"input": raw_inputs}
+        elif raw_inputs is None and "inputs" in kwargs:
+            parameters = {"input": input_str}
+        elif raw_inputs is not None:
+            raise ValueError(
+                f"ToolGuardCallbackHandler: unsupported non-dict inputs type {type(raw_inputs).__name__}"
+            )
+        else:
+            parsed: Any = None
+            try:
+                parsed = json.loads(input_str)
+            except (json.JSONDecodeError, TypeError):
+                stripped = input_str.lstrip() if isinstance(input_str, str) else ""
+                if stripped.startswith("{"):
+                    import ast
+
+                    try:
+                        parsed = ast.literal_eval(stripped)
+                    except (SyntaxError, ValueError) as exc:
+                        raise ValueError(
+                            "ToolGuardCallbackHandler: could not parse structured tool input"
+                        ) from exc
+                    if not isinstance(parsed, dict):
+                        raise ValueError(
+                            "ToolGuardCallbackHandler: structured tool input must be a dict"
+                        )
+                else:
+                    parsed = {"input": str(input_str)}
+            if not isinstance(parsed, dict):
                 parameters = {"input": input_str}
-        except (json.JSONDecodeError, TypeError):
-            parameters = {"input": str(input_str)}
+            else:
+                parameters = parsed
 
         # evaluate() raises ToolDenied / ToolEscalated automatically.
         self._client.evaluate(

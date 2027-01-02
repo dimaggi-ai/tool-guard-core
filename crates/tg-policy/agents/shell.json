@@ -1,0 +1,18 @@
+{
+  "shell": [
+    "rm cp mv tee truncate ln install chmod chown chgrp mkdir rmdir touch shred unlink sed:-i:ef sed:--i dd:of= perl:-i:eEIFMm awk:-i:FfvW awk:--i gawk:-i:FfvWeElL gawk:--i find:-delete find:-fprint find:-fls sort:-o:ktSTo sort:--o",
+    "sudo env nice ionice nohup time timeout command exec builtin xargs doas chroot stdbuf setsid busybox function coproc eval noglob nocorrect repeat - bash:c sh:c zsh:c dash:c ksh:c su:c",
+    "for select case then do else elif if while until ! { } always",
+    "cd chdir pushd popd",
+    "of= --target-directory --output -t -o",
+    "_ PWD OLDPWD REPLY MAPFILE COPROC OPTARG BASH_REMATCH BASH_COMMAND BASH_ARGV0 DIRSTACK UID EUID PPID GID EGID USERNAME reply match MATCH dirstack argv status path PATH cdpath CDPATH fpath FPATH manpath MANPATH mailpath MAILPATH module_path MODULE_PATH fignore FIGNORE psvar PSVAR prompt PROMPT PS1 FUNCNAME BASH_SOURCE BASH_LINENO BASH_ARGV BASH_ARGC BASH_ALIASES BASH_CMDS BASH_VERSINFO BASHOPTS SHELLOPTS BASH_SUBSHELL BASHPID GROUPS RANDOM SRANDOM SECONDS LINENO HISTCMD EPOCHSECONDS EPOCHREALTIME ARGC signals aliases builtins COLUMNS commands dis_aliases dis_builtins dis_functions dis_functions_source dis_galiases dis_patchars dis_reswords dis_saliases epochtime errnos funcfiletrace FUNCNEST funcsourcetrace funcstack functions functions_source functrace galiases histchars HISTCHARS history historywords HISTSIZE jobdirs jobstates jobtexts KEYBOARD_HACK keymaps LANG langinfo LC_NUMERIC LC_TIME LINES mapfile modules nameddirs NULLCMD OPTIND options parameters patchars pipestatus PROMPT2 PROMPT3 PROMPT4 PS2 PS3 PS4 READNULLCMD reswords saliases SAVEHIST SHLVL SPROMPT sysparams termcap terminfo TRY_BLOCK_ERROR TRY_BLOCK_INTERRUPT TTYIDLE userdirs usergroups watch WATCH widgets WORDCHARS MBEGIN MEND mbegin mend RPS1 RPS2 RPROMPT RPROMPT2 PIPESTATUS PROMPT_COMMAND BASH_ENV ENV POSIXLY_CORRECT TIMEFORMAT TIMEFMT LC_ALL LC_CTYPE LC_COLLATE LC_MESSAGES TEXTDOMAIN TEXTDOMAINDIR HISTFILE TMPPREFIX ZDOTDIR READLINE_LINE READLINE_POINT READLINE_MARK COMP_LINE COMP_POINT COMP_WORDS COMP_CWORD COMP_KEY COMP_TYPE COMP_WORDBREAKS COMPREPLY GLOBIGNORE GLOBSORT CHILD_MAX EXECIGNORE BASH_COMPAT BASH_XTRACEFD BASH_LOADABLES_PATH BASH_MONOSECONDS BASH_TRAPSIG COPROC_PID",
+    "options aliases galiases saliases dis_aliases dis_galiases dis_saliases functions dis_functions modules BASH_ALIASES BASHOPTS SHELLOPTS BASH_COMPAT POSIXLY_CORRECT histchars HISTCHARS PS4 PROMPT4 PROMPT_COMMAND KEYBOARD_HACK",
+    "alias . source eval shopt setopt unsetopt emulate zmodload trap enable disable autoload functions zparseopts zstyle zformat zregexparse vared zle bindkey zcompile sched fc history r getln pushln bind complete compgen compopt compadd compset compctl compcall comptags comptry compvalues compdescribe comparguments compquote compfiles compgroups coproc repeat foreach end jobs:-lnprs:* wait:-fn:* read:$:-rpsntdaAu mapfile:$:-tnsOdu readarray:$:-tnsOdu getopts:$ unset:$:-vf export:$ readonly:$:-aApf declare:$:-aAxrgiulpfF typeset:$:-aAxrgiulpfF local:$:-aAxrgiulp integer:$ float:$ private:$ printf:*:-- print:*:-rnlN:-- set:-euxo:+euxo:pipefail:errexit:nounset:xtrace:--"
+  ],
+  "marks": [
+    "*** Add File: ",
+    "*** Update File: ",
+    "*** Delete File: ",
+    "*** Move to: "
+  ]
+}

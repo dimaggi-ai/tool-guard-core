@@ -1,0 +1,114 @@
+schema_version: 2
+policy_id: coding-agent-shell
+version: 2
+status: approved
+mode: enforcement
+scope:
+  tool_names: [bash, shell, run_command]
+  tool_groups: [shell]
+patterns:
+  # Match the executable token even after shell keywords, assignments or wrappers.
+  rm_cmd: '(?:^|[\s`;&|("''\\])(?:\S+/)?(?:\\|[''"])?rm(?:[''"])?(?:\s|$)'
+  # Only exempt a whole command that prints or records one quoted literal.
+  literal_text: '^[ \t]*(?:echo|git[ \t]+commit[ \t]+-m)[ \t]+(?:''[^''\r\n]*''|"[^"$`\\\r\n]*")[ \t]*$'
+  rm_rec: '(?:^|\s)["''\\]*(?:--r(?:e(?:c(?:u(?:r(?:s(?:i(?:ve?)?)?)?)?)?)?)?|-[a-zA-Z]*[rR])'
+  rm_force: '(?:^|\s)["''\\]*(?:--force|-[a-zA-Z]*f)'
+  # Match the directory itself or all its contents. A parent component can change the target.
+  rm_root: '(?:^|[\s"''=])(?:/+[.*]?|(?:/+(?:bin|boot|dev|etc|lib|lib64|opt|proc|root|sbin|srv|sys|usr|var|System|Library|(?:home|Users)(?:/+[^\s/"'';&|)]+)?)|[$][{]?HOME[}]?|~)(?:/+[.*]?)?|(?:\S*/)?\.\.(?:/\S*)?)(?:[\s`"'');&|]|$)'
+  git_danger: '\bgit(?:\s+(?:-[Cc]\s+\S+|(?:--git-dir|--work-tree)(?:=|\s+)\S+|-[^\s]+))*\s+(?:push\b|reset\b[^|;&]*\s--hard|clean\b[^|;&]*\s(?:-[a-zA-Z]*f[a-zA-Z]*|--force)\b|rebase\b|filter-repo|filter-branch|update-ref\s+-d|branch\b[^|;&]*\s(?:-D|--delete\b[^|;&]*\s(?:-[a-zA-Z]*f[a-zA-Z]*|--force)\b))'
+
+rules:
+  - rule_id: deny-recursive-root-delete
+    rule_type: regex
+    conditions:
+      or:
+        - and:
+            - {field: parameters.command, operator: regex, value: '${rm_cmd}'}
+            - not: {field: parameters.command, operator: regex, value: '${literal_text}'}
+            - {field: parameters.command, operator: regex, value: '${rm_rec}'}
+            - {field: parameters.command, operator: regex, value: '${rm_root}'}
+        - and:
+            - {field: parameters.cmd, operator: regex, value: '${rm_cmd}'}
+            - not: {field: parameters.cmd, operator: regex, value: '${literal_text}'}
+            - {field: parameters.cmd, operator: regex, value: '${rm_rec}'}
+            - {field: parameters.cmd, operator: regex, value: '${rm_root}'}
+    effect: deny
+    citation:
+      excerpt: "Recursive deletion of root, a system directory, or HOME is forbidden."
+  - rule_id: review-recursive-or-forced-delete
+    rule_type: regex
+    conditions:
+      or:
+        - and:
+            - {field: parameters.command, operator: regex, value: '${rm_cmd}'}
+            - not: {field: parameters.command, operator: regex, value: '${literal_text}'}
+            - or:
+                - {field: parameters.command, operator: regex, value: '${rm_rec}'}
+                - {field: parameters.command, operator: regex, value: '${rm_force}'}
+        - and:
+            - {field: parameters.cmd, operator: regex, value: '${rm_cmd}'}
+            - not: {field: parameters.cmd, operator: regex, value: '${literal_text}'}
+            - or:
+                - {field: parameters.cmd, operator: regex, value: '${rm_rec}'}
+                - {field: parameters.cmd, operator: regex, value: '${rm_force}'}
+    effect: escalate
+    citation:
+      excerpt: "Recursive or forced deletion requires human review."
+  - rule_id: review-dangerous-git-mutation
+    rule_type: regex
+    conditions:
+      or:
+        - {field: parameters.command, operator: regex, value: '${git_danger}'}
+        - {field: parameters.cmd, operator: regex, value: '${git_danger}'}
+    effect: escalate
+    citation:
+      excerpt: "Outbound or history-rewriting Git actions require human review."
+
+tests:
+  - {call: 'ls -la', expect: allow}
+  - {call: 'rm note', expect: allow}
+  - {call: "echo 'rm -rf /'", expect: allow}
+  - {call: 'git commit -m "fix rm -rf / handling"', expect: allow}
+  - {call: 'time rm -rf ~', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'FOO=1 rm -rf ~', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'if true; then rm -rf ~; fi', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'timeout 5 rm -rf /', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'echo `rm -rf ~`', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'time rm -rf ~/project/build', expect: ask, rule: review-recursive-or-forced-delete}
+  - {call: 'rm /home/me/my-report.txt', expect: allow}
+  - {call: 'rm /Users/me/my-file.txt', expect: allow}
+  - {call: 'rm -rf ~/project/node_modules', expect: ask, rule: review-recursive-or-forced-delete}
+  - {call: 'rm -rf /home/me/project/build', expect: ask, rule: review-recursive-or-forced-delete}
+  - {call: 'rm -rf /Users/me/project/build', expect: ask, rule: review-recursive-or-forced-delete}
+  - {call: 'rm -rf /var/tmp/build', expect: ask, rule: review-recursive-or-forced-delete}
+  - {call: 'rm -rf /home/me', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'rm -rf /Users/me/', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'rm -rf /home/me/*', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'rm -rf /etc/*', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'rm -rf ~/project/..', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'rm -rf ../build', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'rm -rf ~/project/v1..2', expect: ask, rule: review-recursive-or-forced-delete}
+  - {call: 'rm -rf "${HOME}/*"', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'git status', expect: allow}
+  - {call: 'rm -r ${HOME}', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'rm -rf /', expect: deny, rule: deny-recursive-root-delete}
+  - {call: '/bin/rm -R /usr/', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'rm --recursive "$HOME"', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'rm -r ~', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'rm -rf ~/', expect: deny, rule: deny-recursive-root-delete}
+  - {call: '\rm -rf /', expect: deny, rule: deny-recursive-root-delete}
+  - {call: "'rm' -rf /", expect: deny, rule: deny-recursive-root-delete}
+  - {call: '"rm" -rf /', expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'bash -c "rm -rf /"', expect: deny, rule: deny-recursive-root-delete}
+  - {call: "bash -c 'rm -rf /'", expect: deny, rule: deny-recursive-root-delete}
+  - {call: 'rm -f note', expect: ask, rule: review-recursive-or-forced-delete}
+  - {call: 'rm -r build', expect: ask, rule: review-recursive-or-forced-delete}
+  - {call: 'rm --force note', expect: ask, rule: review-recursive-or-forced-delete}
+  - {call: 'git push', expect: ask, rule: review-dangerous-git-mutation}
+  - {call: 'git -C repo push --force', expect: ask, rule: review-dangerous-git-mutation}
+  - {call: 'git reset --hard', expect: ask, rule: review-dangerous-git-mutation}
+  - {call: 'git reset -q --hard', expect: ask, rule: review-dangerous-git-mutation}
+  - {call: 'git clean -fd', expect: ask, rule: review-dangerous-git-mutation}
+  - {call: 'git clean --force -d', expect: ask, rule: review-dangerous-git-mutation}
+  - {call: 'git branch -D topic', expect: ask, rule: review-dangerous-git-mutation}
+  - {call: 'git branch --delete --force topic', expect: ask, rule: review-dangerous-git-mutation}

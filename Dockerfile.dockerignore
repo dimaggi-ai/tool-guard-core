@@ -1,0 +1,7 @@
+*
+!Cargo.toml
+!Cargo.lock
+!crates/
+!engine/include/
+!engine/src/
+!policies/coding_agent_shell.yaml

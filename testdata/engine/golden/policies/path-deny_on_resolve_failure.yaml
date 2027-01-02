@@ -1,0 +1,35 @@
+{
+ "schema_version": 1,
+ "policy_id": "p",
+ "name": "path-deny_on_resolve_failure",
+ "version": 1,
+ "status": "approved",
+ "mode": "enforcement",
+ "scope": {
+  "intentionally_global": true
+ },
+ "rules": [
+  {
+   "rule_id": "r",
+   "name": "path-deny_on_resolve_failure",
+   "rule_type": "threshold",
+   "conditions": {
+    "path_classify": {
+     "field": "parameters.path",
+     "require": {
+      "deny_on_resolve_failure": true,
+      "denied_canonical_prefixes": [
+       "/red"
+      ],
+      "resolve_symlinks": true
+     }
+    }
+   },
+   "effect": "deny",
+   "citation": {
+    "document_id": "d",
+    "excerpt": "Check input."
+   }
+  }
+ ]
+}

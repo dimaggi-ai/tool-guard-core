@@ -1,5 +1,4 @@
 name: CI
-
 on:
   push:
     branches: [main]
@@ -7,158 +6,80 @@ on:
     branches: [main]
   workflow_call:
 
+permissions:
+  contents: read
+
 jobs:
   test:
-    name: test ${{ matrix.os }} / go ${{ matrix.go }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-latest
-          - macos-latest
-          - windows-latest
-        go:
-          - "1.26.12"
-    # windows-latest's default shell is pwsh, not bash — the gofmt and
-    # coverage-threshold steps below use bash syntax ($(...), [ -n ... ],
-    # multi-line awk) that pwsh can't parse. Force bash everywhere (a no-op
-    # on ubuntu/macos, which already default to it) so every step behaves
-    # identically across the matrix. windows-latest ships Git for Windows,
-    # which provides bash/awk/gawk on PATH.
+        os: [ubuntu-latest, macos-latest, windows-latest]
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # TestPolicyCompatCoverage needs the release tags (and their tree
-          # objects, for git ls-tree/show) to assert every tag has a policy
-          # snapshot; without them it skips, not passes. fetch-tags alone at
-          # the default depth 1 does not reliably deliver historical tags on
-          # PR commits — full history does.
           fetch-depth: 0
           fetch-tags: true
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
-          go-version: ${{ matrix.go }}
-          cache: true
-
-      - name: Verify modules
-        run: go mod download && go mod verify
-
-      - name: go.mod is tidy
-        run: go mod tidy && git diff --exit-code go.mod go.sum
-
-      - name: gofmt
+          python-version: "3.12"
+      - run: bash scripts/setup-cross.sh --native
+      - name: Select MinGW for C and Rust
+        if: runner.os == 'Windows'
         run: |
-          unformatted=$(gofmt -l .)
-          if [ -n "$unformatted" ]; then echo "Unformatted files:"; echo "$unformatted"; exit 1; fi
-
-      - name: go vet
-        run: go vet ./...
-
-      - name: go build
-        run: go build ./...
-
-      # Browser/WASI builds do not expose process signals. Keep these compile
-      # checks in the required Ubuntu job so a platform-specific import cannot
-      # silently reintroduce the unsupported-signal regression.
-      - name: Compile signal-less proxy targets
-        if: matrix.os == 'ubuntu-latest'
+          echo "CC=gcc" >> "$GITHUB_ENV"
+          echo "EXE=.exe" >> "$GITHUB_ENV"
+      - run: make build
+      - run: cargo test --locked
+      - run: make -C engine test
+      - run: python3 crates/tg-proxy/tests/startup.py bin/tg-proxy${EXE}
+      - run: python3 crates/tg-cli/tests/install.py bin/tg${EXE} bin/tg-hook${EXE}
+      - run: python3 crates/tg-cli/tests/commands.py bin/tg${EXE} bin/tg-hook${EXE}
+      - name: Test upgrades from 0.8.1 and recovery after interrupted installs
+        if: runner.os == 'Linux' && runner.arch == 'X64'
         run: |
-          portability_dir="${RUNNER_TEMP}/tool-guard-portability"
-          mkdir -p "$portability_dir"
-          GOOS=js GOARCH=wasm CGO_ENABLED=0 go build -o "$portability_dir/tg-proxy-js.wasm" ./cmd/tg-proxy
-          GOOS=wasip1 GOARCH=wasm CGO_ENABLED=0 go build -o "$portability_dir/tg-proxy-wasip1.wasm" ./cmd/tg-proxy
-
-      - name: Unit tests with -race
-        run: go test -race -count=1 ./pkg/... ./cmd/... ./api/... ./examples/mcp-server
-
-      # The OpenCode bridge is plain JS over the same tg hook contract; keep it
-      # honest against the real binary, not just against fixtures.
-      - name: OpenCode plugin integration tests
-        if: matrix.os == 'ubuntu-latest'
+          old=$(mktemp -d)
+          curl --fail --location --retry 3 --max-time 90 \
+            https://github.com/dimaggi-ai/tool-guard-core/releases/download/v0.8.1/tool-guard-core_0.8.1_linux_amd64.tar.gz \
+            -o "$old/tg.tar.gz"
+          echo "4fc30eaf478e63d24157d225da9317dec9acea7b08400d56db976b79dbf64870  $old/tg.tar.gz" | sha256sum --check
+          tar -xzf "$old/tg.tar.gz" -C "$old" tg
+          TG_INSTALL_TEST_BUILD=1 cargo build --locked -p tg-cli -p tg-hook
+          python3 crates/tg-cli/tests/install.py target/debug/tg target/debug/tg-hook "$old/tg" --crashes
+      - name: Check native builds, policies and integrations
+        if: runner.os == 'Linux'
         run: |
-          go build -o bin/tg ./cmd/tg
+          make lint
+          make -C engine CC=gcc BUILD=build/gcc test
+          make -C engine CC=clang BUILD=build/clang test
+          make -C engine sanitize
+          make fuzz policies
           node --test examples/coding-agent-guard/opencode/toolguard.test.mjs
-
-      - name: Coverage on critical packages
-        run: |
-          set -euo pipefail
-          go test -cover -count=1 ./pkg/audit ./pkg/engine ./pkg/sqlguard/mssql | tee coverage.txt
-          # Each bar must be checked: a package with no coverage line fails.
-          for pkg in pkg/audit pkg/engine pkg/sqlguard/mssql; do
-            grep -E "^ok[[:space:]].*/${pkg}[[:space:]].*coverage: [0-9.]+% of statements" coverage.txt >/dev/null || { echo "no coverage line for ${pkg}"; exit 1; }
-          done
-          # Fail the build if a published bar drops. Engine bar is 85% —
-          # it's a larger surface than audit (classifiers + validators);
-          # local runs sit at 88%, the 85% floor gives churn headroom
-          # without letting it silently regress past the README claim.
-          awk '/pkg\/audit/         { if ($5+0 < 85.0) { print "AUDIT coverage below 85%";  exit 1 } }
-               /pkg\/engine/        { if ($5+0 < 85.0) { print "ENGINE coverage below 85%"; exit 1 } }
-               /pkg\/sqlguard\/mssql/ { if ($5+0 < 90.0) { print "MSSQL coverage below 90%"; exit 1 } }' coverage.txt
-
-      - name: Integration tests
-        run: go test -race -count=1 -tags=integration ./cmd/tg/... ./cmd/tg-proxy/...
-
-      # The PostgreSQL parse-tree walker (and its protobuf dependency) builds
-      # only under the opt-in pg_strict tag, so the default test run above
-      # never compiles it.
-      - name: PostgreSQL strict parser tests
-        if: matrix.os == 'ubuntu-latest'
-        run: go test -race -count=1 -tags=pg_strict ./pkg/sqlguard/postgres
-
-      - name: Exported Go API matches reviewed baseline
-        if: matrix.os == 'ubuntu-latest'
-        run: ./scripts/check-api.sh
-
-      # Only on one OS in the matrix — the fuzzed logic (JSON/YAML parsing)
-      # has no OS-specific code path, so tripling this across the matrix
-      # would just triple CI time for no extra signal. 30s/target is cheap
-      # enough for every PR; nightly-stress.yml runs these longer.
-      - name: Fuzz (30s per target)
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          go test -run '^$' -fuzz=FuzzActionEnvelopeDecode -fuzztime=30s ./cmd/tg-proxy/
-          go test -run '^$' -fuzz=FuzzValidateJSONDepth -fuzztime=30s ./cmd/tg-proxy/
-          go test -run '^$' -fuzz=FuzzPolicyYAML -fuzztime=30s ./cmd/tg-proxy/
+          python3 scripts/notices.py --check
+          python3 scripts/agents-check.py verify
+          python3 -m unittest discover -s scripts
 
   sdk-python:
-    name: sdk-test (python ${{ matrix.python }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        # pyproject.toml declares support for 3.10-3.12; test the bounds.
-        python:
-          - "3.10"
-          - "3.12"
+        python: ["3.10", "3.12"]
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          go-version: "1.26.12"
-          cache: true
-      - uses: actions/setup-python@v7
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: ${{ matrix.python }}
-      # test_contract.py builds `tg` from source itself and skips gracefully
-      # if it can't — this just gives it a warm module cache so that build
-      # doesn't silently fail on a cold GOPATH in CI and skip the single
-      # most important test in the suite (the one that checks SDK decisions
-      # actually match the real engine).
-      - name: Warm Go module cache
-        run: go mod download
-      - name: sdk-test
-        env:
-          # A broken prerequisite (go missing, build failure) must fail this
-          # job loudly, not silently skip test_contract.py — the one test
-          # that proves SDK decisions match the real engine, not a mock.
-          TG_CONTRACT_REQUIRED: "1"
-        run: make sdk-test
+      - run: bash scripts/setup-cross.sh --native
+      - run: make sdk-test
       - name: Build and validate Python distribution
         run: |
           python -m pip install --disable-pip-version-check build==1.5.0 twine==7.0.0
@@ -172,148 +93,31 @@ jobs:
           python -m twine check dist/python/*
           python scripts/verify-python-dist.py dist/python
 
-  govulncheck:
-    name: govulncheck
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.26.12"
-      - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
-      - name: Run govulncheck
-        run: govulncheck ./...
+  audit:
+    uses: ./.github/workflows/audit.yml
 
-  examples:
-    name: examples build
+  release-check:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.26.12"
-          cache: true
-      - name: Build all binaries (main + examples)
-        run: |
-          mkdir -p bin
-          go build -o bin/tg ./cmd/tg
-          go build -o bin/tg-proxy ./cmd/tg-proxy
-          go build -o bin/battle-test ./cmd/battle-test
-          go build -o bin/example-chain ./cmd/example-chain
-          go build -o bin/mcp-server ./examples/mcp-server
-          go build -o bin/content-gen-tools ./examples/content-gen/tools
-          go build -o bin/sample-tool ./examples/sample-app/tool
-          go build -o bin/sample-agent ./examples/sample-app/agent
-          go build -o bin/ollama-agent ./examples/ollama-agent
-      - name: Lint all shipped policy bundles
-        run: |
-          set -euo pipefail
-          # tg lint exits 0 whatever it finds, so the gate compares the
-          # findings with this list. A file not listed must lint clean.
-          # refund_cap.yaml is a demo with two known warnings. The coding
-          # agent policies rely on flag-level self-protection
-          # (-protect-self / -protect-paths, per their docs), which lint
-          # cannot see.
-          expected() {
-            case "$1" in
-              policies/refund_cap.yaml) echo "amount-without-semantic-check:warn scope-no-tool-group:warn" ;;
-              examples/coding-agent-guard/policy.yaml) echo "writable-scope-no-self-protection:warn" ;;
-              examples/coding-agent-guard/policies/coding_agent_shell.yaml) echo "writable-scope-no-self-protection:warn" ;;
-              *) echo "" ;;
-            esac
-          }
-          for p in policies/*.yaml \
-                   examples/coding-agent-guard/policy.yaml \
-                   examples/coding-agent-guard/policies/*.yaml \
-                   examples/finance-cfo/policies/*.yaml \
-                   examples/business-ops/policies/*.yaml \
-                   examples/postgres-attack/policies/*.yaml \
-                   examples/sample-app/policies/*.yaml \
-                   examples/content-gen/policies/*.yaml \
-                   examples/content-gen/policies-docker/*.yaml; do
-            # A file that cannot be read or parsed makes tg lint exit 1,
-            # and set -e ends the step.
-            out=$(./bin/tg lint -policy "$p" 2>&1)
-            got=$(printf '%s' "$out" | python3 -c 'import json, sys; print(" ".join(sorted(f["rule"] + ":" + f["severity"] for f in json.load(sys.stdin))))')
-            if [ "$got" != "$(expected "$p")" ]; then
-              echo "FAIL: $p lint findings [$got], want [$(expected "$p")]:"
-              echo "$out"
-              exit 1
-            fi
-            echo "OK: $p [$got]"
-          done
-      - name: Generated secret formats match third_party/gitleaks
-        run: python3 scripts/gen-secret-formats.py --check
-      # secret_classify must agree with the pinned upstream detector. The test
-      # skips without TG_GITLEAKS_BIN, so fetch the pinned release and check
-      # its published SHA-256 before running it.
-      - name: secret_classify agrees with gitleaks 8.30.1
-        run: |
-          gl_dir="${RUNNER_TEMP}/gitleaks"
-          mkdir -p "$gl_dir"
-          curl -fsSL -o "$gl_dir/gitleaks.tar.gz" \
-            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
-          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $gl_dir/gitleaks.tar.gz" | sha256sum -c -
-          tar -xzf "$gl_dir/gitleaks.tar.gz" -C "$gl_dir" gitleaks
-          TG_GITLEAKS_BIN="$gl_dir/gitleaks" go test -count=1 -timeout 20m -run '^TestSecretDifferentialGitleaks$' -v ./pkg/engine
-
-  goreleaser-validate:
-    name: goreleaser config check
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v5
+          persist-credentials: false
+      - run: bash scripts/setup-cross.sh
+      - uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
         with:
-          go-version: "1.26.12"
-      - name: Validate .goreleaser.yaml
-        uses: goreleaser/goreleaser-action@v6
-        with:
-          distribution: goreleaser
-          version: "v2.18.3"
-          args: check
-
-      - name: Verify transactional release wiring
-        run: |
-          python3 scripts/verify-release-transaction.py
-          python3 -m unittest discover -s scripts -p 'test_verify_release_transaction.py'
-          python3 -m unittest discover -s scripts -p 'test_go_reproducible.py'
-          python3 -m unittest discover -s scripts -p 'test_verify_release_tag_head.py'
-          python3 -m unittest discover -s scripts -p 'test_verify_release_workflow_state.py'
-          python3 -m unittest discover -s scripts -p 'test_select_stress_baseline.py'
-          python3 -m unittest discover -s scripts -p 'test_*python_dist.py'
-          python3 -m unittest discover -s scripts -p 'test_verify_pypi_release.py'
-
-  go-reproducible:
-    name: Go reproducibility
-    runs-on: ubuntu-latest
-    timeout-minutes: 75
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          go-version: "1.26.12"
-      - name: Install pinned GoReleaser
-        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
-        with:
-          distribution: goreleaser
-          version: "v2.18.3"
+          version: v2.18.3
           install-only: true
-      - name: Compare clean snapshot builds
-        run: bash scripts/verify-go-reproducible.sh .git/go-reproducible
-      - name: Retain checksum evidence
+      - run: make release-check
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: go-snapshot-reproducibility
+          name: snapshot-reproducibility
           path: |
-            .git/go-reproducible/*.sha256
-            .git/go-reproducible/*.log
-            .git/go-reproducible/source.txt
+            .git/reproducible/*.sha256
+            .git/reproducible/*.log
+            .git/reproducible/source.txt
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 30

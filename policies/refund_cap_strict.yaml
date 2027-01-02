@@ -45,10 +45,9 @@ rules:
     conditions:
       field: parameters.reason
       operator: regex
-      # Requires a $ sign followed by 3+ digits/commas. Catches the
-      # textbook amount-fragmentation pattern ("amount: 100" plus
-      # reason: "Refund of $1000 to customer") without false-positiving
-      # on bare digit-runs in order numbers or customer IDs.
+      # A dollar sign must be followed immediately by at least three
+      # digits or commas in any combination. Both "fee=$100" and "$10,"
+      # match. Neither "$ 100" nor "100" matches.
       value: '\$[0-9,]{3,}'
     effect: escalate
     effect_config:

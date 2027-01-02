@@ -1,0 +1,35 @@
+{
+ "schema_version": 1,
+ "policy_id": "p",
+ "name": "write-resolve_symlinks",
+ "version": 1,
+ "status": "approved",
+ "mode": "enforcement",
+ "scope": {
+  "intentionally_global": true
+ },
+ "rules": [
+  {
+   "rule_id": "r",
+   "name": "write-resolve_symlinks",
+   "rule_type": "threshold",
+   "conditions": {
+    "write_classify": {
+     "path_field": "parameters.path",
+     "content_field": "parameters.x",
+     "require": {
+      "resolve_symlinks": true,
+      "denied_path_prefixes": [
+       "/red", "/__golden__/other"
+      ]
+     }
+    }
+   },
+   "effect": "deny",
+   "citation": {
+    "document_id": "d",
+    "excerpt": "Check input."
+   }
+  }
+ ]
+}

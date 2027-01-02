@@ -2,8 +2,6 @@
 toolguard.adapters.mcp — Thin guard wrapper for MCP tool handlers.
 
 Wraps any ``CallTool``-style function with a pre-execution policy check.
-This is the Python-side complement to the Go MCP example in
-``docs/integration.md`` section 3.1.
 
 framework / integration_type stamped on every envelope:
   framework        = "mcp"

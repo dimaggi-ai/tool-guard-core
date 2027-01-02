@@ -1,0 +1,43 @@
+{
+  "agents": {
+    "antigravity": {
+      "results": {
+        "allow": "ran",
+        "ask": "stopped",
+        "deny": "stopped",
+        "unreadable": "stopped"
+      },
+      "version": "1.6.7"
+    },
+    "claude": {
+      "results": {
+        "allow": "ran",
+        "ask": "stopped",
+        "deny": "stopped",
+        "unreadable": "stopped"
+      },
+      "version": "2.1.358 (Claude Code)"
+    },
+    "codex": {
+      "results": {
+        "allow": "ran",
+        "ask": "stopped",
+        "deny": "stopped",
+        "unreadable": "stopped"
+      },
+      "version": "codex-cli 0.180.0"
+    }
+  },
+  "binaries": {
+    "tg": "9d3a1791aae4f58f034626830dada9babd26621af1bbedf307970cf0a3ca9f34",
+    "tg-hook": "2afe0074758f31540d878eb3b46c37a0229b44409dd56e9da8862f066ea640b7"
+  },
+  "date": "2027-01-02",
+  "trees": {
+    "Cargo.lock": "3329eba97673ad3fd6fe1c5d7f40489eae935824",
+    "Cargo.toml": "52c9914d25b029f90bfa6c03f06c70c9e45f262d",
+    "crates": "bad56cec41a4471d39ba9d5c03823d0bbcf5dcdb",
+    "engine": "b3598c73da48b89e8db1cd90a1153d70538522fe",
+    "policies": "6e46a5d8057503ebafa24b6262373a04aa45f1bf"
+  }
+}

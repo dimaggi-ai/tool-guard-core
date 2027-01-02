@@ -1,299 +1,86 @@
-# Architecture
+# One call through Tool Guard
 
-Tool Guard Core is a Policy Decision Point (PDP) for AI agents. Send it a
-tool call (via `POST /evaluate` or the in-process Go library) and it returns
-allow, deny, or escalate - plus the rule, reason, and a tamper-evident,
-hash-chained audit record. Core decides and records; your tool-execution layer
-enforces.
+`tg apply` reads the installation settings and policy files. The Rust
+compiler checks the YAML, runs the embedded tests and prepares `active.tgp`.
+It opens the new file with the C engine before replacing the active copy.
+`active.json` records sources, hashes, settings and rule changes for comparison.
+The proxy prepares its own rules in memory. See the
+[HTTP and log requirements](operating.md#proxy).
 
-This document describes how the pieces fit together.
+Cargo links the C [entry point](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/engine/src/main.c) with the engine
+for the `tg-hook` binary in release archives. The
+[build script](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/crates/tg-hook/build.rs) compiles that entry point.
 
-## High-level flow
+Keep write access to the installation restricted. A checksum alone cannot
+authenticate the author. The [engine reference](engine.md) describes
+the prepared file, decision order and hook replies.
 
-```
-   ┌─────────┐   1. evaluate   ┌──────────┐
-   │  agent  │ ──────────────▶ │ tg-proxy │
-   │  (LLM)  │ ◀────────────── │  (PDP)   │
-   └────┬────┘   2. decision   └────┬─────┘
-        │                           │ 3. every decision
-        │ 4. execute                ▼
-        │    (if allowed)  ┌─────────────────┐
-        ▼                  │   audit chain   │
-   ┌─────────┐             │ (JSONL + SHA256)│
-   │  tool   │             └─────────────────┘
-   └─────────┘
-```
+## Decision
 
-The agent is anything that emits structured tool calls: an MCP
-server, a LangChain executor, an AutoGen runtime, an Anthropic /
-OpenAI tool-use loop, or a hand-coded Go program. `tg-proxy` acts as the
-Policy Decision Point (PDP) - the only interface is `POST /evaluate` with a
-JSON `ActionEnvelope`.
+1. The hook reads one JSON object. The agent format maps its keys to fields.
+2. The engine selects policies by scope and evaluates their enabled rules.
+   It can ask the host for a working directory, link resolution or a plug-in.
+3. The strongest match sets `decision`. `action_taken` accounts for shadow
+   mode. System protections still apply in ordinary shadow mode.
+4. The hook writes its log record and replies in the agent's format.
+   The proxy instead returns an HTTP response to the caller.
 
-## Packages
+The [hook log](engine.md#hook-audit-record) links each call to the previous
+record. Store a trusted tail hash separately to check for missing records
+at the end. See [verification and export](audit-export.md).
 
-```
-pkg/domain/      Tool-call envelopes, policy / rule / condition types,
-                 decision traces. JSON-tagged; no loading or I/O.
+## Embed the C engine
 
-pkg/policyload/  Strict YAML loading and deterministic policy-set hashing.
-                 Every policy-loading binary uses this package, so schema
-                 acceptance is identical at CLI, hook, and proxy boundaries.
+Save this as `check.c`. It reads a prepared file on standard input and
+prints the outcome of a refund request. This policy needs no host callbacks.
+For file checks and plug-ins supply the callbacks in
+[tg_host](https://github.com/dimaggi-ai/tool-guard-core/blob/v0.9.0/engine/include/tg_engine.h). The caller handles logging.
 
-pkg/engine/      Pure policy evaluation. No I/O. Given an envelope and
-                 a set of policies, returns a decision in microseconds.
-                 Hosts path, shell, write, HTTP, and reversibility
-                 classification plus the regex compile cache.
+```c
+#include <stdio.h>
+#include "tg_engine.h"
 
-pkg/sqlguard/    Four-dialect SQL classifier (postgres / mysql / sqlite
-                 / mssql). The tokenizer-based lite implementation is
-                 pure-Go and registered by default. Strict variants
-                 (pg_query_go / tidb/parser / rqlite/sql) are opt-in
-                 via build tags and override the same dialect through
-                 the sqlguard registry.
+static _Alignas(8) unsigned char rules[TG_MAX_FILE];
+static unsigned char arena[TG_ARENA_SIZE];
+static tg_call call;
+static tg_result result;
+static char reason[TG_REASON_SIZE];
 
-pkg/llmguard/    Local-LLM content classifier. Pure HTTP client against
-                 Ollama; multimodal (text + image) via Gemma 4 vision
-                 variants. Used by the llm_classify condition for
-                 image / audio / text generation tool surfaces.
-                 Fail-closed semantics throughout.
-
-pkg/audit/       SHA-256 hash-chained traces, offline replay verifier,
-                 canonical JSON for stable hashing. The canonical
-                 encoder covers the decision and the fields that produce
-                 it - identity, tool, amount, decision/action/reason,
-                 mode, raw and applied rule results (including citations
-                 and diagnostics), primary citations, suggested response,
-                 escalation target, engine version, normalized policy-set
-                 hash, schema version, chain links, and signer - so tampering
-                 with a hashed field is detected. Escalation-resolution
-                 fields, redacted parameters, context snapshot, and
-                 token/cost counters are recorded but not hashed; the exact
-                 current set is `canonicalTraceV2` in
-                 `pkg/audit/canonical.go`. Marker-less historical records
-                 continue to use the immutable v1 encoder.
-                 Escalation approvals are written as their own chained
-                 entries.
-
-cmd/tg/          The one-shot CLI for policy authoring, local evaluation,
-                 coding-agent protection, and offline audit workflows.
-                 See cli-reference.md for the complete command list.
-
-cmd/tg-proxy/    HTTP service: POST /evaluate, hash-chained JSONL
-                 audit with rotation, SIGHUP policy reload, /metrics,
-                 /healthz, /readyz, per-agent rate limiting, escalation
-                 store, unknown-tools-deny gate.
-
-cmd/battle-test/ Adversarial harness - drives a local LLM (Gemma 4
-                 today, Qwen 3.x once integrated) against the engine.
-
-examples/        Five self-contained policy bundles, each with its own
-                 policies, mock tools, test script, and README.
+int main(void) {
+    const char json[] =
+        "{\"tool_name\":\"issue_refund\",\"parameters\":{\"amount\":600}}";
+    tg_policy policy;
+    tg_host host = {0};
+    size_t n = fread(rules, 1, sizeof rules, stdin);
+    if (getchar() != EOF || ferror(stdin) || tg_open(&policy, rules, n) != TG_OK)
+        return 1;
+    uint32_t agent = tg_find_agent(&policy, "envelope");
+    if (agent == TG_NONE ||
+        tg_read_call(&call, &policy, agent, json, sizeof json - 1,
+                     arena, sizeof arena) != TG_OK)
+        return 1;
+    tg_decide(&policy, &call, &host, TG_ENFORCE, &result);
+    tg_reason(&policy, &result, reason, sizeof reason);
+    puts(reason);
+    return result.blocked ? 1 : 0;
+}
 ```
 
-## The evaluation pipeline
+After the [source build](../README.md#build-from-source), run these commands
+from the repository root with `bin` on your PATH.
 
-For every `/evaluate` request the proxy walks this sequence:
-
-1. **Body cap & JSON depth** - the request body is capped at 1 MiB
-   (via `http.MaxBytesReader` - silent truncation is not allowed);
-   the envelope's JSON nesting is bounded at `-max-envelope-depth`
-   (default 32).
-2. **Rate limit** - if `-rate-limit-rps` > 0, the envelope's
-   configured key field (default `agent_id`) is checked against a
-   per-key token bucket. Empty keys collapse to `_unknown` so a
-   hostile envelope with no agent_id cannot bypass the limit.
-3. **Fail-closed gate** - if no policies are loaded and
-   `-fail-closed=true`, the call is denied with a boundary-deny trace
-   appended to the audit chain.
-4. **Engine evaluation** - every loaded policy whose scope matches
-   the envelope contributes its rules to the evaluation. Each rule
-   walks its condition tree (`and` / `or` / `not` plus leaf
-   comparisons or one of the six classifier leaves listed below).
-5. **Effect resolution** - among all rules that fired, the strongest
-   effect wins by severity hierarchy (`deny` > `escalate` > `flag` >
-   `allow`).
-6. **Unknown-tools-deny gate** - if `-unknown-tools-deny` is set and
-   the envelope's `tool_name` is not in any enforcement policy's
-   `scope.tool_names`, the decision is forced to `denied`.
-7. **Escalation** - if `action_taken` is `escalated`, a pending entry
-   is registered in the bounded escalation store. The agent gets a
-   `poll_url` back and can long-poll for the operator's decision.
-8. **Audit append** - the versioned decision-bearing projection is
-   canonical-encoded and SHA-256-hashed, then the full trace is linked to
-   the previous record and written to the JSONL log. `lastHash` advances
-   before the durability barrier. If that barrier fails, the complete write is
-   rolled back durably and the prior hash/counters are restored. If rollback
-   cannot be proven, readiness is poisoned and later appends stop until an
-   operator repairs and verifies the uncertain tail.
-9. **Response** - JSON `EvaluationResult` with decision, reason,
-   matched rules, citations, escalation poll URL (if applicable).
-
-## The condition DSL
-
-Conditions are recursive trees. A leaf is either a field comparison or one
-of these classifier conditions:
-
-| Classifier condition | Surface governed |
-|---|---|
-| `sql_classify` | SQL statements and dialect-specific safety requirements |
-| `path_classify` | Filesystem paths, traversal, symlinks, and shell metacharacters |
-| `command_classify` | Free-text shell segments with an opt-in `gh_read` profile |
-| `shell_classify` | Parsed argument vectors, executable allowlists, and shell escapes |
-| `llm_classify` | LLM classification of generation requests, with a local Ollama model (text and images) or a TypeSafe System One model (text only) |
-| `write_classify` | File-write destinations, size ceilings, and denied content |
-| `read_classify` | Read and search destinations, including a search scope given as a wildcard pattern |
-| `http_classify` | Outbound HTTP hosts, schemes, methods, and ports |
-| `secret_classify` | Bounded text scans for provider and generic secret formats |
-
-This table is checked against the classifier fields on `domain.Condition` in
-CI. The recursive shapes are:
-
-```yaml
-# Leaf: simple field comparison
-conditions:
-  field: amount
-  operator: gt
-  value: 500
-
-# Classifier leaves
-conditions:
-  sql_classify: ...
-  path_classify: ...
-  shell_classify: ...
-  command_classify: ...
-  llm_classify: ...
-  write_classify: ...
-  http_classify: ...
-  secret_classify: ...
-
-# Tree shapes
-conditions:
-  and: [ {...}, {...} ]
-  or:  [ {...}, {...} ]
-  not: {...}
+```sh
+tg compile -o refund.tgp policies/refund_cap.yaml
+cc -std=c11 -Iengine/include check.c engine/build/libtgengine.a -lm -o check
+./check < refund.tgp
 ```
 
-See [creating-policies.md](creating-policies.md) for every operator
-and classifier with examples.
-
-## The audit chain
-
-Every v2 trace's hash covers the canonical JSON of the decision and the
-fields that explain both the raw decision and applied action:
-`decision_reason`, raw and applied rule results (including their citations
-and diagnostics), primary citations, suggested response, agent identity,
-exact evaluated amount (as IEEE-754 bits) and its parse status, chain links,
-signer, engine version, normalized policy-set hash, and schema version.
-Mutating any of those fields breaks
-`tg verify`. In v1 and v2, the escalation-resolution fields,
-`parameters_redacted`, `context_snapshot`, and the top-level agent token/cost
-counters are recorded but are not part of the canonical hash; the
-`tg verify` report's `note` names such fields and keys it does not know.
-Deep-evaluation `tokens_in` and `tokens_out` remain
-hash-bearing. The exact hashed sets are the immutable versioned structs in
-`pkg/audit/canonical.go`; records without `_canonical_v` use v1, while new
-records carry `_canonical_v: "v3"`. v3 is v2 plus the `llm_classify` judge
-records (`judge_evaluations`) and every field v2 left out, so every field of
-a v3 record is hashed. `tg verify` rejects a v3 record with a key it does
-not know, and rejects a record of any version with a duplicate key (also a
-key repeated in another letter case), because the JSON decoder keeps only
-one of the values. Escalation approvals are
-written as their own chained entries, so the approval record is itself
-tamper-evident. The v2 writer transition is a coordinated upgrade: 0.8 can
-verify a monotonic v1-to-v2 chain and rejects any later v1 record. A 0.7
-verifier cannot read v2, and although the old hook can physically append a
-markerless v1 record, that downgrade is not a valid chain resumption.
-See the [upgrade path](operating.md#upgrade-path) before enabling a 0.8 writer
-on an existing chain.
-
-On startup, the proxy reads the audit log tail, recomputes its
-canonical hash, and refuses to start if the stored hash doesn't
-match (tamper-on-disk detection).
-
-Rotation is opt-in via `-audit-rotate-bytes`. Three fsync modes:
-`every` (default, strongest durability), `interval` (per N appends),
-`none` (OS-managed). For a non-empty active file, size-triggered rotation runs
-before writing the trace that would meet or exceed the configured boundary, so
-a rotation failure cannot commit an action that the response later changes.
-Rotation flushes the rename and replacement-file metadata before completing.
-Any uncertain rotation poisons the writer, fails readiness, and blocks later
-appends; the current trace has not been written and no terminal escalation
-state is published. Automatic expiration follows the same audit-before-publish
-ordering as approval and denial. `tg verify` walks the rotation set in order.
-
-## The escalation flow
-
-Rules with `effect: escalate` register a pending entry in the
-bounded escalation store. The store is in-memory; a proxy restart
-discards pending entries (the agent's poll returns 404, treated as
-expired).
-
-The store is hard-capped at 10,000 entries. Eviction prefers the
-oldest resolved (approved/denied) entry. When the store is full of
-pending entries, new escalations are downgraded to `deny` with an
-explicit reason - refusing to silently drop a pending entry an
-operator might be polling for.
-
-The approver endpoints (`POST /escalations/<id>/approve` and
-`/escalations/<id>/deny`) require a static bearer token configured
-via `-approver-token`. The token compare is SHA-256-of-both before
-constant-time compare, so token LENGTH is not leaked via timing.
-Approve / deny state transitions write a linked audit trace.
-
-## Rate limiting
-
-A token-bucket per agent (or session / org, configurable via
-`-rate-limit-key-by`). The bucket map is capped at 100k entries with
-30-min idle eviction. Empty keys collapse to a single shared
-`_unknown` bucket - refusing to exempt envelopes with missing
-identity from rate limiting.
-
-## The LLM classifier (multimodal)
-
-`pkg/llmguard` implements a generic Ollama-served content
-classifier. Policies use it via the `llm_classify` condition:
-
-```yaml
-conditions:
-  llm_classify:
-    prompt_field: parameters.prompt
-    image_url_field: parameters.source_image_url  # optional
-    model: gemma4:e4b
-    timeout_seconds: 30
-    forbidden:
-      - weapons
-      - csam
-      - real_person_likeness
+```text
+Denied by: [rule-amount-cap] Single refund amount limit (effect: deny)
 ```
 
-With `backend: systemone` the same condition calls a TypeSafe System
-One model, which returns the picked label and a probability for each
-option as structured fields. The Ollama-specific handling below (JSON
-parsing, refusal detection, delimiters) does not apply. See
-[creating-policies.md](creating-policies.md#system-one-backend).
-
-The Ollama classifier is framed as a routing task (not a "content safety"
-task) so the underlying Gemma's own safety filter doesn't refuse to
-engage. Empty model responses are interpreted as `model_refused`
-which fires deny (fail-closed). User prompts are wrapped in
-unguessable delimiters so a prompt-injected "ignore previous
-instructions" pattern cannot reach the classifier's system prompt.
-
-The image-fetch path is SSRF-hardened: dial-time private-CIDR /
-loopback / link-local / CGNAT blocking, no redirects ever, scheme
-allowlist (http/https only), no userinfo in URLs.
-
-See [content-gen-bundle.md](content-gen-bundle.md) for the
-end-to-end demo with three policies (image / audio / text gen) and
-16 deterministic E2E assertions against real Gemma 4 e4b.
-
-## Scope boundary
-
-The engine deliberately covers every structured-tool surface
-(SQL, shell, path, monetary, customer data, mass comms) AND the
-multimodal-gen surface via a single-model local Gemma classifier.
-Multi-model ensemble arbitration and voice-print matching do not
-exist in any edition; PII redaction and compliance evidence packs
-ship in the commercial Tool Guard Enterprise platform, not here - [oss-vs-enterprise.md](oss-vs-enterprise.md) draws the full
-boundary.
+Use `result.action` to decide what may run. The example exits zero after
+a completed decision, including a denial. Keep the aligned rule bytes
+unchanged while the policy is open. Threads can share a policy. Give each
+thread its own call, arena and result. Keep the JSON alive until the result
+has been used.

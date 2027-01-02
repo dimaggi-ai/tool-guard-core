@@ -1,13 +1,7 @@
-FROM golang:1.26.12-alpine AS build
-WORKDIR /src
-COPY go.mod ./
-RUN go mod download
-COPY . .
-ENV CGO_ENABLED=0 GOFLAGS="-trimpath"
-RUN go build -ldflags "-s -w" -o /out/db-tool .
-
-FROM gcr.io/distroless/static:nonroot
-COPY --from=build /out/db-tool /usr/local/bin/db-tool
-USER nonroot:nonroot
+FROM python:3.10-slim-bookworm
+WORKDIR /app
+RUN pip install --no-cache-dir "psycopg[binary]"
+COPY main.py /app/main.py
+USER 65532:65532
 EXPOSE 18080
-ENTRYPOINT ["/usr/local/bin/db-tool"]
+ENTRYPOINT ["python3", "/app/main.py"]

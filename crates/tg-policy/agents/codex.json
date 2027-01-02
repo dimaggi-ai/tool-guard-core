@@ -1,0 +1,13 @@
+{
+  "name": "codex",
+  "agent_id": "coding-agent",
+  "session_id": "tg-hook",
+  "org_id": "local",
+  "default_tool": "bash",
+  "default_group": "shell",
+  "keep_name": false,
+  "tools_ref": "common",
+  "allow": { "head": "", "tail": "", "flags": 4, "exit_code": 0 },
+  "ask":   { "head": "", "tail": "\n", "flags": 3, "exit_code": 2 },
+  "deny":  { "head": "", "tail": "\n", "flags": 3, "exit_code": 2 }
+}

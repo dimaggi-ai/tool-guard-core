@@ -1,32 +1,60 @@
 #!/usr/bin/env bash
-# Snapshot the policies/ directory into testdata/policy-compat/<version>/,
-# for TestPolicyCompat. Run BEFORE tagging the release (see RELEASING.md):
-# the tag-triggered release workflow runs the test suite at the tag, and
-# TestPolicyCompatCoverage requires the tag's own snapshot to exist there —
-# so the snapshot must be committed before the tag is placed, taken from
-# the commit that will be tagged.
-#
-#   scripts/snapshot-policies.sh vX.Y.Z          # from the vX.Y.Z tag (backfill)
-#   scripts/snapshot-policies.sh vX.Y.Z HEAD     # pre-tag: from the release commit
-#
-# The destination is rebuilt from empty, so a re-run is an exact snapshot
-# with no stale leftovers.
+# Compare the complete set, including nested policy folders, with each release.
 set -euo pipefail
-
-version="${1:?usage: scripts/snapshot-policies.sh <version> [ref] (e.g. vX.Y.Z HEAD)}"
-ref="${2:-$version}"
-root="$(git rev-parse --show-toplevel)"
-dest="$root/testdata/policy-compat/$version"
-
-git rev-parse -q --verify "$ref^{commit}" >/dev/null || {
-  echo "error: ref $ref does not resolve to a commit" >&2
-  exit 1
+cd "$(git rev-parse --show-toplevel)"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+snapshot() {
+  [[ $1 =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
+  git archive "$2:policies" | tar -x -C "$tmp" --exclude=README.md
+  dest=testdata/policy-compat/$1
 }
-
-rm -rf "$dest"
-mkdir -p "$dest"
-git ls-tree -r --name-only "$ref" -- policies/ | grep -v 'README\.md$' | while read -r f; do
-  git show "$ref:$f" > "$dest/$(basename "$f")"
-done
-
-echo "snapshotted $(ls "$dest" | wc -l | tr -d ' ') policies from $ref into ${dest#"$root"/}"
+if [[ ${1:-} == --check ]]; then
+  if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
+    echo "shallow repository: fetch full history and tags before running --check" >&2
+    exit 2
+  fi
+  pending=
+  if (( $# != 1 )); then
+    version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/tg-cli/Cargo.toml | head -n 1)
+    if [[ $# != 3 || $2 != --pending || $3 != "v$version" ]]; then
+      echo "expected --check [--pending v$version]" >&2
+      exit 2
+    fi
+    pending=$3
+  fi
+  tags=$(git tag --merged HEAD -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v '^v0\.1\.') || {
+    echo "no merged release tags to check" >&2
+    exit 2
+  }
+  for dir in testdata/policy-compat/v*; do
+    [[ -d $dir ]] || continue
+    tag=${dir##*/}
+    if [[ $tag == "$pending" ]] && ! git show-ref --verify --quiet "refs/tags/$tag"; then
+      # A partial fetch can hide a published tag, even for the current version.
+      if GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+        echo "$tag exists on origin but is missing locally" >&2
+        exit 2
+      else
+        status=$?
+        [[ $status == 2 ]] && continue
+        echo "cannot confirm whether $tag exists on origin" >&2
+        exit "$status"
+      fi
+    fi
+    if ! grep -Fxq "$tag" <<<"$tags"; then
+      echo "missing merged release tag for $dir" >&2
+      exit 2
+    fi
+  done
+  for tag in $tags; do
+    snapshot "$tag" "$tag"
+    diff -ru "$dest" "$tmp"
+    rm -rf "$tmp"/*
+  done
+else
+  snapshot "${1:?expected --check or vX.Y.Z [ref]}" "${2:-$1}"
+  rm -rf "$dest"
+  mkdir -p "$dest"
+  cp -R "$tmp/." "$dest"
+fi

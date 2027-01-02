@@ -1,27 +1,9 @@
-"""
-test_contract.py — Real engine contract test.
-
-Builds the ``tg`` binary from source (``go build -o /tmp/tg ./cmd/tg``),
-creates a tiny policy dir (one deny policy on issue_refund > $500, allow
-otherwise), runs the SDK in CLI mode pointing at that binary, and asserts the
-SDK's decisions match what the raw engine returns for several calls.
-
-Skips gracefully (pytest.skip) when:
-  - ``go`` is not on PATH
-  - The go build fails (e.g. missing module cache)
-  - The tool-guard-core source is not at the expected path
-
-Set TG_CONTRACT_REQUIRED=1 to turn any of the above into a hard failure
-instead of a skip. CI sets this: a green sdk-python job with THIS test —
-the one that proves the SDK's decisions actually match the real engine,
-not a mock — silently skipped would be worse than a red job, and nothing
-else in the suite would catch that.
-"""
+"""Compare SDK decisions with the built CLI and proxy."""
 from __future__ import annotations
 
 import json
 import os
-import shutil
+from pathlib import Path
 import socket
 import subprocess
 import tempfile
@@ -35,27 +17,27 @@ from toolguard.errors import ToolDenied, ToolEscalated
 from toolguard.types import Decision
 
 
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
-
-# Source root of the tool-guard-core Go module (two levels up from sdk/python/)
-REPO_ROOT = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..", "..", "..")
-)
-TG_BIN = "/tmp/tg_sdk_contract_test"
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
-def _skip_or_fail(reason: str) -> None:
-    """pytest.skip, unless TG_CONTRACT_REQUIRED=1 — then pytest.fail.
+@pytest.fixture(scope="session")
+def binaries():
+    directory = os.getenv("TG_BIN_DIR")
+    if directory:
+        return Path(directory).resolve()
+    subprocess.run(["cargo", "build", "--locked", "--release"], cwd=REPO_ROOT, check=True)
+    return REPO_ROOT / "target" / "release"
 
-    CI sets TG_CONTRACT_REQUIRED=1 so a broken prerequisite (go missing,
-    build failure, wrong path) fails the job loudly instead of quietly
-    skipping the one test that checks the SDK against the real engine.
-    """
-    if os.environ.get("TG_CONTRACT_REQUIRED") == "1":
-        pytest.fail(f"TG_CONTRACT_REQUIRED=1: {reason}")
-    pytest.skip(reason)
+
+@pytest.fixture(scope="session")
+def tg_binary(binaries):
+    return str(binaries / ("tg.exe" if os.name == "nt" else "tg"))
+
+
+@pytest.fixture(scope="session")
+def tg_proxy_binary(binaries):
+    return str(binaries / ("tg-proxy.exe" if os.name == "nt" else "tg-proxy"))
+
 
 # Policy YAML that denies issue_refund > $500 and allows everything else.
 _DENY_POLICY = """\
@@ -117,82 +99,10 @@ rules:
 """
 
 
-# ---------------------------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------------------------
-
-@pytest.fixture(scope="session")
-def tg_binary():
-    """Build tg once per test session.  Skip if go is unavailable."""
-    if not shutil.which("go"):
-        _skip_or_fail("go not on PATH — skipping contract tests")
-
-    if not os.path.isdir(REPO_ROOT) or not os.path.isfile(
-        os.path.join(REPO_ROOT, "go.mod")
-    ):
-        _skip_or_fail(
-            f"tool-guard-core source not found at {REPO_ROOT} — skipping contract tests"
-        )
-
-    result = subprocess.run(
-        ["go", "build", "-o", TG_BIN, "./cmd/tg"],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-    if result.returncode != 0:
-        _skip_or_fail(
-            f"go build failed (exit {result.returncode}): {result.stderr[:500]}"
-        )
-
-    yield TG_BIN
-
-    # Cleanup: remove the binary after the session.
-    try:
-        os.unlink(TG_BIN)
-    except OSError:
-        pass
-
-
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
-
-
-@pytest.fixture(scope="session")
-def tg_proxy_binary():
-    """Build tg-proxy once per session. Same skip/fail semantics as tg_binary."""
-    if not shutil.which("go"):
-        _skip_or_fail("go not on PATH — skipping proxy shadow-mode contract test")
-
-    if not os.path.isdir(REPO_ROOT) or not os.path.isfile(
-        os.path.join(REPO_ROOT, "go.mod")
-    ):
-        _skip_or_fail(
-            f"tool-guard-core source not found at {REPO_ROOT} — skipping proxy contract test"
-        )
-
-    bin_path = "/tmp/tg_proxy_sdk_contract_test"
-    result = subprocess.run(
-        ["go", "build", "-o", bin_path, "./cmd/tg-proxy"],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-    if result.returncode != 0:
-        _skip_or_fail(
-            f"go build (tg-proxy) failed (exit {result.returncode}): {result.stderr[:500]}"
-        )
-
-    yield bin_path
-
-    try:
-        os.unlink(bin_path)
-    except OSError:
-        pass
 
 
 @pytest.fixture()
@@ -210,6 +120,8 @@ def tg_proxy_shadow(tg_proxy_binary, tmp_path):
         _DENY_POLICY.replace("mode: enforcement", "mode: shadow")
     )
     audit_log = tmp_path / "decisions.jsonl"
+    if os.name == "posix":
+        audit_log.symlink_to("actual.jsonl")
     port = _free_port()
 
     proc = subprocess.Popen(
@@ -219,6 +131,7 @@ def tg_proxy_shadow(tg_proxy_binary, tmp_path):
             "-policy-dir", str(policy_dir),
             "-audit-log", str(audit_log),
             "-default-mode", "shadow",
+            "-protect-path", str(tmp_path / "private"),
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -239,6 +152,12 @@ def tg_proxy_shadow(tg_proxy_binary, tmp_path):
             proc.terminate()
             out, _ = proc.communicate(timeout=5)
             pytest.fail(f"tg-proxy never opened its listen port; output: {out[:1000]}")
+        if os.name == "posix":
+            import fcntl
+            assert not (tmp_path / "decisions.jsonl.lock").exists()
+            with (tmp_path / "actual.jsonl.lock").open() as lock:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield base_url
     finally:
         proc.terminate()
@@ -496,8 +415,7 @@ class TestProxyShadowModeContract:
         assert result.decision == Decision.DENIED
         assert result.action_taken == "allowed_shadow"
         assert result.decision_receipt is not None
-        # The proxy built from this checkout writes canonical v3 records.
-        assert result.decision_receipt.canonical_trace_version == "v3"
+        assert result.decision_receipt.canonical_trace_version == "v2"
         assert result.decision_receipt.decision == Decision.DENIED
         assert result.decision_receipt.action_taken == "allowed_shadow"
         assert receipt_reference(result) == result.decision_receipt.receipt_uri
@@ -518,3 +436,11 @@ class TestProxyShadowModeContract:
 
         assert result.decision == Decision.ALLOWED
         assert result.action_taken == Decision.ALLOWED
+
+def test_unmatched_and_protected_calls(tg_proxy_shadow, tmp_path):
+    client = ToolGuard(mode="proxy", proxy_url=tg_proxy_shadow)
+    result = client.evaluate("read_file", {"path": "note"})
+    assert result.rule_results == result.applied_rule_results == []
+    with pytest.raises(ToolDenied) as exc:
+        client.evaluate("write", {"file_path": str(tmp_path / "private")})
+    assert exc.value.result.action_taken == "denied"

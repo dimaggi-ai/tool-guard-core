@@ -1,0 +1,14 @@
+[package]
+name = "tg-policy"
+version = "0.9.0"
+edition = "2021"
+
+[dependencies]
+base64 = "0.22"
+regex-automata = "0.4"
+regex-syntax = "0.8"
+saphyr-parser = "0.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tg-audit = { path = "../tg-audit" }

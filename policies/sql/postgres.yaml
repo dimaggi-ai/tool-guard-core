@@ -1,0 +1,195 @@
+schema_version: 2
+policy_id: sql-postgres
+name: PostgreSQL
+description: >
+  A plain read runs. A command that destroys data is blocked. Everything else
+  waits for a person. Edit the word lists to fit your database.
+version: 1
+status: approved
+mode: enforcement
+scope:
+  tool_groups: [postgres]     # the group name of your PostgreSQL tools
+
+lists:
+  reads: [select, with, values, table]
+  destroy: [drop, truncate]
+  changes: [insert, update, delete, merge, into, create, alter, drop, grant, revoke, call,
+    execute, prepare, lock, set, copy, do, listen, notify, refresh, reindex, cluster, vacuum,
+    security, import, share]
+  syntax: [in, and, or, not, 'on', from, join, where, having, when, then, else, case, by, as,
+    over, exists, any, all, some, union, select, distinct, like, between, interval, partition,
+    values, using, except, intersect, filter, within, group]
+  functions: [count, sum, min, max, avg, abs, ceil, ceiling, floor, round, mod, power, sqrt, sign,
+    lower, upper, length, trim, ltrim, rtrim, replace, substring, substr, left, right, concat,
+    coalesce, nullif, cast, row_number, rank, dense_rank, lag, lead, first_value, last_value,
+    ntile, date, decimal, numeric, char, varchar, now, age, date_trunc, date_part, extract,
+    to_char, to_date, to_timestamp, to_number, timestamp, make_date, string_agg, array_agg,
+    json_agg, jsonb_agg, json_build_object, jsonb_build_object, jsonb_array_elements,
+    jsonb_object_keys, jsonb_array_length, row_to_json, to_json, to_jsonb, unnest,
+    generate_series, array_length, array_position, cardinality, split_part, position,
+    regexp_replace, regexp_matches, regexp_match, strpos, initcap, lpad, rpad, format, md5,
+    greatest, least, percentile_cont, percentile_disc, mode, bool_or, bool_and, every, stddev,
+    variance, corr, width_bucket, trunc, random, pg_size_pretty, pg_total_relation_size,
+    pg_relation_size, pg_table_size, pg_indexes_size, pg_database_size, current_setting, version,
+    current_database, current_schema, bit, text, char_length, octet_length, lateral, materialized,
+    array, row, cube, rollup, sets, analyze, buffers, verbose, costs, timing, summary, settings,
+    jsonb_path_query, jsonb_path_query_array, jsonb_path_query_first, jsonb_path_exists,
+    jsonb_typeof, json_typeof, jsonb_each, jsonb_each_text, json_each, json_each_text,
+    json_array_elements, json_array_elements_text, jsonb_array_elements_text, json_object_keys,
+    json_array_length, jsonb_pretty, jsonb_strip_nulls, jsonb_agg_strict, json_object_agg,
+    jsonb_object_agg, json_extract_path, json_extract_path_text, jsonb_extract_path,
+    jsonb_extract_path_text, to_tsvector, to_tsquery, plainto_tsquery, phraseto_tsquery,
+    websearch_to_tsquery, ts_rank, ts_rank_cd, ts_headline, pg_get_viewdef, pg_get_indexdef,
+    pg_get_constraintdef, pg_get_functiondef, pg_get_function_identity_arguments,
+    pg_get_function_arguments, pg_get_function_result, pg_get_expr, pg_get_userbyid,
+    pg_get_serial_sequence, obj_description, col_description, format_type, has_table_privilege,
+    pg_table_is_visible, pg_encoding_to_char, pg_typeof, clock_timestamp, transaction_timestamp,
+    statement_timestamp, date_bin, justify_interval, justify_days, make_interval, make_timestamp,
+    make_timestamptz, isfinite, reverse, repeat, translate, ascii, chr, btrim, starts_with,
+    regexp_split_to_table, regexp_split_to_array, regexp_count, regexp_substr, regexp_like,
+    string_to_array, string_to_table, array_to_string, array_append, array_cat, array_remove,
+    array_upper, array_lower, array_ndims, lower_inc, upper_inc, isempty, int4range, int8range,
+    numrange, tsrange, tstzrange, daterange, cume_dist, percent_rank, nth_value, stddev_pop,
+    stddev_samp, var_pop, var_samp, covar_pop, regr_slope, bit_and, bit_or, encode, decode,
+    sha256, gen_random_uuid, num_nulls, num_nonnulls, exp, ln, log, pi, div, degrees, radians,
+    varying, character]
+
+patterns:
+  before_word: '^|[^a-z_]'
+  call_name: '${syntax}|${functions}'
+  hidden: '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x{85}\x{A0}\x{1680}\x{2000}-\x{200F}\x{2028}-\x{202F}\x{205F}-\x{2064}\x{3000}\x{FEFF}\x{17F}\x{212A}]'
+
+rules:
+  - rule_id: sql-postgres-destroys-data
+    name: A command that destroys data is blocked
+    rule_type: regex
+    conditions:
+      field: parameters.sql
+      operator: regex
+      value: '(?i)${before_word}${destroy}(?:[^a-z0-9_(]|$)'
+    effect: deny
+    citation: {excerpt: "Commands that destroy data are blocked for agents."}
+
+  - rule_id: sql-postgres-not-a-read
+    name: The command does not start with a reading word
+    rule_type: regex
+    conditions:
+      not:
+        field: parameters.sql
+        operator: regex
+        value: '(?i)^(?:[\s(]*(?:explain\s+(?:\([^()]*\)\s*|(?:analyze|verbose)\s+)*)?[\s(]*${reads}\b|\s*show\s+[a-z0-9_.\s]+;?\s*$)'
+    effect: escalate
+    citation: {excerpt: "Only reading commands run without a person."}
+
+  - rule_id: sql-postgres-second-command
+    name: There is a second command after the first
+    rule_type: regex
+    conditions:
+      field: parameters.sql
+      operator: regex
+      # A single trailing ';' is accepted; ';' followed by another token asks.
+      value: ';\s*\S'
+    effect: escalate
+    citation: {excerpt: "One command at a time."}
+
+  - rule_id: sql-postgres-hidden-text
+    name: Comments, escapes or control characters can hide a command
+    rule_type: regex
+    conditions:
+      field: parameters.sql
+      operator: regex
+      value: '--|/\*|\\|${hidden}'
+    effect: escalate
+    citation: {excerpt: "Text that can hide a command needs a person."}
+
+  - rule_id: sql-postgres-changing-word
+    name: The text holds a word that changes something
+    rule_type: regex
+    conditions:
+      field: parameters.sql
+      operator: regex
+      value: '(?i)${before_word}(?:${changes})(?:[^a-z0-9_]|$)'
+    effect: escalate
+    citation: {excerpt: "Changes need a person."}
+
+  - rule_id: sql-postgres-unknown-function
+    name: The command calls a function that is not on the list
+    rule_type: regex
+    conditions:
+      or:
+        - not:
+            field: parameters.sql
+            operator: regex
+            value: '(?i)^(?:[^(]|\b(?:${call_name})\s*\((?:\s*\()*|[,=<>!+*/%|-]\s*\((?:\s*\()*)*$'
+        - field: parameters.sql
+          operator: regex
+          value: '[.$@\x{80}-\x{10FFFF}]\s*(?i:${call_name})\s*\('
+    effect: escalate
+    citation: {excerpt: "Only known functions run without a person."}
+
+tests:
+  - call: {tool_group: postgres, parameters: {sql: "SELECT 1"}}
+    expect: allow
+  - call: {tool_group: postgres, parameters: {sql: "  select id from sales;"}}
+    expect: allow
+  - call: {tool_group: postgres, parameters: {sql: "SELECT count(*) FROM sales"}}
+    expect: allow
+  - call: {tool_group: postgres, parameters: {sql: "SELECT SUM(total) FROM sales WHERE id IN (1,2)"}}
+    expect: allow
+  - call: {tool_group: postgres, parameters: {sql: "SELECT abs(round(price)) FROM sales"}}
+    expect: allow
+  - call: {tool_group: postgres, parameters: {sql: "WITH t AS (SELECT 1) SELECT * FROM t"}}
+    expect: allow
+  - call: {tool_group: postgres, parameters: {sql: "SELECT updated_at FROM sales"}}
+    expect: allow
+  - call: {tool_group: postgres, parameters: {sql: "SELECT 1; SELECT 2"}}
+    expect: ask
+    rule: sql-postgres-second-command
+  - call: {tool_group: postgres, parameters: {sql: "SELECT 1 -- note"}}
+    expect: ask
+    rule: sql-postgres-hidden-text
+  - call: {tool_group: postgres, parameters: {sql: "SELECT /* note */ 1"}}
+    expect: ask
+    rule: sql-postgres-hidden-text
+  - call: {tool_group: postgres, parameters: {sql: "SELECT my_function(x)"}}
+    expect: ask
+    rule: sql-postgres-unknown-function
+  - call: {tool_group: postgres, parameters: {sql: "SELECT app.count(*) FROM sales"}}
+    expect: ask
+    rule: sql-postgres-unknown-function
+  - call: {tool_group: postgres, parameters: {sql: "SELECT 'drop table sales'"}}
+    expect: deny
+    rule: sql-postgres-destroys-data
+  - call: {tool_group: postgres, parameters: {sql: "SELECT 'delete'"}}
+    expect: ask
+    rule: sql-postgres-changing-word
+  - call: {tool_group: postgres, parameters: {sql: "UPDATE sales SET total=0"}}
+    expect: ask
+    rule: sql-postgres-changing-word
+  - call: {tool_group: postgres, parameters: {sql: "INSERT INTO sales VALUES (2)"}}
+    expect: ask
+    rule: sql-postgres-changing-word
+  - call: {tool_group: postgres, parameters: {sql: "DELETE FROM sales"}}
+    expect: ask
+    rule: sql-postgres-changing-word
+  - call: {tool_group: postgres, parameters: {sql: "DROP TABLE sales"}}
+    expect: deny
+    rule: sql-postgres-destroys-data
+  - call: {tool_group: postgres, parameters: {sql: "TrUnCaTe TABLE sales"}}
+    expect: deny
+    rule: sql-postgres-destroys-data
+  - call: {tool_group: postgres, parameters: {sql: "SELECT 1; DROP TABLE sales"}}
+    expect: deny
+    rule: sql-postgres-destroys-data
+  - call: {tool_group: postgres, parameters: {sql: "EXPLAIN ANALYZE SELECT 1"}}
+    expect: allow
+  - call: {tool_group: postgres, parameters: {sql: "SHOW timezone"}}
+    expect: allow
+  - call: {tool_group: postgres, parameters: {sql: "SELECT date_trunc('day', created_at) FROM sales"}}
+    expect: allow
+  - call: {tool_group: postgres, parameters: {sql: "COPY sales TO STDOUT"}}
+    expect: ask
+    rule: sql-postgres-changing-word
+  - call: {tool_group: postgres, parameters: {sql: "SELECT 1 FOR SHARE"}}
+    expect: ask
+    rule: sql-postgres-changing-word

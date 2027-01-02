@@ -1,6 +1,9 @@
 # Build artifacts
 /bin/
+/dist/
 /cache/
+/target/
+/engine/build/
 
 # Test artifacts
 coverage.out

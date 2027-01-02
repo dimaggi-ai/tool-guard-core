@@ -1,0 +1,176 @@
+schema_version: 2
+policy_id: sql-sqlite
+name: SQLite
+description: >
+  A plain read runs. A command that destroys data is blocked. Everything else
+  waits for a person. Edit the word lists to fit your database.
+version: 1
+status: approved
+mode: enforcement
+scope:
+  tool_groups: [sqlite]     # the group name of your SQLite tools
+
+lists:
+  reads: [select, with, values]
+  destroy: [drop, truncate]
+  changes: [insert, update, delete, merge, into, create, alter, drop, grant, revoke, call,
+    execute, prepare, lock, set, attach, detach, vacuum, reindex]
+  syntax: [in, and, or, not, 'on', from, join, where, having, when, then, else, case, by, as,
+    over, exists, any, all, some, union, select, distinct, like, between, interval, partition,
+    values, using, except, intersect, filter, within, group]
+  functions: [count, sum, min, max, avg, abs, ceil, ceiling, floor, round, mod, power, sqrt, sign,
+    lower, upper, length, trim, ltrim, rtrim, replace, substring, substr, left, right, concat,
+    coalesce, nullif, cast, row_number, rank, dense_rank, lag, lead, first_value, last_value,
+    ntile, date, decimal, numeric, char, varchar, total, group_concat, ifnull, iif, instr, printf,
+    format, hex, quote, typeof, unicode, random, julianday, strftime, datetime, time,
+    unixepoch, changes, last_insert_rowid, sqlite_version, json, json_extract, json_each,
+    json_tree, json_array_length, json_type, json_object, json_group_array, glob,
+    pragma_table_info, pragma_index_list, table_info, table_xinfo, index_list, index_info,
+    foreign_key_list, materialized, json_valid, json_quote, json_array, json_patch, json_insert,
+    json_replace, json_set, json_remove, json_group_object, json_pretty, jsonb, jsonb_extract,
+    json_error_position, concat_ws, string_agg, timediff, nth_value, percent_rank, cume_dist,
+    median, percentile, likely, unlikely, likelihood, soundex, unhex, ln, log, log10, log2, exp,
+    pi, pow, sin, cos, tan, radians, degrees, trunc, sqlite_source_id, total_changes,
+    sqlite_compileoption_used, pragma_table_xinfo, pragma_table_list, pragma_foreign_key_list,
+    pragma_index_info, pragma_database_list, pragma_function_list, columns, recursive]
+  pragmas: [table_info, table_xinfo, table_list, index_list, index_info, foreign_key_list,
+    database_list, compile_options]
+
+patterns:
+  before_word: '^|[^a-z_]'
+  call_name: '${syntax}|${functions}'
+  hidden: '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x{85}\x{A0}\x{1680}\x{2000}-\x{200F}\x{2028}-\x{202F}\x{205F}-\x{2064}\x{3000}\x{FEFF}\x{17F}\x{212A}]'
+
+rules:
+  - rule_id: sql-sqlite-destroys-data
+    name: A command that destroys data is blocked
+    rule_type: regex
+    conditions:
+      field: parameters.sql
+      operator: regex
+      value: '(?i)${before_word}${destroy}(?:[^a-z0-9_(]|$)'
+    effect: deny
+    citation: {excerpt: "Commands that destroy data are blocked for agents."}
+
+  - rule_id: sql-sqlite-not-a-read
+    name: The command does not start with a reading word
+    rule_type: regex
+    conditions:
+      not:
+        field: parameters.sql
+        operator: regex
+        value: '(?i)^(?:[\s(]*(?:explain\s+(?:query\s+plan\s+)?)?[\s(]*${reads}\b|\s*pragma\s+(?:[a-z_]+\.)?${pragmas}\b)'
+    effect: escalate
+    citation: {excerpt: "Only reading commands run without a person."}
+
+  - rule_id: sql-sqlite-second-command
+    name: There is a second command after the first
+    rule_type: regex
+    conditions:
+      field: parameters.sql
+      operator: regex
+      # A single trailing ';' is accepted; ';' followed by another token asks.
+      value: ';\s*\S'
+    effect: escalate
+    citation: {excerpt: "One command at a time."}
+
+  - rule_id: sql-sqlite-hidden-text
+    name: Comments, escapes or control characters can hide a command
+    rule_type: regex
+    conditions:
+      field: parameters.sql
+      operator: regex
+      value: '--|/\*|${hidden}'
+    effect: escalate
+    citation: {excerpt: "Text that can hide a command needs a person."}
+
+  - rule_id: sql-sqlite-changing-word
+    name: The text holds a word that changes something
+    rule_type: regex
+    conditions:
+      field: parameters.sql
+      operator: regex
+      value: '(?i)${before_word}(?:${changes}|replace\s+into)(?:[^a-z0-9_]|$)'
+    effect: escalate
+    citation: {excerpt: "Changes need a person."}
+
+  - rule_id: sql-sqlite-unknown-function
+    name: The command calls a function that is not on the list
+    rule_type: regex
+    conditions:
+      or:
+        - not:
+            field: parameters.sql
+            operator: regex
+            value: '(?i)^(?:[^(]|\b(?:${call_name})\s*\((?:\s*\()*|[,=<>!+*/%|-]\s*\((?:\s*\()*)*$'
+        - field: parameters.sql
+          operator: regex
+          value: '[.$@\x{80}-\x{10FFFF}]\s*(?i:${call_name})\s*\('
+    effect: escalate
+    citation: {excerpt: "Only known functions run without a person."}
+
+tests:
+  - call: {tool_group: sqlite, parameters: {sql: "SELECT 1"}}
+    expect: allow
+  - call: {tool_group: sqlite, parameters: {sql: "  select id from sales;"}}
+    expect: allow
+  - call: {tool_group: sqlite, parameters: {sql: "SELECT count(*) FROM sales"}}
+    expect: allow
+  - call: {tool_group: sqlite, parameters: {sql: "SELECT SUM(total) FROM sales WHERE id IN (1,2)"}}
+    expect: allow
+  - call: {tool_group: sqlite, parameters: {sql: "SELECT abs(round(price)) FROM sales"}}
+    expect: allow
+  - call: {tool_group: sqlite, parameters: {sql: "WITH t AS (SELECT 1) SELECT * FROM t"}}
+    expect: allow
+  - call: {tool_group: sqlite, parameters: {sql: "SELECT updated_at FROM sales"}}
+    expect: allow
+  - call: {tool_group: sqlite, parameters: {sql: "SELECT 1; SELECT 2"}}
+    expect: ask
+    rule: sql-sqlite-second-command
+  - call: {tool_group: sqlite, parameters: {sql: "SELECT 1 -- note"}}
+    expect: ask
+    rule: sql-sqlite-hidden-text
+  - call: {tool_group: sqlite, parameters: {sql: "SELECT /* note */ 1"}}
+    expect: ask
+    rule: sql-sqlite-hidden-text
+  - call: {tool_group: sqlite, parameters: {sql: "SELECT my_function(x)"}}
+    expect: ask
+    rule: sql-sqlite-unknown-function
+  - call: {tool_group: sqlite, parameters: {sql: "SELECT app.count(*) FROM sales"}}
+    expect: ask
+    rule: sql-sqlite-unknown-function
+  - call: {tool_group: sqlite, parameters: {sql: "SELECT 'drop table sales'"}}
+    expect: deny
+    rule: sql-sqlite-destroys-data
+  - call: {tool_group: sqlite, parameters: {sql: "SELECT 'delete'"}}
+    expect: ask
+    rule: sql-sqlite-changing-word
+  - call: {tool_group: sqlite, parameters: {sql: "UPDATE sales SET total=0"}}
+    expect: ask
+    rule: sql-sqlite-changing-word
+  - call: {tool_group: sqlite, parameters: {sql: "INSERT INTO sales VALUES (2)"}}
+    expect: ask
+    rule: sql-sqlite-changing-word
+  - call: {tool_group: sqlite, parameters: {sql: "DELETE FROM sales"}}
+    expect: ask
+    rule: sql-sqlite-changing-word
+  - call: {tool_group: sqlite, parameters: {sql: "DROP TABLE sales"}}
+    expect: deny
+    rule: sql-sqlite-destroys-data
+  - call: {tool_group: sqlite, parameters: {sql: "TrUnCaTe TABLE sales"}}
+    expect: deny
+    rule: sql-sqlite-destroys-data
+  - call: {tool_group: sqlite, parameters: {sql: "SELECT 1; DROP TABLE sales"}}
+    expect: deny
+    rule: sql-sqlite-destroys-data
+  - call: {tool_group: sqlite, parameters: {sql: "PRAGMA table_info(sales)"}}
+    expect: allow
+  - call: {tool_group: sqlite, parameters: {sql: "PRAGMA database_list"}}
+    expect: allow
+  - call: {tool_group: sqlite, parameters: {sql: "EXPLAIN QUERY PLAN SELECT 1"}}
+    expect: allow
+  - call: {tool_group: sqlite, parameters: {sql: "ATTACH DATABASE 'archive' AS archive"}}
+    expect: ask
+    rule: sql-sqlite-changing-word
+  - call: {tool_group: sqlite, parameters: {sql: "SELECT sqlite_version()"}}
+    expect: allow

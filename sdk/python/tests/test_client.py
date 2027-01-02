@@ -108,6 +108,17 @@ class TestCLIMode:
             result = client.evaluate_raw("read_file", {})
         assert result.action_taken == ActionTaken.ALLOWED_SHADOW
 
+    @pytest.mark.parametrize(("code", "decision", "action"), [
+        (0, "denied", "allowed"), (0, "denied", "denied"), (0, 123, "allowed"),
+        (3, "allowed", "allowed"), (4, "allowed", "allowed"),
+        (3, "escalated", "escalated"), (4, "denied", "denied"),
+    ])
+    def test_inconsistent_cli_result(self, tmp_path, code, decision, action):
+        client = self._make_client(tmp_path)
+        proc = _fake_proc(code, stdout=_eval_result_json(decision, action))
+        with patch("subprocess.run", return_value=proc), pytest.raises(ValueError):
+            client.evaluate_raw("search", {})
+
     def test_exit_1_raises_runtime_error(self, tmp_path):
         client = self._make_client(tmp_path)
         proc = _fake_proc(1, stderr="internal error")
@@ -122,16 +133,22 @@ class TestCLIMode:
             with pytest.raises(RuntimeError, match="exited 2"):
                 client.evaluate_raw("search", {})
 
-    def test_no_policies_returns_allowed(self, tmp_path):
-        """Empty policy_dir → allowed (no policies = not governed)."""
-        client = ToolGuard(
-            mode="cli",
-            policy_dir=str(tmp_path),  # empty dir
-            agent_id="a",
-            org_id="o",
-        )
-        result = client.evaluate_raw("anything", {})
+    def test_no_policies_returns_allowed(self):
+        result = ToolGuard().evaluate_raw("anything", {})
         assert result.decision == Decision.ALLOWED
+
+    @pytest.mark.parametrize("source", ["policy_dir", "policy_file"])
+    def test_missing_or_empty_policy(self, tmp_path, source):
+        path = tmp_path / "source"
+        client = ToolGuard(**{source: str(path)})
+        with pytest.raises(ValueError):
+            client.evaluate_raw("search", {})
+        if source == "policy_file":
+            path.write_bytes(b"  ")
+        else:
+            path.mkdir()
+        with pytest.raises(ValueError):
+            client.evaluate_raw("search", {})
 
     def test_policy_file_mode(self, tmp_path):
         policy = tmp_path / "p.yaml"
@@ -230,6 +247,7 @@ class TestProxyMode:
 
     def _mock_httpx_post(self, decision: str):
         response = MagicMock()
+        response.status_code = 202 if decision == "escalated" else 200
         response.json.return_value = {
             "decision": decision,
             "action_taken": decision,
@@ -242,6 +260,18 @@ class TestProxyMode:
         }
         response.raise_for_status = MagicMock()
         return response
+
+    @pytest.mark.parametrize(("code", "decision", "action"), [
+        (202, "allowed", "allowed"), (202, "denied", "denied"),
+        (200, "denied", "allowed"), (200, "escalated", "escalated"),
+        (201, "allowed", "allowed"),
+    ])
+    def test_inconsistent_http_result(self, code, decision, action):
+        response = self._mock_httpx_post(decision)
+        response.status_code = code
+        response.json.return_value["action_taken"] = action
+        with patch("httpx.post", return_value=response), pytest.raises(ValueError):
+            self._make_client().evaluate_raw("search", {})
 
     def test_allowed_returns_result(self):
         client = self._make_client()
@@ -326,3 +356,23 @@ class TestConstructor:
     def test_proxy_url_trailing_slash_stripped(self):
         client = ToolGuard(mode="proxy", proxy_url="http://localhost:9090/")
         assert not client.proxy_url.endswith("/")
+
+
+@pytest.mark.parametrize("body", [{"error": "forbidden"}, {"decision": "allowed", "action_taken": "allowed"}])
+def test_forbidden_without_denial_is_http_error(body):
+    import httpx
+    response = httpx.Response(403, json=body, request=httpx.Request("POST", "http://localhost/evaluate"))
+    with patch("httpx.post", return_value=response), pytest.raises(httpx.HTTPStatusError):
+        ToolGuard(mode="proxy").evaluate_raw("search", {})
+
+
+def test_package_version(tmp_path, monkeypatch):
+    import importlib
+    import toolguard
+    dist = tmp_path / "tool_guard_core-1.2.3.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text("Name: tool-guard-core\nVersion: 1.2.3\n")
+    with monkeypatch.context() as m:
+        m.syspath_prepend(str(tmp_path))
+        assert importlib.reload(toolguard).__version__ == "1.2.3"
+    importlib.reload(toolguard)

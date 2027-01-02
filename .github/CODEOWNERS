@@ -7,11 +7,8 @@
 *                                       @dimaggi-ai/maintainers
 
 # Engine + audit chain: safety-critical, requires deeper review.
-/pkg/audit/                             @dimaggi-ai/maintainers @dimaggi-ai/security
-/pkg/engine/                            @dimaggi-ai/maintainers @dimaggi-ai/security
-/pkg/sqlguard/                          @dimaggi-ai/maintainers @dimaggi-ai/security
-/pkg/llmguard/                          @dimaggi-ai/maintainers @dimaggi-ai/security
-/cmd/tg-proxy/                          @dimaggi-ai/maintainers @dimaggi-ai/security
+/engine/                                @dimaggi-ai/maintainers @dimaggi-ai/security
+/crates/                                @dimaggi-ai/maintainers @dimaggi-ai/security
 
 # Release / publishing pipeline — signing keys live in org secrets.
 /.goreleaser.yaml                       @dimaggi-ai/maintainers @dimaggi-ai/release

@@ -1,0 +1,39 @@
+{
+  "name": "compat",
+  "agent_id": "coding-agent",
+  "session_id": "tg-hook",
+  "org_id": "local",
+  "default_tool": "bash",
+  "default_group": "shell",
+  "keep_name": false,
+  "tools": [
+    ["write", "write", "filesystem_writes"],
+    ["edit", "edit", "filesystem_writes"],
+    ["notebookedit", "notebookedit", "filesystem_writes"],
+    ["apply_patch", "apply_patch", "filesystem_writes"],
+    ["multiedit", "multiedit", "filesystem_writes"],
+    ["create", "create", "filesystem_writes"],
+    ["read", "read", "filesystem"],
+    ["http", "http", "network_egress"],
+    ["fetch", "fetch", "network_egress"],
+    ["webfetch", "webfetch", "network_egress"]
+  ],
+  "allow": {
+    "head": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"allow\"}}\n",
+    "tail": "",
+    "flags": 0,
+    "exit_code": 0
+  },
+  "ask": {
+    "head": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"",
+    "tail": "\"}}\n",
+    "flags": 0,
+    "exit_code": 0
+  },
+  "deny": {
+    "head": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"",
+    "tail": "\"}}\n",
+    "flags": 0,
+    "exit_code": 0
+  }
+}

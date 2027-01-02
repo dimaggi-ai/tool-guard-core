@@ -21,6 +21,8 @@ Quick start::
     except ToolDenied as exc:
         print("Blocked:", exc)
 """
+from importlib.metadata import PackageNotFoundError, version
+
 from toolguard.client import ToolGuard
 from toolguard.errors import ToolDenied, ToolEscalated, ToolGuardError
 from toolguard.types import (
@@ -44,7 +46,10 @@ from toolguard.types import (
     VerifiedContext,
 )
 
-__version__ = "0.1.0"
+try:
+    __version__ = version("tool-guard-core")
+except PackageNotFoundError:
+    __version__ = "0.0.0"  # Source tree without installed metadata.
 
 __all__ = [
     # Client

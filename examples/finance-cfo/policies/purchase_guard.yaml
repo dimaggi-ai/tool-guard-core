@@ -35,9 +35,7 @@ scope:
 
 rules:
   # ── 1. Per-PO hard cap ───────────────────────────────────────────
-  # `amount` is extracted from parameters.amount by the engine (see
-  # pkg/engine.FlattenEnvelope). String-shaped amounts ("10000.00")
-  # are coerced numerically so SDK serialization quirks don't bypass.
+  # The engine reads amount from parameters.amount and compares numeric text as a number.
   - rule_id: rule-po-amount-cap
     name: Per-PO amount over $10k requires CFO approval
     rule_type: threshold

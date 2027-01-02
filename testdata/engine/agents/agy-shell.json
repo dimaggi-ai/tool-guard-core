@@ -1,0 +1,23 @@
+{
+  "artifactDirectoryPath": "/cap",
+  "conversationId": "cap-conversationId",
+  "cwd": "/cap",
+  "hookEventName": "PreToolUse",
+  "lastUserInput": "run the command: echo hello",
+  "modelName": "gemini-4-neon-high",
+  "rootConversationId": "cap-rootConversationId",
+  "stepIdx": 2,
+  "toolCall": {
+    "args": {
+      "CommandLine": "echo hello",
+      "WaitMsBeforeAsync": 5000,
+      "toolSummary": "cap-toolSummary"
+    },
+    "id": "cap-id",
+    "name": "run_command"
+  },
+  "transcriptPath": "/cap",
+  "workspacePaths": [
+    "/cap"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "name": "antigravity",
+  "agent_id": "coding-agent",
+  "session_id": "tg-hook",
+  "org_id": "local",
+  "default_tool": "bash",
+  "default_group": "shell",
+  "keep_name": false,
+  "tools_ref": "common",
+  "tools": [
+    ["run_command", "run_command", "shell"]
+  ],
+  "allow": { "head": "{\"decision\":\"allow\"}\n", "tail": "", "flags": 0, "exit_code": 0 },
+  "ask_deny": { "head": "{\"decision\":\"deny\",\"reason\":\"A person has to approve this: ", "tail": "\"}\n", "flags": 0, "exit_code": 0 },
+  "ask_ask":  { "head": "{\"decision\":\"ask\",\"reason\":\"", "tail": "\"}\n", "flags": 0, "exit_code": 0 },
+  "deny":  { "head": "{\"decision\":\"deny\",\"reason\":\"", "tail": "\"}\n", "flags": 0, "exit_code": 0 }
+}

@@ -1,0 +1,28 @@
+{
+ "schema_version": 1,
+ "policy_id": "p",
+ "name": "gt_field",
+ "version": 1,
+ "status": "approved",
+ "mode": "enforcement",
+ "scope": {
+  "intentionally_global": true
+ },
+ "rules": [
+  {
+   "rule_id": "r",
+   "name": "gt_field",
+   "rule_type": "threshold",
+   "conditions": {
+    "field": "parameters.x",
+    "operator": "gt_field",
+    "value": "parameters.y"
+   },
+   "effect": "deny",
+   "citation": {
+    "document_id": "d",
+    "excerpt": "Check input."
+   }
+  }
+ ]
+}

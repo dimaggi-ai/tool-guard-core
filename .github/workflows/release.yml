@@ -9,10 +9,6 @@ permissions:
   contents: read
 
 jobs:
-  # Guards against the v0.3.0 failure mode and stale reviewed heads: a new tag
-  # must point at main's exact current commit, not merely an ancestor of main.
-  # A rerun may resume the same immutable tag only when a draft already exists
-  # and main advanced normally as its descendant.
   preflight:
     name: Verify tag is releasable
     runs-on: ubuntu-latest
@@ -29,6 +25,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Resolve release state
         id: release-state
         env:
@@ -56,17 +53,9 @@ jobs:
             "${GITHUB_SHA}" origin/main "${GITHUB_REF_NAME}" \
             "${GITHUB_RUN_ATTEMPT}" "${{ steps.release-state.outputs.state }}" \
             refs/remotes/origin/release-preflight-tag
-      - name: Set up Go for the measured build
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          go-version: "1.26.12"
-          cache: false
-      - name: Bind harness evidence to release source
-        run: bash scripts/rebuild-measured-tg.sh "${RUNNER_TEMP}/measured" && python3 scripts/check-harness-evidence.py --tg "${RUNNER_TEMP}/measured/tg"
+      - name: Bind agent evidence to release source
+        run: python3 scripts/agents-check.py verify
 
-  # Execute the exact workflow used as the merge gate at this tag. Keeping
-  # verification in ci.yml means tag releases cannot silently omit a race,
-  # vulnerability, policy-lint, SDK, platform, or GoReleaser-config check.
   verify:
     name: Full CI verification
     needs: preflight
@@ -74,8 +63,6 @@ jobs:
       contents: read
     uses: ./.github/workflows/ci.yml
 
-  # The attack suites in policy-protection.yml run on main and on pull
-  # requests; a tag must pass them too before anything is published.
   policy-protection:
     name: Policy protection suites
     needs: preflight
@@ -90,9 +77,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # setuptools-scm derives the SDK version from the release tag.
           fetch-depth: 0
           fetch-tags: true
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -156,14 +143,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Set up Go
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          # Keep in lockstep with go.mod and ci.yml — a release built on a
-          # different toolchain than CI tested is untested code.
-          go-version: "1.26.12"
-          cache: true
+      - name: Install cross compilers
+        run: bash scripts/setup-cross.sh
 
       - name: Set up QEMU (for cross-arch container builds)
         uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
@@ -187,17 +170,20 @@ jobs:
           distribution: goreleaser
           version: "v2.18.3"
           install-only: true
+      - name: Record release timestamp
+        id: release-time
+        run: echo "epoch=$(git show -s --format=%ct HEAD)" >> "$GITHUB_OUTPUT"
       - name: Compare clean tagged builds
-        run: bash scripts/verify-go-reproducible.sh .git/go-reproducible --release
+        run: bash scripts/verify-reproducible.sh .git/reproducible --release
       - name: Retain checksum evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: go-release-reproducibility
+          name: release-reproducibility
           path: |
-            .git/go-reproducible/*.sha256
-            .git/go-reproducible/*.log
-            .git/go-reproducible/source.txt
+            .git/reproducible/*.sha256
+            .git/reproducible/*.log
+            .git/reproducible/source.txt
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 30
@@ -215,38 +201,21 @@ jobs:
         with:
           distribution: goreleaser
           version: "v2.18.3"
-          args: release --clean --parallelism=1
+          args: release --clean --parallelism=1 --timeout=45m
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GO_REPRODUCIBLE_MANIFEST: ${{ github.workspace }}/.git/go-reproducible/build1.sha256
+          SOURCE_DATE_EPOCH: ${{ steps.release-time.outputs.epoch }}
+          TZ: UTC
+          LC_ALL: C
+          TG_REPRODUCIBLE_MANIFEST: ${{ github.workspace }}/.git/reproducible/build1.sha256
 
-      # Signs the release artifacts (archives + checksums.txt) with a
-      # GitHub-hosted Sigstore identity, tying them verifiably to this
-      # exact workflow run, commit, and source repo — an attacker who
-      # compromises the GitHub Release upload step (or a mirror) can't
-      # silently swap a binary without the attestation failing to verify.
-      # Provenance identifies the build source and workflow. The separate
-      # clean-build comparison checks byte reproducibility.
       - name: Attest build provenance
         uses: actions/attest-build-provenance@96b4a1ef7235a096b17240c259729fdd70c83d45 # v2
         with:
           subject-path: "dist/*.tar.gz,dist/*.zip,dist/checksums.txt"
 
-      # Closes the gap between what the archives get (Sigstore provenance,
-      # above) and what the container images got (nothing): sign the
-      # multi-arch manifests keyless with the same GitHub OIDC identity.
-      # Signing by digest, not tag — a tag is mutable, the digest is what
-      # a verifier actually pins. Verify with:
-      #
-      #   cosign verify ghcr.io/dimaggi-ai/tool-guard-core:<version> \
-      #     --certificate-identity-regexp '^https://github\.com/dimaggi-ai/tool-guard-core/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' \
-      #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
-      #
-      # The regexp is end-anchored to full semver so an identity minted
-      # for some other tag shape (v0.7.0-anything) can never satisfy the
-      # documented verification.
       - name: Install cosign
-        uses: sigstore/cosign-installer@f713795cb21599bc4e5c4b58cbad1da852d7eeb9 # v3
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
 
       - name: Sign container images (keyless, by digest)
         env:
@@ -260,8 +229,6 @@ jobs:
             cosign sign --yes "${IMAGE}@${digest}"
           done
 
-      # The GitHub Release is still a draft at this point. Prove both
-      # manifests before the final job makes those notes public.
       - name: Verify container signatures (fail release if unsigned)
         env:
           IMAGE: ghcr.io/dimaggi-ai/tool-guard-core
@@ -290,7 +257,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # SHA-pinned because this job can mint a PyPI OIDC token.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: python-dist
@@ -304,13 +270,9 @@ jobs:
           bash scripts/verify-release-tag-immutable.sh \
             "${GITHUB_SHA}" refs/remotes/origin/release-pypi-tag-check "${TAG}"
       - name: Publish with PyPI trusted publishing
-        # SHA-pinned because a mutable ref in an id-token:write job can steal
-        # the trusted-publishing identity and the distribution artifact.
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1, reviewed 2026-08-26
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1 (v1.14.3, GHSA-5xjx-3w67-w9x9), reviewed 2027-01-01
         with:
           packages-dir: dist/python/
-          # A retry after PyPI accepted one distribution but the workflow
-          # lost its response must not fail on that already-present file.
           skip-existing: true
 
   finalize-release:
@@ -320,8 +282,6 @@ jobs:
     permissions:
       contents: write
     env:
-      # Keep gh repository resolution explicit even though this job checks out
-      # the tag for the registry-verification helper below.
       GH_REPO: ${{ github.repository }}
     steps:
       - name: Checkout release verification code

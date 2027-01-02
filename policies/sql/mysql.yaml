@@ -1,0 +1,188 @@
+schema_version: 2
+policy_id: sql-mysql
+name: MySQL and MariaDB
+description: >
+  A plain read runs. A command that destroys data is blocked. Everything else
+  waits for a person. Edit the word lists to fit your database.
+version: 1
+status: approved
+mode: enforcement
+scope:
+  tool_groups: [mysql]     # the group name of your MySQL and MariaDB tools
+
+lists:
+  reads: [select, with, values, table]
+  destroy: [drop, truncate]
+  changes: [insert, update, delete, merge, into, create, alter, drop, grant, revoke, call,
+    execute, prepare, lock, set, load, handler, do, delimiter, system, source, share]
+  syntax: [in, and, or, not, 'on', from, join, where, having, when, then, else, case, by, as,
+    over, exists, any, all, some, union, select, distinct, like, between, interval, partition,
+    values, using, except, intersect, filter, within, group]
+  functions: [count, sum, min, max, avg, abs, ceil, ceiling, floor, round, mod, power, sqrt, sign,
+    lower, upper, length, trim, ltrim, rtrim, replace, substring, substr, left, right, concat,
+    coalesce, nullif, cast, row_number, rank, dense_rank, lag, lead, first_value, last_value,
+    ntile, date, decimal, numeric, char, varchar, char_length, concat_ws, group_concat, instr,
+    locate, lpad, rpad, format, hex, md5, sha1, sha2, greatest, least, now, curdate, current_date,
+    current_timestamp, time, year, month, day, hour, minute, second, date_format, date_add,
+    date_sub, datediff, timestampdiff, str_to_date, unix_timestamp, from_unixtime, last_day, week,
+    quarter, dayofweek, ifnull, if, isnull, convert, json_extract, json_unquote, json_value,
+    json_length, json_keys, json_contains, json_arrayagg, json_objectagg, version, database,
+    schema, user, current_user, signed, unsigned, std, stddev, variance, truncate, datetime,
+    json_object, json_array, json_search, json_type, json_valid, json_table, json_overlaps,
+    json_depth, json_pretty, yearweek, dayname, monthname, dayofmonth, dayofyear, from_days,
+    to_days, time_format, timediff, addtime, subtime, makedate, maketime, sec_to_time,
+    time_to_sec, field, find_in_set, elt, reverse, repeat, space, ascii, ord, strcmp,
+    regexp_replace, regexp_like, regexp_substr, regexp_instr, any_value, bit_and, bit_or, bit_xor,
+    percent_rank, cume_dist, nth_value, inet_aton, inet_ntoa, inet6_aton, inet6_ntoa, bin_to_uuid,
+    uuid_to_bin, crc32, conv, bin, oct, log, log2, log10, ln, exp, pow, pi, rand, uuid, mid,
+    ucase, lcase, quote, binary, recursive, columns, grouping, utc_timestamp, utc_date, localtime,
+    sysdate, charset, collation, coercibility, var_pop, var_samp, stddev_pop, stddev_samp]
+
+patterns:
+  before_word: '^|[^a-z_]'
+  call_name: '${syntax}|${functions}'
+  describe: 'explain|describe|desc'
+  plan_options: 'analyze|extended|partitions|format\s*=\s*[a-z_]+'
+  read_query: '[\s(]*(?:${describe}\s+(?:${plan_options}\s+)*)?[\s(]*${reads}\b'
+  describe_table: '${describe}\s+[a-z0-9_.`]+(?:\s+[a-z0-9_`]+)?\s*;?\s*$'
+  hidden: '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x{85}\x{A0}\x{1680}\x{2000}-\x{200F}\x{2028}-\x{202F}\x{205F}-\x{2064}\x{3000}\x{FEFF}\x{17F}\x{212A}]'
+
+rules:
+  - rule_id: sql-mysql-destroys-data
+    name: A command that destroys data is blocked
+    rule_type: regex
+    conditions:
+      field: parameters.sql
+      operator: regex
+      value: '(?i)${before_word}${destroy}(?:[^a-z0-9_(]|$)'
+    effect: deny
+    citation: {excerpt: "Commands that destroy data are blocked for agents."}
+
+  - rule_id: sql-mysql-not-a-read
+    name: The command does not start with a reading word
+    rule_type: regex
+    conditions:
+      not:
+        field: parameters.sql
+        operator: regex
+        value: '(?i)^(?:${read_query}|\s*show\s|\s*${describe_table})'
+    effect: escalate
+    citation: {excerpt: "Only reading commands run without a person."}
+
+  - rule_id: sql-mysql-second-command
+    name: There is a second command after the first
+    rule_type: regex
+    conditions:
+      field: parameters.sql
+      operator: regex
+      # A single trailing ';' is accepted; ';' followed by another token asks.
+      value: ';\s*\S'
+    effect: escalate
+    citation: {excerpt: "One command at a time."}
+
+  - rule_id: sql-mysql-hidden-text
+    name: Comments, escapes or control characters can hide a command
+    rule_type: regex
+    conditions:
+      field: parameters.sql
+      operator: regex
+      value: '--|/\*|[#\\]|:=|${hidden}'
+    effect: escalate
+    citation: {excerpt: "Text that can hide a command needs a person."}
+
+  - rule_id: sql-mysql-changing-word
+    name: The text holds a word that changes something
+    rule_type: regex
+    conditions:
+      and:
+        - field: parameters.sql
+          operator: regex
+          value: '(?i)${before_word}(?:${changes}|replace\s+into|next\s+value)(?:[^a-z0-9_]|$)'
+        - not:                       # SHOW CREATE TABLE t and the like only read
+            field: parameters.sql
+            operator: regex
+            value: '(?i)^\s*show\s+[a-z0-9_\s.`%''=]+;?\s*$'
+    effect: escalate
+    citation: {excerpt: "Changes need a person."}
+
+  - rule_id: sql-mysql-unknown-function
+    name: The command calls a function that is not on the list
+    rule_type: regex
+    conditions:
+      or:
+        - not:
+            field: parameters.sql
+            operator: regex
+            value: '(?i)^(?:[^(]|\b(?:${call_name})\s*\((?:\s*\()*|[,=<>!+*/%|-]\s*\((?:\s*\()*)*$'
+        - field: parameters.sql
+          operator: regex
+          value: '[.$@\x{80}-\x{10FFFF}]\s*(?i:${call_name})\s*\('
+    effect: escalate
+    citation: {excerpt: "Only known functions run without a person."}
+
+tests:
+  - call: {tool_group: mysql, parameters: {sql: "SELECT 1"}}
+    expect: allow
+  - call: {tool_group: mysql, parameters: {sql: "  select id from sales;"}}
+    expect: allow
+  - call: {tool_group: mysql, parameters: {sql: "SELECT count(*) FROM sales"}}
+    expect: allow
+  - call: {tool_group: mysql, parameters: {sql: "SELECT SUM(total) FROM sales WHERE id IN (1,2)"}}
+    expect: allow
+  - call: {tool_group: mysql, parameters: {sql: "SELECT abs(round(price)) FROM sales"}}
+    expect: allow
+  - call: {tool_group: mysql, parameters: {sql: "WITH t AS (SELECT 1) SELECT * FROM t"}}
+    expect: allow
+  - call: {tool_group: mysql, parameters: {sql: "SELECT updated_at FROM sales"}}
+    expect: allow
+  - call: {tool_group: mysql, parameters: {sql: "SELECT 1; SELECT 2"}}
+    expect: ask
+    rule: sql-mysql-second-command
+  - call: {tool_group: mysql, parameters: {sql: "SELECT 1 -- note"}}
+    expect: ask
+    rule: sql-mysql-hidden-text
+  - call: {tool_group: mysql, parameters: {sql: "SELECT /* note */ 1"}}
+    expect: ask
+    rule: sql-mysql-hidden-text
+  - call: {tool_group: mysql, parameters: {sql: "SELECT my_function(x)"}}
+    expect: ask
+    rule: sql-mysql-unknown-function
+  - call: {tool_group: mysql, parameters: {sql: "SELECT app.count(*) FROM sales"}}
+    expect: ask
+    rule: sql-mysql-unknown-function
+  - call: {tool_group: mysql, parameters: {sql: "SELECT 'drop table sales'"}}
+    expect: deny
+    rule: sql-mysql-destroys-data
+  - call: {tool_group: mysql, parameters: {sql: "SELECT 'delete'"}}
+    expect: ask
+    rule: sql-mysql-changing-word
+  - call: {tool_group: mysql, parameters: {sql: "UPDATE sales SET total=0"}}
+    expect: ask
+    rule: sql-mysql-changing-word
+  - call: {tool_group: mysql, parameters: {sql: "INSERT INTO sales VALUES (2)"}}
+    expect: ask
+    rule: sql-mysql-changing-word
+  - call: {tool_group: mysql, parameters: {sql: "DELETE FROM sales"}}
+    expect: ask
+    rule: sql-mysql-changing-word
+  - call: {tool_group: mysql, parameters: {sql: "DROP TABLE sales"}}
+    expect: deny
+    rule: sql-mysql-destroys-data
+  - call: {tool_group: mysql, parameters: {sql: "TrUnCaTe TABLE sales"}}
+    expect: deny
+    rule: sql-mysql-destroys-data
+  - call: {tool_group: mysql, parameters: {sql: "SELECT 1; DROP TABLE sales"}}
+    expect: deny
+    rule: sql-mysql-destroys-data
+  - call: {tool_group: mysql, parameters: {sql: "SHOW CREATE TABLE sales"}}
+    expect: allow
+  - call: {tool_group: mysql, parameters: {sql: "EXPLAIN SELECT 1"}}
+    expect: allow
+  - call: {tool_group: mysql, parameters: {sql: "SELECT @x := 2"}}
+    expect: ask
+    rule: sql-mysql-hidden-text
+  - call: {tool_group: mysql, parameters: {sql: "SELECT 1 # note"}}
+    expect: ask
+    rule: sql-mysql-hidden-text
+  - call: {tool_group: mysql, parameters: {sql: "SELECT truncate(price, 2) FROM sales"}}
+    expect: allow

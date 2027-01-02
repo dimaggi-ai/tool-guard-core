@@ -17,8 +17,8 @@ ROOT_DIR=$(cd ../.. && pwd)
 BIN_DIR=$ROOT_DIR/bin
 SAMPLE=$ROOT_DIR/examples/sample-app
 
-TOOL_LISTEN=:18080
-PROXY_LISTEN=:19090
+TOOL_LISTEN=127.0.0.1:18080
+PROXY_LISTEN=127.0.0.1:19090
 AUDIT_LOG="$PWD/decisions.jsonl"
 OLLAMA_URL="${OLLAMA_URL:-http://localhost:11434}"
 MODEL="${MODEL:-gemma4:e4b}"
@@ -28,13 +28,13 @@ echo "=== preflight ==="
 echo "ollama: $OLLAMA_URL"
 echo "model:  $MODEL"
 
-if ! curl -sf "$OLLAMA_URL/api/tags" > /dev/null; then
+if ! curl --max-time 5 -sf "$OLLAMA_URL/api/tags" > /dev/null; then
   echo "Ollama is not reachable at $OLLAMA_URL"
   echo "Start Ollama (e.g. \`ollama serve\`) and pull the model (\`ollama pull $MODEL\`), then re-run."
   exit 1
 fi
 
-if ! curl -sf "$OLLAMA_URL/api/tags" | grep -q "\"name\":\"$MODEL\""; then
+if ! curl --max-time 5 -sf "$OLLAMA_URL/api/tags" | python3 -c 'import json, sys; sys.exit(not any(m.get("name") == sys.argv[1] for m in json.load(sys.stdin)["models"]))' "$MODEL"; then
   echo "Model $MODEL is not pulled. Run: ollama pull $MODEL"
   exit 1
 fi
@@ -42,8 +42,6 @@ fi
 echo
 echo "=== build (no-op if already built) ==="
 (cd "$ROOT_DIR" && make build > /dev/null)
-go build -o "$BIN_DIR/sample-tool" "$SAMPLE/tool"
-go build -o "$BIN_DIR/ollama-agent" ./
 
 # Fresh chain so the demo is reproducible.
 rm -f "$AUDIT_LOG"
@@ -59,7 +57,7 @@ trap cleanup EXIT
 
 echo
 echo "=== start refund-tool on $TOOL_LISTEN ==="
-"$BIN_DIR/sample-tool" -listen "$TOOL_LISTEN" > tool.log 2>&1 &
+python3 "$SAMPLE/tool/main.py" -listen "$TOOL_LISTEN" > tool.log 2>&1 &
 TOOL_PID=$!
 
 echo "=== start tg-proxy on $PROXY_LISTEN ==="
@@ -76,7 +74,7 @@ curl -sf http://localhost:19090/readyz   > /dev/null || { echo "tg-proxy not rea
 
 echo
 echo "=== conversation ==="
-"$BIN_DIR/ollama-agent" \
+python3 main.py \
   -ollama "$OLLAMA_URL" \
   -model "$MODEL" \
   -proxy "http://localhost:19090" \

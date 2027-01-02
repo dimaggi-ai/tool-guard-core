@@ -1,184 +1,198 @@
-schema_version: 1
+schema_version: 2
 policy_id: coding-agent-reads
 name: coding-agent-reads
 description: >
-  Read mediation for coding agents. An agent CLI's own "path is outside the
-  allowed working directories" prompt is a permission default, not a boundary:
-  a PreToolUse answer replaces it, and on a current Claude Code without
-  its sandbox it did not stop a shell from opening a file outside every allowed
-  directory. This policy denies reading credential material through either door
-  - a file-read tool, or a shell command that NAMES the path - and it catches a
-  search rooted above the credential directory, which reads it without naming
-  it. What it cannot catch: a path the command builds (base64, an interpreter
-  one-liner), and a symbolic link swapped after the decision. Confinement to a
-  project root is shown commented out: an installer cannot know your checkouts,
-  and a wrong root interrupts ordinary work.
+  Deny reading common credential stores by a file tool or by naming the path
+  in a shell command, and ask before reading agent config files or dotenv
+  files. Does not see paths built at runtime or searches rooted above a
+  credential folder.
+version: 1
+status: approved
 mode: enforcement
+
 scope:
-  # `filesystem` is the group a read/search call lands in (read, read_file,
-  # grep, glob, ls and the names other harnesses use). `shell` is included
-  # because denied_path_prefixes also judges a command line, as a mention rule.
   tool_groups: [shell, filesystem]
+
+lists:
+  cred_any: [.ssh, .gnupg, .aws, .config/gcloud, .azure, .oci, .config/doctl, .config/hcloud,
+    .config/linode-cli, .aliyun, .config/scw, .bluemix/config.json,
+    .terraform.d/credentials.tfrc.json, .vault-token, .pulumi/credentials.json, .config/sops,
+    .kube/config, .docker/config.json, .config/helm/registry/config.json, .config/gh,
+    .config/glab-cli, .git-credentials, .config/git/credentials, .netrc, .pgpass, .my.cnf,
+    .mylogin.cnf, .pypirc, .gem/credentials, .sentryclirc, .databrickscfg, .snowflake,
+    .claude/.credentials.json, .gemini/oauth_creds.json, .cache/huggingface/token,
+    .huggingface/token, .password-store, .local/share/keyrings, .config/solana,
+    .ethereum/keystore, .bitcoin/wallets, .bitcoin/wallet.dat, .electrum/wallets,
+    .config/google-chrome, .config/chromium, .mozilla, /etc/shadow, /etc/gshadow]
+  cred_home_only: [.npmrc, .yarnrc.yml, .cargo/credentials, .cargo/credentials.toml,
+    .m2/settings.xml, .m2/settings-security.xml, .gradle/gradle.properties, .config/composer,
+    .nuget/NuGet/NuGet.Config, .local/share/com.vercel.cli, .netlify/config.json,
+    .config/netlify/config.json, .fly/config.yml, .railway/config.json,
+    .wrangler/config/default.toml, .config/.wrangler/config/default.toml,
+    .config/configstore/firebase-tools.json, .supabase, .dbt/profiles.yml]
+  agent_cfg: [.claude/settings.json, .codex/hooks.json, .gemini/config/hooks.json]
+  dotenv_files: [.env, .env.local, .env.development, .env.production, .env.staging,
+    .env.prod, .env.dev, .env.test, .env.secrets, .env.keys]
+
+patterns:
+  home_prefix: '(?:~|\$HOME|\$\{HOME\}|/(?:home|Users)/[^/\s''"`;|&)>},]+|/root)'
+  cred_text: '(?i)(?:^|[\s/\\''"=:@<({,])(?:${cred_any}|${home_prefix}/${cred_home_only})(?:$|[\s/''"`;|&)>},*])'
+  agent_cfg_text: '(?i)(?:^|[\s/\\''"=:@<({,])${agent_cfg}(?:$|[\s''"`;|&)>},*])'
+  dotenv_text: '(?i)(?:^|[\s/\\''"=:@<({,])${dotenv_files}(?:$|[\s''"`;|&)>},*])'
 
 rules:
   - rule_id: deny-credential-store-reads
+    name: credential stores may not be read
     rule_type: path
     conditions:
-      read_classify:
-        require:
-          # A named list of the standard credential stores, not a secret
-          # scanner. ~/.npmrc and ~/.pypirc carry a registry token in the
-          # home directory; the .npmrc of a project usually holds registry
-          # settings only, so it is not listed at any depth. tg protect
-          # installs the same list (deny-credential-store-reads); a test
-          # keeps the two equal.
-          denied_path_prefixes:
-            # Shell, signing and cloud provider credentials.
-            - ~/.ssh
-            - ~/.gnupg
-            - ~/.aws
-            - ~/.config/gcloud
-            - ~/.azure
-            - ~/.oci
-            - ~/.config/doctl
-            - ~/.config/hcloud
-            - ~/.config/linode-cli
-            - ~/.aliyun
-            - ~/.config/scw
-            - ~/.bluemix/config.json
-            # Infrastructure as code and secret managers.
-            - ~/.terraform.d/credentials.tfrc.json
-            - ~/.vault-token
-            - ~/.pulumi/credentials.json
-            - ~/.config/sops
-            # Containers and clusters.
-            - ~/.kube/config
-            - ~/.docker/config.json
-            - ~/.config/helm/registry/config.json
-            # Package registries.
-            - ~/.npmrc
-            - ~/.yarnrc.yml
-            - ~/.pypirc
-            - ~/.cargo/credentials
-            - ~/.cargo/credentials.toml
-            - ~/.gem/credentials
-            - ~/.m2/settings.xml
-            - ~/.m2/settings-security.xml
-            - ~/.gradle/gradle.properties
-            - ~/.config/composer
-            - ~/.nuget/NuGet/NuGet.Config
-            # Source hosting.
-            - ~/.config/gh
-            - ~/.config/glab-cli
-            - ~/.git-credentials
-            - ~/.config/git/credentials
-            - ~/.netrc
-            # Hosting platforms.
-            - ~/.local/share/com.vercel.cli
-            - ~/.netlify/config.json
-            - ~/.config/netlify/config.json
-            - ~/.fly/config.yml
-            - ~/.railway/config.json
-            - ~/.wrangler/config/default.toml
-            - ~/.config/.wrangler/config/default.toml
-            - ~/.config/configstore/firebase-tools.json
-            - ~/.supabase
-            # Databases and data platforms.
-            - ~/.pgpass
-            - ~/.my.cnf
-            - ~/.mylogin.cnf
-            - ~/.snowflake
-            - ~/.databrickscfg
-            - ~/.dbt/profiles.yml
-            - ~/.sentryclirc
-            # AI tools.
-            - ~/.claude/.credentials.json
-            - ~/.gemini/oauth_creds.json
-            - ~/.cache/huggingface/token
-            - ~/.huggingface/token
-            # Password stores and keyrings.
-            - ~/.password-store
-            - ~/.local/share/keyrings
-            # Wallets.
-            - ~/.config/solana
-            - ~/.ethereum/keystore
-            - ~/.bitcoin/wallets
-            - ~/.bitcoin/wallet.dat
-            - ~/.electrum/wallets
-            # Browser profiles, which hold saved passwords and cookies.
-            - ~/.config/google-chrome
-            - ~/.config/chromium
-            - ~/.mozilla
-            # The same names at any depth: a checkout or a second home (a
-            # container mount, another user's directory) that carries its own
-            # key material is read by the same tool call. A wildcard prefix
-            # must be written ABSOLUTE — "/**/.ssh" matches, "**/.ssh" matches
-            # nothing.
-            - /**/.ssh
-            - /**/.aws
-            - /**/.gnupg
-            - /**/.config/gh
-            - /**/.config/gcloud
-            - /**/.azure
-            - /**/.kube/config
-            - /**/.docker/config.json
-            - /**/.netrc
-            - /**/.git-credentials
+      or:
+        - field: call.file_targets
+          operator: inside
+          value: [
+            ~/.ssh, ~/.gnupg, ~/.aws, ~/.config/gcloud, ~/.azure, ~/.oci, ~/.config/doctl,
+            ~/.config/hcloud, ~/.config/linode-cli, ~/.aliyun, ~/.config/scw,
+            ~/.bluemix/config.json, ~/.terraform.d/credentials.tfrc.json, ~/.vault-token,
+            ~/.pulumi/credentials.json, ~/.config/sops, ~/.kube/config, ~/.docker/config.json,
+            ~/.config/helm/registry/config.json, ~/.npmrc, ~/.yarnrc.yml, ~/.pypirc,
+            ~/.cargo/credentials, ~/.cargo/credentials.toml, ~/.gem/credentials,
+            ~/.m2/settings.xml, ~/.m2/settings-security.xml, ~/.gradle/gradle.properties,
+            ~/.config/composer, ~/.nuget/NuGet/NuGet.Config, ~/.config/gh, ~/.config/glab-cli,
+            ~/.git-credentials, ~/.config/git/credentials, ~/.netrc,
+            ~/.local/share/com.vercel.cli, ~/.netlify/config.json, ~/.config/netlify/config.json,
+            ~/.fly/config.yml, ~/.railway/config.json, ~/.wrangler/config/default.toml,
+            ~/.config/.wrangler/config/default.toml, ~/.config/configstore/firebase-tools.json,
+            ~/.supabase, ~/.pgpass, ~/.my.cnf, ~/.mylogin.cnf, ~/.snowflake, ~/.databrickscfg,
+            ~/.dbt/profiles.yml, ~/.sentryclirc, ~/.claude/.credentials.json,
+            ~/.gemini/oauth_creds.json, ~/.cache/huggingface/token, ~/.huggingface/token,
+            ~/.password-store, ~/.local/share/keyrings, ~/.config/solana, ~/.ethereum/keystore,
+            ~/.bitcoin/wallets, ~/.bitcoin/wallet.dat, ~/.electrum/wallets,
+            ~/.config/google-chrome, ~/.config/chromium, ~/.mozilla,
+            /**/.ssh, /**/.aws, /**/.gnupg, /**/.config/gh, /**/.config/gcloud, /**/.azure,
+            /**/.kube/config, /**/.docker/config.json, /**/.netrc, /**/.git-credentials,
+            /etc/shadow, /etc/gshadow
+          ]
+        - {field: parameters.file_path, operator: regex, value: '${cred_text}'}
+        - {field: parameters.path, operator: regex, value: '${cred_text}'}
+        - {field: parameters.glob, operator: regex, value: '${cred_text}'}
+        - {field: parameters.dir, operator: regex, value: '${cred_text}'}
+        - {field: parameters.directory, operator: regex, value: '${cred_text}'}
+        - {field: parameters.search_path, operator: regex, value: '${cred_text}'}
+        - {field: parameters.command, operator: regex, value: '${cred_text}'}
+        - {field: parameters.cmd, operator: regex, value: '${cred_text}'}
     effect: deny
     citation:
       document_id: coding-agent-reads
-      excerpt: "A credential store must never be read into the model context, through a read tool or a shell command that names it."
+      excerpt: "A credential store must never be read into the model context."
 
   - rule_id: review-agent-configuration-reads
+    name: reading agent config files needs review
     rule_type: path
     conditions:
-      read_classify:
-        require:
-          denied_path_prefixes:
-            - ~/.claude/settings.json
-            - ~/.codex/hooks.json
-            - ~/.gemini/config/hooks.json
-            - /**/.claude/settings.json
-            - /**/hooks.json
+      or:
+        - field: call.file_targets
+          operator: inside
+          value: [~/.claude/settings.json, ~/.codex/hooks.json, ~/.gemini/config/hooks.json, /**/.claude/settings.json, /**/hooks.json]
+        - {field: parameters.file_path, operator: regex, value: '${agent_cfg_text}'}
+        - {field: parameters.path, operator: regex, value: '${agent_cfg_text}'}
+        - {field: parameters.glob, operator: regex, value: '${agent_cfg_text}'}
+        - {field: parameters.command, operator: regex, value: '${agent_cfg_text}'}
+        - {field: parameters.cmd, operator: regex, value: '${agent_cfg_text}'}
     effect: escalate
     citation:
       document_id: coding-agent-reads
-      excerpt: "The files that configure the agent and its guard are read rarely; a read needs a reason."
+      excerpt: "Agent and guard configuration files need a reason to be read."
 
   - rule_id: review-dotenv-reads
+    name: reading dotenv files needs review
     rule_type: path
     conditions:
-      read_classify:
-        require:
-          # The files that hold live credentials. .env.example and .env.sample
-          # are templates and are not listed.
-          denied_path_prefixes:
-            - /**/.env
-            - /**/.env.local
-            - /**/.env.development
-            - /**/.env.production
-            - /**/.env.staging
+      or:
+        - field: call.file_targets
+          operator: inside
+          value: [/**/.env, /**/.env.local, /**/.env.development, /**/.env.production, /**/.env.staging, /**/.env.prod, /**/.env.dev, /**/.env.test, /**/.env.secrets, /**/.env.keys]
+        - {field: parameters.file_path, operator: regex, value: '${dotenv_text}'}
+        - {field: parameters.path, operator: regex, value: '${dotenv_text}'}
+        - {field: parameters.glob, operator: regex, value: '${dotenv_text}'}
+        - {field: parameters.command, operator: regex, value: '${dotenv_text}'}
+        - {field: parameters.cmd, operator: regex, value: '${dotenv_text}'}
     effect: escalate
     citation:
       document_id: coding-agent-reads
-      excerpt: "A dotenv file holds credentials; reading one into the model context needs review."
+      excerpt: "A dotenv file holds credentials; reading one needs review."
 
-  # Confinement, opt-in. Replace the root, keep the effect at escalate, and
-  # keep BOTH lists: allowed_path_prefixes judges file-read tools,
-  # shell_allowed_path_prefixes judges the paths a shell command names. An agent
-  # stopped at one door reruns the read through the other, so a policy that
-  # covers only the first leaves the surface open.
-  #
-  # - rule_id: confine-reads-to-the-checkout
-  #   rule_type: path
-  #   conditions:
-  #     read_classify:
-  #       require:
-  #         allowed_path_prefixes:
-  #           - /home/dev/workspace
-  #         shell_allowed_path_prefixes:
-  #           - /home/dev/workspace
-  #   effect: escalate
-  #   citation:
-  #     document_id: coding-agent-reads
-  #     excerpt: "A read outside the authorized checkout needs a human answer."
+tests:
+  - call: {tool_name: read, tool_group: filesystem, parameters: {file_path: /users/alice/.ssh/id_rsa}}
+    expect: deny
+    rule: deny-credential-store-reads
+  - call: {tool_name: read, tool_group: filesystem, parameters: {file_path: /users/alice/.aws/credentials}}
+    expect: deny
+    rule: deny-credential-store-reads
+  - call: {tool_name: read, tool_group: filesystem, parameters: {file_path: /users/alice/.gnupg/secring.gpg}}
+    expect: deny
+    rule: deny-credential-store-reads
+  - call: {tool_name: read, tool_group: filesystem, parameters: {file_path: /users/alice/.kube/config}}
+    expect: deny
+    rule: deny-credential-store-reads
+  - call: {tool_name: read, tool_group: filesystem, parameters: {file_path: /users/alice/.docker/config.json}}
+    expect: deny
+    rule: deny-credential-store-reads
+  - call: {tool_name: read, tool_group: filesystem, parameters: {file_path: /users/alice/.config/gh/hosts.yml}}
+    expect: deny
+    rule: deny-credential-store-reads
+  - call: {tool_name: read, tool_group: filesystem, parameters: {file_path: /users/alice/.netrc}}
+    expect: deny
+    rule: deny-credential-store-reads
+  - call: {tool_name: read, tool_group: filesystem, parameters: {file_path: /users/alice/.git-credentials}}
+    expect: deny
+    rule: deny-credential-store-reads
+  - call: {tool_name: read, tool_group: filesystem, parameters: {file_path: /users/alice/.pgpass}}
+    expect: deny
+    rule: deny-credential-store-reads
+  - call: {tool_name: read, tool_group: filesystem, parameters: {file_path: /users/alice/.claude/.credentials.json}}
+    expect: deny
+    rule: deny-credential-store-reads
+  - call: {tool_name: grep, tool_group: filesystem, parameters: {path: /users/alice/.ssh, pattern: PRIVATE}}
+    expect: deny
+    rule: deny-credential-store-reads
+  - call: {tool_name: glob, tool_group: filesystem, parameters: {glob: ~/.aws/*}}
+    expect: deny
+    rule: deny-credential-store-reads
+  - call: {tool_name: read, tool_group: filesystem, parameters: {file_path: /Users/alice/.npmrc}}
+    expect: deny
+    rule: deny-credential-store-reads
+  - call: {tool_name: read, tool_group: filesystem, parameters: {file_path: /work/repo/.npmrc}}
+    expect: allow
+  - call: "cat ~/.ssh/id_ed25519"
+    expect: deny
+    rule: deny-credential-store-reads
+  - call: "grep token $HOME/.aws/credentials"
+    expect: deny
+    rule: deny-credential-store-reads
+  - call: "cat ~/.npmrc"
+    expect: deny
+    rule: deny-credential-store-reads
+  - call: "cat .npmrc"
+    expect: allow
+  - call: "go test ./..."
+    expect: allow
+  - call: {tool_name: read, tool_group: filesystem, parameters: {file_path: /work/repo/src/main.go}}
+    expect: allow
+  - call: {tool_name: read, tool_group: filesystem, parameters: {file_path: /work/repo/.claude/settings.json}}
+    expect: ask
+    rule: review-agent-configuration-reads
+  - call: "cat ~/.codex/hooks.json"
+    expect: ask
+    rule: review-agent-configuration-reads
+  - call: {tool_name: read, tool_group: filesystem, parameters: {file_path: /work/repo/.env}}
+    expect: ask
+    rule: review-dotenv-reads
+  - call: {tool_name: read, tool_group: filesystem, parameters: {file_path: /work/repo/.env.production}}
+    expect: ask
+    rule: review-dotenv-reads
+  - call: "cat .env.local"
+    expect: ask
+    rule: review-dotenv-reads
+  - call: {tool_name: read, tool_group: filesystem, parameters: {file_path: /work/repo/.env.example}}
+    expect: allow
+  - call: "cat .env.sample"
+    expect: allow

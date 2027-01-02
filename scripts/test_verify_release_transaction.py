@@ -9,10 +9,9 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HARNESS_GATE = (
-    "      - name: Bind harness evidence to release source\n"
-    '        run: bash scripts/rebuild-measured-tg.sh "${RUNNER_TEMP}/measured" && '
-    'python3 scripts/check-harness-evidence.py --tg "${RUNNER_TEMP}/measured/tg"\n')
+AGENT_GATE = (
+    "      - name: Bind agent evidence to release source\n"
+    '        run: python3 scripts/agents-check.py verify\n')
 
 
 class VerifyReleaseTransactionTests(unittest.TestCase):
@@ -50,17 +49,16 @@ class VerifyReleaseTransactionTests(unittest.TestCase):
         result = self.run_guard()
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_harness_source_gate_cannot_be_omitted_or_weakened(self) -> None:
+    def test_agent_source_gate_cannot_be_omitted_or_weakened(self) -> None:
         original = self.workflow_path.read_text()
-        gate = HARNESS_GATE
-        check = 'python3 scripts/check-harness-evidence.py --tg "${RUNNER_TEMP}/measured/tg"'
+        gate = AGENT_GATE
+        check = 'python3 scripts/agents-check.py verify'
         mutations = (
             "",
             gate.replace(check, check + " || true"),
-            # --source-only does not check the measured binary.
-            gate.replace(check, "python3 scripts/check-harness-evidence.py --source-only"),
+            gate.replace(check, "python3 scripts/agents-check.py --source-only"),
             gate.replace(check, check + " --source-only"),
-            gate.replace('bash scripts/rebuild-measured-tg.sh "${RUNNER_TEMP}/measured" && ', ""),
+            gate.replace(check, "python3 scripts/agents-check.py run"),
             gate.replace("        run:", "        if: false\n        run:"),
             gate.replace("        run:", "        continue-on-error: true\n        run:"),
         )
@@ -69,7 +67,7 @@ class VerifyReleaseTransactionTests(unittest.TestCase):
                 self.workflow_path.write_text(original.replace(gate, replacement))
                 result = self.run_guard()
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("harness evidence", result.stderr)
+                self.assertIn("agent evidence", result.stderr)
 
     def test_release_requires_policy_protection(self) -> None:
         original = self.workflow_path.read_text()
@@ -84,48 +82,48 @@ class VerifyReleaseTransactionTests(unittest.TestCase):
                 self.workflow_path.write_text(original.replace(old, new))
                 result = self.run_guard()
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("harness evidence", result.stderr)
+                self.assertIn("agent evidence", result.stderr)
 
-    def test_harness_source_gate_after_publication_is_rejected(self) -> None:
+    def test_agent_source_gate_after_publication_is_rejected(self) -> None:
         original = self.workflow_path.read_text()
-        gate = HARNESS_GATE
+        gate = AGENT_GATE
         workflow = original.replace(gate, "")
         workflow = workflow.replace("      - name: Attest build provenance\n",
                                     gate + "      - name: Attest build provenance\n")
         self.workflow_path.write_text(workflow)
         result = self.run_guard()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("harness evidence", result.stderr)
+        self.assertIn("agent evidence", result.stderr)
 
     def test_missing_upload_archive_gate_is_rejected(self) -> None:
         config = self.repo / ".goreleaser.yaml"
         config.write_text(config.read_text().replace(
-            "../scripts/verify-go-release-archive.py", "../scripts/no-check.py"
+            "../scripts/verify-release-archive.py", "../scripts/no-check.py"
         ))
         result = self.run_guard()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("checks upload archives", result.stderr)
 
-    def test_missing_go_rebuild_gate_is_rejected(self) -> None:
+    def test_missing_native_rebuild_gate_is_rejected(self) -> None:
         workflow = self.workflow_path.read_text(encoding="utf-8").replace(
-            "run: bash scripts/verify-go-reproducible.sh .git/go-reproducible --release",
+            "run: bash scripts/verify-reproducible.sh .git/reproducible --release",
             "run: true",
         )
         self.workflow_path.write_text(workflow, encoding="utf-8")
         result = self.run_guard()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Go release requires clean rebuilds", result.stderr)
+        self.assertIn("Native release requires clean rebuilds", result.stderr)
 
-    def test_masked_go_rebuild_gate_is_rejected(self) -> None:
+    def test_masked_native_rebuild_gate_is_rejected(self) -> None:
         workflow = self.workflow_path.read_text(encoding="utf-8").replace(
-            "run: bash scripts/verify-go-reproducible.sh .git/go-reproducible --release",
-            "run: bash scripts/verify-go-reproducible.sh .git/go-reproducible --release || true",
+            "run: bash scripts/verify-reproducible.sh .git/reproducible --release",
+            "run: bash scripts/verify-reproducible.sh .git/reproducible --release || true",
         )
         self.workflow_path.write_text(workflow, encoding="utf-8")
         result = self.run_guard()
         self.assertNotEqual(result.returncode, 0)
 
-    def test_go_rebuild_continue_on_error_is_rejected(self) -> None:
+    def test_native_rebuild_continue_on_error_is_rejected(self) -> None:
         workflow = self.workflow_path.read_text(encoding="utf-8").replace(
             "      - name: Compare clean tagged builds\n",
             "      - name: Compare clean tagged builds\n        continue-on-error: true\n",
@@ -294,7 +292,7 @@ class VerifyReleaseTransactionTests(unittest.TestCase):
         marker = "      - name: Verify release tag before PyPI publication\n"
         bypass = (
             "      - name: Bypassing PyPI publisher\n"
-            "        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33\n"
+            "        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086\n"
         )
         workflow = workflow.replace(marker, bypass + marker, 1)
         self.workflow_path.write_text(workflow, encoding="utf-8")

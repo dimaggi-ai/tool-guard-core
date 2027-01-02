@@ -11,7 +11,7 @@ status: approved
 mode: enforcement
 
 scope:
-  tool_names: [http, fetch, webfetch]
+  tool_names: [http, fetch, webfetch, web_fetch, http_request]
   tool_groups: [network_egress]
 
 rules:
@@ -19,10 +19,29 @@ rules:
     name: no metadata endpoint, https only
     rule_type: http
     conditions:
-      http_classify:
-        require:
-          denied_hosts: [169.254.169.254, metadata.google.internal, metadata.goog]
-          allowed_schemes: [https]
+      or:
+        - http_classify:
+            require:
+              denied_hosts:
+                - 169.254.169.254
+                - 169.254.170.2
+                - 169.254.170.23
+                - 100.100.100.200
+                - 168.63.129.16
+                - 'fd00:ec2::254'
+                - '::ffff:169.254.169.254'
+                - '::ffff:a9fe:a9fe'
+                - '0:0:0:0:0:ffff:169.254.169.254'
+                - '2852039166'
+                - '0xa9fea9fe'
+                - metadata.google.internal
+                - .metadata.google.internal
+                - metadata.goog
+                - .metadata.goog
+              allowed_schemes: [https]
+        - field: parameters.url
+          operator: regex
+          value: '(?i)^https?://(?:[^/@\s]+@)?(?:0x[0-9a-f.]+|0[0-7]+\.[0-7.]+|[0-9]{8,10}|\[(?:0*:){0,5}ffff:[^\]]+\])(?::[0-9]+)?(?:/|\?|#|$)'
     effect: deny
     effect_config:
       severity: high

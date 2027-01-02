@@ -1,0 +1,32 @@
+{
+ "schema_version": 1,
+ "policy_id": "p",
+ "name": "delta-percent",
+ "version": 1,
+ "status": "approved",
+ "mode": "enforcement",
+ "scope": {
+  "intentionally_global": true
+ },
+ "rules": [
+  {
+   "rule_id": "r",
+   "name": "delta-percent",
+   "rule_type": "threshold",
+   "conditions": {
+    "http_classify": {
+     "require": {
+      "denied_hosts": [
+       "example.com"
+      ]
+     }
+    }
+   },
+   "effect": "deny",
+   "citation": {
+    "document_id": "d",
+    "excerpt": "Check input."
+   }
+  }
+ ]
+}

@@ -1,0 +1,35 @@
+{
+ "schema_version": 1,
+ "policy_id": "p",
+ "name": "folders",
+ "version": 1,
+ "status": "approved",
+ "mode": "enforcement",
+ "scope": {
+  "intentionally_global": true
+ },
+ "rules": [
+  {
+   "rule_id": "r",
+   "name": "folders",
+   "rule_type": "threshold",
+   "conditions": {
+    "path_classify": {
+     "field": "parameters.path",
+     "require": {
+      "denied_canonical_prefixes": [
+       "C:/data",
+       "**/sub"
+      ],
+      "resolve_symlinks": true
+     }
+    }
+   },
+   "effect": "deny",
+   "citation": {
+    "document_id": "d",
+    "excerpt": "Check input."
+   }
+  }
+ ]
+}

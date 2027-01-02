@@ -2,8 +2,7 @@
 test_types.py — JSON round-trip tests for toolguard.types.
 
 Verifies that Python dataclasses produce / consume JSON with EXACTLY the field
-names the Go engine expects (read from pkg/domain/envelope.go and
-pkg/domain/trace.go).
+names the engine expects.
 """
 import json
 
@@ -46,7 +45,7 @@ def test_escalation_state_constants_match_server_contract():
 # ---------------------------------------------------------------------------
 
 class TestActionEnvelopeFieldNames:
-    """Field names must match Go json tags verbatim."""
+    """Field names must match the JSON contract verbatim."""
 
     def test_identity_fields(self):
         env = ActionEnvelope(
@@ -231,7 +230,7 @@ class TestSessionStateContext:
 # ---------------------------------------------------------------------------
 
 class TestEvaluationResult:
-    """field names must match Go trace.go:165 EvaluationResult verbatim."""
+    """field names must match the EvaluationResult schema verbatim."""
 
     def test_field_names(self):
         result = EvaluationResult(
@@ -255,7 +254,7 @@ class TestEvaluationResult:
         assert d["is_near_miss"] is False
 
     def test_decision_values_are_lowercase(self):
-        """Wire format uses lowercase per Go domain constants."""
+        """Wire format uses lowercase per the API contract."""
         assert Decision.ALLOWED == "allowed"
         assert Decision.DENIED == "denied"
         assert Decision.ESCALATED == "escalated"
@@ -396,7 +395,7 @@ class TestEvaluationResult:
 
     def test_sample_envelope_go_contract(self):
         """
-        Parse a minimal sample envelope the Go side would emit (from examples/).
+        Parse a minimal sample envelope the proxy would emit (from examples/).
         This is the shape of examples/call_over_cap.json passed through ActionEnvelope.
         """
         go_wire = {
