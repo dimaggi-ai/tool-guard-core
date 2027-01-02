@@ -16,7 +16,7 @@ arc-swap = "1"
 httparse = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
-sha2 = "0.10"
+sha2 = "0.11"
 
 [target.'cfg(unix)'.dependencies]
 signal-hook = "0.3"
