@@ -566,12 +566,14 @@ impl<'a> Builder<'a> {
             }
             let eff = Effect::parse(&rule.effect)
                 .ok_or_else(|| Error::new(format!("unknown effect {:?}", rule.effect)))?;
-            let steps = self.compile_cond(&rule.conditions, &mut ps).map_err(|e| {
-                e.at(format!(
-                    "policy {:?} rule {:?}",
-                    pol.policy_id, rule.rule_id
-                ))
-            })?;
+            let steps = self
+                .compile_cond(&rule.conditions, &mut ps, false)
+                .map_err(|e| {
+                    e.at(format!(
+                        "policy {:?} rule {:?}",
+                        pol.policy_id, rule.rule_id
+                    ))
+                })?;
             let code_first = self.code.len() as u32;
             self.code.extend_from_slice(&steps);
             let (lh, lm, lc) = rule_log_fragments(pol, rule);
@@ -660,8 +662,13 @@ impl<'a> Builder<'a> {
         Ok(())
     }
 
-    fn compile_cond(&mut self, c: &Condition, ps: &mut PolicyScans) -> Result<Vec<StepRec>, Error> {
-        self.emit_condition(c, ps).map_err(|e| {
+    fn compile_cond(
+        &mut self,
+        c: &Condition,
+        ps: &mut PolicyScans,
+        negated: bool,
+    ) -> Result<Vec<StepRec>, Error> {
+        self.emit_condition(c, ps, negated).map_err(|e| {
             c.at(
                 if c.plugin.is_some() {
                     "plugin"
@@ -676,19 +683,20 @@ impl<'a> Builder<'a> {
         &mut self,
         c: &Condition,
         ps: &mut PolicyScans,
+        negated: bool,
     ) -> Result<Vec<StepRec>, Error> {
         if !c.and.is_empty() {
             let parts = c
                 .and
                 .iter()
-                .map(|sub| self.compile_cond(sub, ps))
+                .map(|sub| self.compile_cond(sub, ps, negated))
                 .collect::<Result<Vec<_>, _>>()?;
             return Ok(emit_and(parts));
         }
         if !c.or.is_empty() {
             let parts =
                 c.or.iter()
-                    .map(|sub| self.compile_cond(sub, ps))
+                    .map(|sub| self.compile_cond(sub, ps, negated))
                     .collect::<Result<Vec<_>, _>>()?;
             return Ok(emit_or(parts));
         }
@@ -702,7 +710,7 @@ impl<'a> Builder<'a> {
                     "operator {op:?} may not stand under `not`; use {alt:?} instead"
                 )));
             }
-            let mut steps = self.compile_cond(sub, ps)?;
+            let mut steps = self.compile_cond(sub, ps, !negated)?;
             steps.push([TG_OP_NOT, 0]);
             return Ok(steps);
         }
@@ -791,9 +799,12 @@ impl<'a> Builder<'a> {
                 };
                 let base = leaf_step(self.leaf(TG_L_CMP, field, cid, cmp, 0, "")?);
                 match ptr_f {
-                    Some((pf, zv)) => {
-                        self.wrap_ptr_default(field, Some(pf), eval_cmp_zero(zv, val, cmp), base)
-                    }
+                    Some((pf, zv)) => self.wrap_ptr_default(
+                        field,
+                        Some(pf),
+                        eval_cmp_zero(zv, val, cmp, negated),
+                        base,
+                    ),
                     None => Ok(base),
                 }
             }
@@ -836,7 +847,7 @@ impl<'a> Builder<'a> {
                     ]));
                 }
                 if let (Some((pf, zf)), Some((pg, zg))) = (ptr_f, ptr_g) {
-                    if eval_cmp_zero(zf, &zg.to_value(), cmp) {
+                    if eval_cmp_zero(zf, &zg.to_value(), cmp, negated) {
                         alts.push(emit_and(vec![
                             leaf_step(self.leaf(TG_L_EXISTS, pf, 0, 0, 0, "")?),
                             not_leaf_step(self.leaf(TG_L_EXISTS, field, 0, 0, 0, "")?),

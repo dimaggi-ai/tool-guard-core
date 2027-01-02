@@ -132,3 +132,33 @@ fn a_damaged_byte_matches_alike_in_tables_and_programs() {
         }
     }
 }
+
+#[test]
+fn default_budget_comparisons_match_explicit_zero() {
+    let omitted = br#"{"tool_name":"refund","context":{"verified":{"agent_budget":{}}}}"#;
+    let explicit =
+        br#"{"tool_name":"refund","context":{"verified":{"agent_budget":{"remaining":0}}}}"#;
+    for limit in ["NaN", "Infinity", "-inf", "invalid", "500"] {
+        let mut condition = format!(
+            "{{field: context.verified.agent_budget.remaining, operator: gt, value: '{limit}'}}"
+        );
+        for depth in 0..3 {
+            let yaml = format!(
+                "schema_version: 2\npolicy_id: limit\nstatus: approved\nmode: enforcement\nrules:\n  - rule_id: cap\n    effect: deny\n    conditions: {condition}\n"
+            );
+            let policy = tg_policy::parse_policy_str(&yaml, "limit.yaml").unwrap();
+            let bytes = compile(&[policy], &[], &Settings::default(), true).unwrap();
+            let engine = Engine::open(bytes).unwrap();
+            let expected = if limit == "500" && depth % 2 == 0 {
+                ActionTaken::Allowed
+            } else {
+                ActionTaken::Denied
+            };
+            for input in [omitted.as_slice(), explicit.as_slice()] {
+                let out = engine.decide("envelope", input, Mode::Enforcement).unwrap();
+                assert_eq!(out.action_taken, expected, "{condition}");
+            }
+            condition = format!("{{not: {condition}}}");
+        }
+    }
+}

@@ -360,15 +360,18 @@ pub(super) fn eval_eq_zero(z: ZeroVal, rhs: &Value) -> bool {
     z.as_text() == go_format_value(rhs)
 }
 
-pub(super) fn eval_cmp_zero(z: ZeroVal, rhs: &Value, cmp: u32) -> bool {
+pub(super) fn eval_cmp_zero(z: ZeroVal, rhs: &Value, cmp: u32, negated: bool) -> bool {
     match cmp {
         TG_EQ => eval_eq_zero(z, rhs),
         TG_NE => !eval_eq_zero(z, rhs),
         TG_GT | TG_GE | TG_LT | TG_LE => {
             let (Some(a), Some(b)) = (z.as_num(), value_as_go_num(rhs)) else {
-                // Fail-closed on non-numeric operand (matching 0.8.1 compareNumeric !ok).
-                return true;
+                return !negated;
             };
+            // Match the engine even when the compiler folds a missing field to zero.
+            if !a.is_finite() || !b.is_finite() {
+                return !negated;
+            }
             match cmp {
                 TG_GT => a > b,
                 TG_GE => a >= b,
